@@ -16,10 +16,10 @@ export const STRIKE_Z = 1.55; // where fingertips meet the white keys
 export const BLACK_FRONT_Z = KEY_BACK_Z + BLACK_LEN; // +0.8, front edge of a black key
 export const BLACK_STRIKE_Z = 0.35; // black keys are struck near their front edge
 
-// The key-press effect pools at the top (back edge) of the keyboard, so it
-// reads as a band along the top of the keys in the top-down view. Every key
-// begins at KEY_BACK_Z, so one depth serves white and black keys alike.
-export const FX_BACK_PAD = 0.5;
+// The key-press effect pools just above the top (back edge) of the keyboard,
+// so it reads as a band sitting right on top of the keys in the top-down view.
+// Every key begins at KEY_BACK_Z, so one depth serves white and black keys alike.
+export const FX_BACK_PAD = -0.3;
 export function keyFxZ() {
   return KEY_BACK_Z + FX_BACK_PAD;
 }
