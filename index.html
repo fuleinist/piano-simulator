@@ -127,6 +127,21 @@
       <p class="hint hint-fine">B cycles through the backdrops</p>
     </section>
     <section>
+      <h2>Key FX</h2>
+      <!-- The effect that plays on a key when it is struck. F cycles through
+           the four, and the colour sets the main colour of the effect on screen. -->
+      <div class="fx-grid" role="group" aria-label="Effect on a pressed key">
+        <button type="button" class="btn small" data-fx="off" aria-pressed="true">Off</button>
+        <button type="button" class="btn small" data-fx="fire" aria-pressed="false">Fire</button>
+        <button type="button" class="btn small" data-fx="ripple" aria-pressed="false">Ripple</button>
+        <button type="button" class="btn small" data-fx="firefly" aria-pressed="false">Firefly</button>
+      </div>
+      <label class="fx-colour" for="fxColor">Colour
+        <input id="fxColor" type="color" value="#ff7a1a" aria-label="Main colour of the key effect" />
+      </label>
+      <p class="hint hint-fine">F cycles through the effects</p>
+    </section>
+    <section>
       <h2>Sound</h2>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" />
     </section>

@@ -18,6 +18,7 @@ import { SearchPanel } from './searchui.js';
 import { internetArchive } from './sources/internetarchive.js';
 import { musicBox, upcomingSpan } from './framing.js';
 import { knobToSpeed, formatSpeed } from './speed.js';
+import { KeyFx } from './fx.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
@@ -27,6 +28,10 @@ const piano = new Piano(scene.scene);
 const bars = new Bars(scene.scene);
 const hands = new Hands(scene.scene);
 const player = new Player(piano, bars, hands);
+// The effect that plays on a key when the piano presses it. It listens to the
+// piano, so a strike from the piece and a strike from a seek both draw it.
+const fx = new KeyFx(scene.scene);
+piano.onPress = (midi, velocity) => fx.burst(midi, velocity);
 // A phone that locks its screen keeps the music. Safari suspends the audio
 // context unless the page declares playback, and other browsers ignore this.
 if (navigator.audioSession) navigator.audioSession.type = 'playback';
@@ -430,6 +435,30 @@ document.querySelectorAll('[data-orbit]').forEach((b) => {
 $('zoomIn').addEventListener('click', () => scene.zoomBy(0.8));
 $('zoomOut').addEventListener('click', () => scene.zoomBy(1.25));
 
+// --- Key FX ---------------------------------------------------------------
+// The effect on a pressed key. One row of buttons, a colour, and the F key
+// cycles through the effects. Each effect keeps its own colour, so the picker
+// shows the colour of the effect on screen.
+const fxColour = $('fxColor');
+function setFx(id) {
+  fx.setEffect(id);
+  fxColour.value = fx.colour;
+  document.querySelectorAll('[data-fx]').forEach((b) => {
+    const on = b.dataset.fx === fx.effect;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+}
+document.querySelectorAll('[data-fx]').forEach((b) => {
+  b.addEventListener('click', () => setFx(b.dataset.fx));
+});
+fxColour.addEventListener('input', (e) => {
+  // A colour the effect cannot take leaves the picker on the current colour.
+  if (!fx.setColour(e.target.value)) e.target.value = fx.colour;
+});
+// The page opens with no effect. The buttons and the picker take that state.
+setFx('off');
+
 // --- Record --------------------------------------------------------------
 recorder.onState = (r) => {
   const b = $('recordBtn');
@@ -483,6 +512,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyM': $('scoreToggle').checked = !$('scoreToggle').checked; score.setVisible($('scoreToggle').checked); break;
     case 'KeyP': $('pedalsToggle').checked = !$('pedalsToggle').checked; bars.setPedalsVisible($('pedalsToggle').checked); break;
     case 'KeyB': scene.backdrop.cycle(); setBackdrop(scene.backdrop.id); break;
+    case 'KeyF': setFx(fx.settings.cycle()); break;
     case 'KeyR': preview.clear(); recorder.toggle(); break;
     case 'Digit1': scene.setPreset('top'); break;
     case 'Digit2': scene.setPreset('perform'); break;
@@ -550,6 +580,8 @@ function frame() {
   scene.setFitBox(fit.box, fit.hold);
   scene.update(dt);
   piano.update(dt);
+  // The particles face the camera, so they take this frame's view.
+  fx.update(dt, scene.camera);
   score.update(player.time);
   // A recording needs the backdrop on every frame, not at the phone cadence.
   scene.render(recorder.recording);
@@ -578,6 +610,6 @@ frame();
 
 // Debug/test handle (harmless in production).
 window.__piano = {
-  player, scene, piano, bars, hands, recorder, preview, score, THREE, picker, store, panel, search,
+  player, scene, piano, bars, hands, recorder, preview, score, THREE, picker, store, panel, search, fx,
   library: () => ({ ready: libraryReady, records, currentEntry }),
 };
