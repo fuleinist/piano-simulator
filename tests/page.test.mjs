@@ -306,6 +306,43 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   assert.match(backdrop, /transparent: true,\s*depthWrite: false/, 'the quad must let the sky show through its clear alpha');
 });
 
+test('the speed knob trips at 1.00x in the middle of its travel', () => {
+  const knob = html.match(/<input\b[^>]*\bid="speed"[^>]*>/);
+  assert.ok(knob, 'index.html carries no #speed input');
+  assert.equal(attr(knob[0], 'type'), 'range', 'the speed control is not a slider');
+  // A symmetric track of -100..100 puts the value 0 at its exact centre, and
+  // 0 selects 1.00x. The old track of 0.25..2 could not reach 0.10x.
+  assert.equal(attr(knob[0], 'min'), '-100', 'the knob has no slow end');
+  assert.equal(attr(knob[0], 'max'), '100', 'the knob has no fast end');
+  assert.equal(attr(knob[0], 'step'), '1', 'the knob has no step size');
+  assert.equal(attr(knob[0], 'value'), '0', 'the knob does not start at its centre');
+  assert.ok(attr(knob[0], 'aria-valuetext'), 'the knob needs a spoken value');
+  assert.match(html, /id="speedLabel">1\.00×/, 'the label does not start at 1.00x');
+  // A tick shows where 1.00x sits, so a player can find it without the label.
+  assert.match(css, /\.speed-tick\s*\{/, 'the knob has no centre tick');
+});
+
+test('the tempo changes at the end of the drag, not on every pointer move', () => {
+  const main = read('src/main.js');
+  const player = read('src/player.js');
+
+  // The label follows the knob while it moves.
+  const input = main.match(/speedKnob\.addEventListener\('input',[^\n]*/);
+  assert.ok(input, 'the label does not follow the knob');
+  assert.doesNotMatch(input[0], /setSpeed/, 'a pointer move re-places the whole queue');
+  // One change per gesture: a change drops the notes on the audio clock and
+  // places them again, and a cut per pointer move made the music stutter.
+  assert.match(main, /speedKnob\.addEventListener\('change'/, 'the knob never sets the tempo');
+  assert.match(main, /player\.setSpeed\(/, 'main.js never hands a speed to the player');
+  assert.match(main, /knobToSpeed\(/, 'main.js does not use the knob mapping');
+
+  // The player keeps its own speed in step with the clock, or the label and the
+  // look-ahead stay at 1.00x.
+  assert.match(player, /setSpeed\(s\)\s*\{[\s\S]{0,400}?this\.speed = /,
+    'setSpeed leaves player.speed at 1.00x');
+  assert.match(player, /this\.clock\.setSpeed\(speed\)/, 'setSpeed does not reach the clock');
+});
+
 test('the deploy publishes the build output', () => {
   assert.equal(wrangler.assets.directory, './dist', 'the Worker must serve dist/');
   // vite writes to dist/ unless vite.config.js says otherwise.

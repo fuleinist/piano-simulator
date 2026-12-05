@@ -283,7 +283,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 #seek { flex: 1; }
 .speed { display: flex; align-items: center; gap: 8px; flex: none; }
 .speed label { font-size: 11px; color: var(--muted); }
-.speed input { width: 90px; }
+.speed-knob { position: relative; display: inline-flex; width: 90px; }
+.speed-knob input { width: 100%; }
+/* The tick marks 1.00x, the speed the knob holds at the centre of its travel. */
+.speed-tick {
+  position: absolute; left: 50%; top: 50%; width: 1px; height: 11px;
+  transform: translate(-50%, -50%); background: var(--muted); opacity: 0.55;
+  pointer-events: none;
+}
 #speedLabel { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 44px; }
 
 #loader {

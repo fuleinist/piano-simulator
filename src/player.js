@@ -6,6 +6,7 @@ import { collectPedals, pedalSpans, PedalState, PEDAL_ORDER } from './pedals.js'
 import { barTimes } from './score.js';
 import { MusicClock } from './clock.js';
 import { NoteSchedule } from './schedule.js';
+import { clampSpeed } from './speed.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
 
@@ -162,8 +163,13 @@ export class Player {
   }
 
   setSpeed(s) {
+    // `this.speed` is the state the label and the look-ahead read, so it must
+    // follow the clock. A clock-only change leaves both at the old tempo: the
+    // label read 1.00x at every speed, and the look-ahead stayed 2 s of music.
+    const speed = clampSpeed(s);
     const time = this.time;
-    this.clock.setSpeed(s);
+    this.speed = speed;
+    this.clock.setSpeed(speed);
     // The notes already placed on the audio clock keep the old speed, so they
     // would sound at the wrong moment. Drop them and place the rest again.
     if (this.playing) {
