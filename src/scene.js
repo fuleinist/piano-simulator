@@ -48,7 +48,7 @@ export class Scene {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -143,9 +143,10 @@ export class Scene {
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     const c = key.shadow.camera;
-    c.left = -32; c.right = 32; c.top = 24; c.bottom = -24; c.near = 1; c.far = 130;
+    c.left = -38; c.right = 38; c.top = 28; c.bottom = -28; c.near = 1; c.far = 150;
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
+    key.shadow.radius = 4;
     this.scene.add(key);
 
     const rim = new THREE.DirectionalLight(0x5f7dff, 0.9);
