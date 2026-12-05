@@ -6,7 +6,7 @@
 // plain descriptors: where each particle starts, how it moves, how long it
 // lives, and how it fades. The draw code only integrates them.
 
-import { keyX, keyTopY, keyStrikeZ } from './layout.js';
+import { keyX, keyTopY, keyStrikeZ, keyFxZ } from './layout.js';
 
 /** The effects in cycle order. `off` draws nothing. */
 export const FX_ORDER = ['off', 'fire', 'ripple', 'firefly'];
@@ -69,21 +69,21 @@ export const FX_PARAMS = {
     sparks: [14, 20], life: [0.45, 0.85], size: [0.8, 1.3],
     rise: [1.8, 3.6], spread: 1.6, gravity: 2.5, drag: 1.6,
     ring: { life: 0.35, r0: 0.1, r1: 1.1 },
-    glow: { life: 0.6, r0: 0.6, r1: 2.4, alpha: 0.5 },
+    glow: { life: 0.6, r0: 0.6, r1: 2.0, alpha: 0.5 },
     light: 110,
   },
   ripple: {
     sparks: [6, 8], life: [0.5, 0.7], size: [0.36, 0.16],
     rise: [1.2, 2.2], spread: 0.7, gravity: 6, drag: 0.4,
     rings: 3, delay: 0.18, ring: { life: 1.0, r0: 0.15, r1: 1.6 },
-    glow: { life: 1.1, r0: 0.5, r1: 2.8, alpha: 0.45 },
+    glow: { life: 1.1, r0: 0.5, r1: 2.3, alpha: 0.45 },
     light: 70,
   },
   firefly: {
     sparks: [5, 8], life: [1.4, 2.4], size: [0.6, 0.9],
     rise: [0.25, 0.6], spread: 0.25, gravity: 0, drag: 0.3,
     wander: 0.35, blink: [1.5, 3],
-    glow: { life: 1.6, r0: 0.5, r1: 2.0, alpha: 0.35 },
+    glow: { life: 1.6, r0: 0.5, r1: 1.7, alpha: 0.35 },
     light: 45,
   },
 };
@@ -103,9 +103,18 @@ export function normaliseHex(hex) {
   return m ? `#${m[1].toLowerCase()}` : null;
 }
 
-/** Where a finger meets this key: the point a burst starts from. */
+/** Where a finger meets this key: the point the strike light sits over. */
 export function strikePoint(midi) {
   return { x: keyX(midi), y: keyTopY(midi), z: keyStrikeZ(midi) };
+}
+
+/**
+ * Where the visible effect pools: the top (back edge) of the struck key. The
+ * burst sits here rather than at the finger, so the animation aligns with the
+ * top of the keyboard in the top-down view.
+ */
+export function fxPoint(midi) {
+  return { x: keyX(midi), y: keyTopY(midi), z: keyFxZ() };
 }
 
 /** Velocity from 0 to 1. A value outside that range is clipped. */
@@ -152,7 +161,7 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
   if (!p) return { sprites: [], rings: [], glows: [] };
   const v = unit(velocity);
   const r = rng(seed * 7919 + midi * 31 + 7);
-  const at = strikePoint(midi);
+  const at = fxPoint(midi);
   const between = ([a, b]) => a + (b - a) * r();
   const count = Math.round(between(p.sparks) * (0.7 + 0.3 * v));
 
