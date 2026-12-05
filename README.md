@@ -150,19 +150,19 @@ Each key can play a 3D effect when a note strikes it, in the style of a piano pe
 - **Ripple** opens three rings on the key top, one after another, with a spray of droplets.
 - **Firefly** releases 5 to 8 glowing points. Each one wanders and pulses for up to 2.4 seconds.
 
-The effect starts where the finger meets the key. A harder note makes more particles, and they rise faster. A quiet note makes fewer.
+The effect starts where the finger meets the key. A harder note makes more particles, and they rise faster. A quiet note makes fewer. Each strike also pools a soft glow of the main colour on the key top. The glow spreads over the struck key and its neighbours, so the effect reads from straight above.
 
 Each effect has a main colour. The colour picker sets the colour of the current effect, and each effect keeps the colour you gave it. The light on the piano and the hands takes the same colour.
 
 A strike also lights the piano. A pool of four point lights sits above the struck keys, 2.4 units up. Each light takes the main colour and the strength of the note, and fades in about 0.4 seconds. The light reaches the keys, the key bed, and the back of each hand.
 
-The **Key FX** buttons in the panel pick an effect. Press F to cycle through off, fire, ripple, and firefly. The page opens with the effect off.
+The **Key FX** buttons in the panel pick an effect. Press F to cycle through off, fire, ripple, and firefly. The page opens with the effect off. The animations below show the top-down view.
 
 | Fire | Ripple | Firefly |
 |---|---|---|
 | ![Fire animation](docs/screenshots/key-fx-fire.gif) | ![Ripple animation](docs/screenshots/key-fx-ripple.gif) | ![Firefly animation](docs/screenshots/key-fx-firefly.gif) |
 
-The particles come from two instanced meshes: 400 sprites that face the camera, and 48 flat rings. Both draw over the keys and the hands, so the effect stays visible where a finger covers the key. They blend like paint, not like light, so their colour shows on a white key. The light pool has a fixed size, so the shader program does not change at a press. With 394 particles in the pool, the frame time stays at the refresh rate.
+The particles come from three instanced meshes: 400 sprites that face the camera, 48 flat rings, and 24 flat glows. All three draw over the keys and the hands, so the effect stays visible where a finger covers the key. They blend like paint, not like light, so their colour shows on a white key. The light pool has a fixed size, so the shader program does not change at a press. With 394 particles in the pool, the frame time stays at the refresh rate.
 
 ### Video recording
 The recorder captures the canvas and the audio to a WebM file. It uses the browser MediaRecorder API at 60 frames per second. The file name records the shape, for example `piano-9x16-2026-11-18T09-12-44.webm`.
