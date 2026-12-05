@@ -139,6 +139,31 @@ The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the p
 
 The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and no light march. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
 
+### Key press effects
+Each key can play a 3D effect when a note strikes it, in the style of a piano performance video. Three effects are available: **Fire**, **Ripple**, and **Firefly**. **Off** draws none.
+
+| Fire | Ripple | Firefly |
+|---|---|---|
+| ![Fire on struck keys](docs/screenshots/keyfx-fire.png) | ![Ripple on struck keys](docs/screenshots/keyfx-ripple.png) | ![Fireflies on struck keys](docs/screenshots/keyfx-firefly.png) |
+
+- **Fire** throws up a jet of sparks. Each spark starts white-hot and cools to the main colour. A flash ring opens on the key.
+- **Ripple** opens three rings on the key top, one after another, with a spray of droplets.
+- **Firefly** releases a few glowing points. Each one wanders and pulses for up to 2.4 seconds.
+
+The effect starts where the finger meets the key. A harder note makes more particles, and they rise faster. A quiet note makes fewer.
+
+Each effect has a main colour. The colour picker sets the colour of the current effect, and each effect keeps the colour you gave it. The light on the piano and the hands takes the same colour.
+
+A strike also lights the piano. A pool of four point lights sits above the struck keys, 2.4 units up. Each light takes the main colour and the strength of the note, and fades in about 0.4 seconds. The light reaches the keys, the key bed, and the back of each hand.
+
+The **Key FX** buttons in the panel pick an effect. Press F to cycle through off, fire, ripple, and firefly. The page opens with the effect off.
+
+| Fire | Ripple | Firefly |
+|---|---|---|
+| ![Fire animation](docs/screenshots/key-fx-fire.gif) | ![Ripple animation](docs/screenshots/key-fx-ripple.gif) | ![Firefly animation](docs/screenshots/key-fx-firefly.gif) |
+
+The particles come from two instanced meshes: 400 sprites that face the camera, and 48 flat rings. Both draw additively and write no depth, so the effect sits over the key and never hides it. The light pool has a fixed size, so the shader program does not change at a press. With 394 particles in the pool, the frame time stays at the display rate.
+
 ### Video recording
 The recorder captures the canvas and the audio to a WebM file. It uses the browser MediaRecorder API at 60 frames per second. The file name records the shape, for example `piano-9x16-2026-11-18T09-12-44.webm`.
 
@@ -253,6 +278,8 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | View buttons | Switch between top, perform, front, side, and close views. |
 | Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, stars, or dunes. Press B to cycle through them. |
+| Key FX buttons | Pick the effect on a struck key: off, fire, ripple, or firefly. Press F to cycle through them. |
+| FX colour | Set the main colour of the current effect. |
 | Mouse drag | Rotate the camera. |
 | Mouse wheel | Zoom in and out. |
 | Right drag | Move the view left and right along the keys. |
@@ -284,6 +311,8 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | `src/backdrop.js` | The offscreen target, the ground plane, the cross-fade quad, the shadow layer, and the tier clock. |
 | `src/piano.js` | The keyboard, the keys, and the press animation. |
 | `src/bars.js` | The depth-travelling note bars and the pedal lanes. |
+| `src/fxpolicy.js` | The key press effects: the effect cycle, the colours, the particle lists of a strike, and the strike light. No Three.js import. |
+| `src/fx.js` | The effect draw layer: instanced sprites, flat rings, and the light pool. |
 | `src/pedals.js` | Pedal parsing, the hold state, and the lane geometry. No Three.js import. |
 | `src/hands.js` | The hand models and the motion controller. |
 | `src/handprocedural.js` | The primitive fallback hands, built from capsules and boxes. |

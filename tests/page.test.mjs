@@ -306,6 +306,33 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   assert.match(backdrop, /transparent: true,\s*depthWrite: false/, 'the quad must let the sky show through its clear alpha');
 });
 
+test('the key effects have a button per effect, a colour, and a key to cycle', () => {
+  const buttons = [...html.matchAll(/<button\b[^>]*\bdata-fx="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  assert.deepEqual(buttons, ['off', 'fire', 'ripple', 'firefly'], 'one button per effect, in cycle order');
+  for (const m of html.matchAll(/<button\b[^>]*\bdata-fx="[^"]+"[^>]*>/g)) {
+    assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'an effect button must announce its state');
+  }
+  assert.equal(attr(html.match(/<button\b[^>]*\bdata-fx="off"[^>]*>/)[0], 'aria-pressed'), 'true',
+    'off is the effect the page opens on');
+  assert.match(css, /\.fx-grid\s*\{/, 'no .fx-grid rule in styles.css');
+
+  // The main colour is a colour input, so the browser opens its own picker.
+  const colour = html.match(/<input\b[^>]*\bid="fxColor"[^>]*>/);
+  assert.ok(colour, 'index.html carries no #fxColor input');
+  assert.equal(attr(colour[0], 'type'), 'color', 'the main colour is not a colour picker');
+  assert.match(attr(colour[0], 'value') || '', /^#[0-9a-f]{6}$/, 'the picker needs a full hex value');
+
+  const main = read('src/main.js');
+  assert.match(main, /\[data-fx\]/, 'main.js does not wire the effect buttons');
+  assert.match(main, /fxColor/, 'main.js does not wire the colour picker');
+  assert.match(main, /piano\.onPress = /, 'a strike never reaches the effect');
+  assert.match(main, /fx\.update\(dt, scene\.camera\)/, 'the particles are never advanced');
+  assert.match(main, /case 'KeyF':[^\n]*setFx\(/, 'F does not cycle the effects');
+  // A press on the page is the one path into the effect, so the piano reports it.
+  assert.match(read('src/piano.js'), /if \(this\.onPress\) this\.onPress\(midi, velocity\)/,
+    'the piano does not report a press');
+});
+
 test('the speed knob trips at 1.00x in the middle of its travel', () => {
   const knob = html.match(/<input\b[^>]*\bid="speed"[^>]*>/);
   assert.ok(knob, 'index.html carries no #speed input');

@@ -16,6 +16,9 @@ export class Piano {
     this._buildBody();
     this._buildLabels();
     scene.add(this.group);
+    // A view that reacts to a strike, such as the key effect, listens here.
+    // A press lands in no other place.
+    this.onPress = null;
   }
 
   _buildKeys() {
@@ -117,6 +120,7 @@ export class Piano {
     k.target = PRESS_ANGLE * (0.6 + 0.4 * velocity);
     k.color.set(colorHex);
     k.glowTarget = 0.55 + 0.45 * velocity;
+    if (this.onPress) this.onPress(midi, velocity);
   }
 
   release(midi) {
