@@ -1,17 +1,19 @@
 import * as THREE from 'three';
 import {
-  FX_ORDER, FX_PARAMS, MAX_SPRITES, MAX_RINGS, LIGHT_COUNT, LIGHT_HEIGHT,
+  FX_ORDER, FX_PARAMS, MAX_SPRITES, MAX_RINGS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
   LIGHT_DISTANCE, LIGHT_DECAY, LIGHT_MIN, FxSettings, burstFor, strikePoint, lightPeak,
 } from './fxpolicy.js';
 
 // The draw code for the key effects. src/fxpolicy.js describes a strike as a
 // list of particles with no three.js, and this module integrates that list.
 //
-// Two instanced quads draw every particle: a billboard sprite for sparks,
-// droplets, and fireflies, and a flat ring for the flash and the ripple. Both
-// draw over the keys and the hands, so the effect stays visible where a finger
-// covers the key. A pool of four point lights carries the colour onto the keys
-// and the hand above them.
+// Three instanced quads draw every particle: a billboard sprite for sparks,
+// droplets, and fireflies, a flat ring for the flash and the ripple, and a
+// flat soft glow that pools on the key top. The glow is the layer that reads
+// from straight above, where a rising spark stays in one place on screen.
+// All three draw over the keys and the hands, so the effect stays visible
+// where a finger covers the key. A pool of four point lights carries the
+// colour onto the keys and the hand above them.
 
 const VERT = /* glsl */`
   attribute vec3 instanceTint;
@@ -59,12 +61,21 @@ const FRAG = /* glsl */`
   }
 `;
 
-function material(band) {
+// One material per layer. `sprite` faces the camera, `ring` lies flat as a
+// band, `glow` lies flat as a soft disc.
+const LAYERS = {
+  sprite: { band: 0, soft: 1.4, billboard: true, order: 20 },
+  ring: { band: 0.26, soft: 1.4, billboard: false, order: 19 },
+  glow: { band: 0, soft: 1.0, billboard: false, order: 18 },
+};
+
+function material(mode) {
+  const layer = LAYERS[mode];
   return new THREE.ShaderMaterial({
     vertexShader: VERT,
     fragmentShader: FRAG,
-    uniforms: { uSoft: { value: 1.4 }, uBand: { value: band } },
-    defines: band ? {} : { BILLBOARD: 1 },
+    uniforms: { uSoft: { value: layer.soft }, uBand: { value: layer.band } },
+    defines: layer.billboard ? { BILLBOARD: 1 } : {},
     transparent: true,
     // The effect draws over the keys and the hands, so a finger over the
     // strike point never hides it. Additive blending would wash out to white
@@ -76,7 +87,7 @@ function material(band) {
 }
 
 /** An instanced quad with per-instance tint and alpha attributes. */
-function pool(scene, count, band) {
+function pool(scene, count, mode) {
   const geo = new THREE.PlaneGeometry(1, 1);
   const tint = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
   tint.setUsage(THREE.DynamicDrawUsage);
@@ -84,14 +95,15 @@ function pool(scene, count, band) {
   const alpha = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
   alpha.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('instanceAlpha', alpha);
-  const mesh = new THREE.InstancedMesh(geo, material(band), count);
+  const mesh = new THREE.InstancedMesh(geo, material(mode), count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   // Read from instanceTint so callers still see the particle colour without
   // creating the renderer's instanceColor buffer.
   mesh.getColorAt = (index, color) => color.fromArray(tint.array, index * 3);
   mesh.frustumCulled = false;
-  // Last of the transparent pass, after the note bars.
-  mesh.renderOrder = 20;
+  // Last of the transparent pass, after the note bars. The glow goes first,
+  // then the rings, then the sprites on top.
+  mesh.renderOrder = LAYERS[mode].order;
   mesh.count = 0;
   scene.add(mesh);
   return mesh;
@@ -101,15 +113,17 @@ export class KeyFx {
   constructor(scene) {
     this.group = new THREE.Group();
     scene.add(this.group);
-    // Sprites face the camera; rings lie flat on the key. A ring takes a band
-    // width, a sprite takes none.
-    this.sprites = pool(this.group, MAX_SPRITES, 0);
-    this.rings = pool(this.group, MAX_RINGS, 0.26);
+    // Sprites face the camera; rings and glows lie flat on the key.
+    this.sprites = pool(this.group, MAX_SPRITES, 'sprite');
+    this.rings = pool(this.group, MAX_RINGS, 'ring');
+    this.glows = pool(this.group, MAX_GLOWS, 'glow');
     this.settings = new FxSettings();
     this._sprite = Array.from({ length: MAX_SPRITES }, () => ({ alive: false }));
     this._free = this._sprite.map((_, i) => i);
     this._ring = Array.from({ length: MAX_RINGS }, () => ({ alive: false }));
     this._ringFree = this._ring.map((_, i) => i);
+    this._glow = Array.from({ length: MAX_GLOWS }, () => ({ alive: false }));
+    this._glowFree = this._glow.map((_, i) => i);
     this._dummy = new THREE.Object3D();
     this._white = new THREE.Color(0xffffff);
     this._main = new THREE.Color();
@@ -163,6 +177,7 @@ export class KeyFx {
       visible: this.group.visible,
       sprites: this.sprites.count,
       rings: this.rings.count,
+      glows: this.glows.count,
       lights: this.lights.map((l) => Math.round(l.intensity * 1000) / 1000),
     };
   }
@@ -175,17 +190,20 @@ export class KeyFx {
     // Off clears the pools, so nothing waits inside them for the next effect.
     for (let i = 0; i < this._sprite.length; i++) this._sprite[i].alive = false;
     for (let i = 0; i < this._ring.length; i++) this._ring[i].alive = false;
+    for (let i = 0; i < this._glow.length; i++) this._glow[i].alive = false;
     this._free = this._sprite.map((_, i) => i);
     this._ringFree = this._ring.map((_, i) => i);
+    this._glowFree = this._glow.map((_, i) => i);
     this.sprites.count = 0;
     this.rings.count = 0;
+    this.glows.count = 0;
     for (const l of this.lights) l.intensity = 0;
   }
 
   /** A key was struck at this velocity (0 to 1). */
   burst(midi, velocity = 0.8) {
     if (this.effect === 'off') return;
-    const { sprites, rings } = burstFor(this.effect, midi, velocity, this._seed++);
+    const { sprites, rings, glows } = burstFor(this.effect, midi, velocity, this._seed++);
     for (const s of sprites) {
       if (!this._free.length) break;
       Object.assign(this._sprite[this._free.pop()], s, { alive: true, age: 0 });
@@ -193,6 +211,10 @@ export class KeyFx {
     for (const r of rings) {
       if (!this._ringFree.length) break;
       Object.assign(this._ring[this._ringFree.pop()], r, { alive: true, age: 0 });
+    }
+    for (const g of glows) {
+      if (!this._glowFree.length) break;
+      Object.assign(this._glow[this._glowFree.pop()], g, { alive: true, age: 0 });
     }
     this._flash(midi, velocity);
   }
@@ -221,6 +243,7 @@ export class KeyFx {
     }
     this._updateSprites(step, camera);
     this._updateRings(step);
+    this._updateGlows(step);
   }
 
   // A particle in its age: the eased position, the size, the tone towards
@@ -311,5 +334,42 @@ export class KeyFx {
     this.rings.instanceMatrix.needsUpdate = true;
     this.rings.geometry.attributes.instanceTint.needsUpdate = true;
     this.rings.geometry.attributes.instanceAlpha.needsUpdate = true;
+  }
+
+  // The glow pools on the key top and spreads over the neighbouring keys. It
+  // stays near the main colour, so it tints a white key instead of washing it
+  // out, and it fades over its whole life.
+  _updateGlows(dt) {
+    const d = this._dummy;
+    const tint = this.glows.geometry.attributes.instanceTint.array;
+    let idx = 0;
+    for (let i = 0; i < this._glow.length; i++) {
+      const p = this._glow[i];
+      if (!p.alive) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.alive = false;
+        this._glowFree.push(i);
+        continue;
+      }
+      const t = p.age / p.life;
+      const radius = p.r0 + (p.r1 - p.r0) * (1 - Math.pow(1 - t, 2));
+      d.position.set(p.x, p.y, p.z);
+      d.rotation.set(-Math.PI / 2, 0, 0);
+      // A soft disc fills its quad, so the quad is twice the radius.
+      d.scale.set(radius * 2, radius * 2, 1);
+      d.updateMatrix();
+      this.glows.setMatrixAt(idx, d.matrix);
+      this._tint.copy(this._main).lerp(this._white, 0.08);
+      tint[idx * 3] = this._tint.r;
+      tint[idx * 3 + 1] = this._tint.g;
+      tint[idx * 3 + 2] = this._tint.b;
+      this.glows.geometry.attributes.instanceAlpha.array[idx] = p.alpha * Math.pow(1 - t, 1.2);
+      idx++;
+    }
+    this.glows.count = idx;
+    this.glows.instanceMatrix.needsUpdate = true;
+    this.glows.geometry.attributes.instanceTint.needsUpdate = true;
+    this.glows.geometry.attributes.instanceAlpha.needsUpdate = true;
   }
 }
