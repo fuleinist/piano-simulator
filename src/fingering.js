@@ -62,12 +62,13 @@ const TWO_HAND_SPAN = 19;
 const spanOf = (ns) => ns[ns.length - 1].midi - ns[0].midi;
 
 const SIDE_WORDS = {
-  R: new Set(['right', 'rh', 'treble', 'discant', 'diskant']),
-  L: new Set(['left', 'lh', 'bass', 'basso']),
+  R: new Set(['right', 'rh', 'treble', 'discant', 'diskant', 'up']),
+  L: new Set(['left', 'lh', 'bass', 'basso', 'down']),
 };
 
 // Hand named by a track title, or null. "Piano right", "Accompaniment left",
-// "R.H." and "m.s." all resolve here.
+// "R.H." and "m.s." all resolve here. A LilyPond export names a piano's two
+// staves "up" and "down", and the upper staff is the right hand.
 function nameSide(name) {
   const tokens = String(name || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
   for (const side of ['R', 'L']) {
