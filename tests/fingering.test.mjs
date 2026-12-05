@@ -30,6 +30,16 @@ test('a named right-hand track keeps a low note on the right', () => {
   assert.deepEqual(hands(out), ['R']);
 });
 
+test('a LilyPond staff title names a hand: up is right and down is left', () => {
+  // A Mutopia export names the staves "up:1" and "down:1".
+  const out = splitHands([
+    note({ midi: 66, track: 0, trackName: 'up:1' }),
+    note({ midi: 50, track: 1, trackName: 'down:1' }),
+  ]);
+  assert.deepEqual(at(out, 66), ['R']);
+  assert.deepEqual(at(out, 50), ['L']);
+});
+
 test('a left-hand octave stays whole when the right hand sounds with it', () => {
   // The opening bar of the Moonlight: C#2 and C#3 are one left-hand octave,
   // and the right hand enters on G#3 at the same moment. A split at the widest
