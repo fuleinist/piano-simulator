@@ -17,6 +17,7 @@ import {
 import { SearchPanel } from './searchui.js';
 import { internetArchive } from './sources/internetarchive.js';
 import { musicBox, upcomingSpan } from './framing.js';
+import { knobToSpeed, formatSpeed } from './speed.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
@@ -371,12 +372,29 @@ player.onState = (p) => {
 
 $('playBtn').addEventListener('click', () => player.toggle());
 $('seek').addEventListener('pointerdown', () => { seeking = true; });
-window.addEventListener('pointerup', () => { seeking = false; });
+window.addEventListener('pointerup', () => { seeking = false; commitSpeed(); });
 $('seek').addEventListener('input', (e) => player.seek((e.target.value / 1000) * player.duration));
-$('speed').addEventListener('input', (e) => {
-  player.setSpeed(parseFloat(e.target.value));
-  $('speedLabel').textContent = player.speed.toFixed(2) + '×';
-});
+
+// The speed knob. The label follows the knob while it moves, and the tempo
+// changes once, when the drag ends. A change drops the notes that are already
+// on the audio clock and places them again, so one change per pointer move made
+// the music stutter: the queue was cut and rebuilt many times a second.
+const speedKnob = $('speed');
+function showSpeed() {
+  const text = formatSpeed(knobToSpeed(speedKnob.value));
+  $('speedLabel').textContent = text;
+  speedKnob.setAttribute('aria-valuetext', text);
+}
+function commitSpeed() {
+  const speed = knobToSpeed(speedKnob.value);
+  if (speed !== player.speed) player.setSpeed(speed);
+}
+speedKnob.addEventListener('input', showSpeed);
+speedKnob.addEventListener('change', () => { showSpeed(); commitSpeed(); });
+// A browser may restore the knob after a reload. Take the knob as the truth, so
+// the label and the tempo agree from the first frame.
+showSpeed();
+commitSpeed();
 $('loopToggle').addEventListener('change', (e) => { player.loop = e.target.checked; });
 $('volume').addEventListener('input', (e) => { player.gain.gain.value = parseFloat(e.target.value); });
 $('handsToggle').addEventListener('change', (e) => hands.setVisible(e.target.checked));

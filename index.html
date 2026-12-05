@@ -151,7 +151,10 @@
     <input id="seek" type="range" min="0" max="1000" step="1" value="0" />
     <div class="speed">
       <label for="speed">Speed</label>
-      <input id="speed" type="range" min="0.25" max="2" step="0.05" value="1" />
+      <span class="speed-knob">
+        <input id="speed" type="range" min="-100" max="100" step="1" value="0" aria-valuetext="1.00×" />
+        <span class="speed-tick" aria-hidden="true"></span>
+      </span>
       <span id="speedLabel">1.00×</span>
     </div>
   </footer>
