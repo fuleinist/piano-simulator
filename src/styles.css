@@ -235,6 +235,9 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
   color: var(--muted); margin: 0 0 9px; font-weight: 600; }
 .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
 .preset-grid .btn.small:last-child { grid-column: span 2; }
+/* The backdrop row: four scenes in one line, two lines on a narrow panel. */
+.backdrop-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.backdrop-grid .btn.small { padding: 6px 4px; font-size: 12px; }
 /* The view pad: the pan pair sits above the zoom pair. Pan spins the view
    angle about the vertical axis, so its glyphs are the two circle arrows. */
 .viewpad { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -316,6 +319,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
      The button opens it, the scrim behind it closes it, and the sheet scrolls
      when the sections are taller than the window. */
   #panelBtn { display: grid; }
+  /* The sheet is as wide as the phone, so the backdrop row still fits in one line. */
+  .backdrop-grid .btn.small { min-height: 44px; }
   /* The panel is a sheet here, so the paper may use the full width. */
   #score { left: 12px; right: 12px; border-radius: 10px; }
   #side {

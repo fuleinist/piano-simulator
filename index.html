@@ -115,6 +115,17 @@
       <label class="toggle"><input id="loopToggle" type="checkbox" /><span>Loop</span></label>
     </section>
     <section>
+      <h2>Backdrop</h2>
+      <!-- The ground under the piano. B cycles through the four in order. -->
+      <div class="backdrop-grid" role="group" aria-label="Backdrop under the piano">
+        <button type="button" class="btn small" data-backdrop="off" aria-pressed="true">Off</button>
+        <button type="button" class="btn small" data-backdrop="clouds" aria-pressed="false">Clouds</button>
+        <button type="button" class="btn small" data-backdrop="ocean" aria-pressed="false">Ocean</button>
+        <button type="button" class="btn small" data-backdrop="stars" aria-pressed="false">Stars</button>
+      </div>
+      <p class="hint hint-fine">B cycles through the backdrops</p>
+    </section>
+    <section>
       <h2>Sound</h2>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" />
     </section>

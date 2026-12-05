@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BOARD_W } from './layout.js';
 import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
+import { Backdrop } from './backdrop.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
 // camera directly above its target, so the keys read at their real width and
@@ -70,6 +71,9 @@ export class Scene {
     this._lights();
     this._environment();
     this._floor();
+    // The procedural ground under the piano. It owns the lights and the fog
+    // from here on, because each scene recolours both.
+    this.backdrop = new Backdrop(this.renderer, this.scene, this.camera, this._stageLights, this._floorMesh);
 
     // Camera state. `_base` is the view the camera settles on: a preset
     // anchor, or the view that the player moved it to. `_followX` is the
@@ -129,7 +133,8 @@ export class Scene {
   }
 
   _lights() {
-    this.scene.add(new THREE.HemisphereLight(0x93a7cc, 0x0c0f16, 0.55));
+    const hemi = new THREE.HemisphereLight(0x93a7cc, 0x0c0f16, 0.55);
+    this.scene.add(hemi);
 
     const key = new THREE.DirectionalLight(0xfff0da, 2.4);
     key.position.set(20, 44, 26);
@@ -148,6 +153,8 @@ export class Scene {
     const warm = new THREE.PointLight(0xffb877, 0.5, 60, 2);
     warm.position.set(0, 12, 10);
     this.scene.add(warm);
+
+    this._stageLights = { hemi, key, rim, warm };
   }
 
   _floor() {
@@ -159,6 +166,15 @@ export class Scene {
     floor.position.y = -1.7;
     floor.receiveShadow = true;
     this.scene.add(floor);
+    this._floorMesh = floor;
+  }
+
+  /**
+   * Set the backdrop under the piano: 'off', 'clouds', 'ocean' or 'stars'.
+   * A new scene cross-fades in over the one on screen.
+   */
+  setBackdrop(id) {
+    this.backdrop.set(id);
   }
 
   setPreset(name, instant = false) {
@@ -338,9 +354,12 @@ export class Scene {
       this.camera.aspect = vw / vh;
     }
     this.camera.updateProjectionMatrix();
+    this.backdrop.resize();
   }
 
   update(dt) {
+    // The backdrop's clock and cross-fade run on the same frame step.
+    this._lastDt = dt;
     // Slide a following preset along the keys toward the hands.
     const follow = this._base.follow && this._focusX !== null;
     const wantX = follow
@@ -447,7 +466,10 @@ export class Scene {
     return up.multiplyScalar(this._visibleHeight(pos.distanceTo(target)) * VIEW_LIFT);
   }
 
-  render() {
+  render(recording = false) {
+    // The backdrop draws into its own target first, then the stage draws
+    // over it. A recording draws the backdrop every frame.
+    this.backdrop.prepare(this._lastDt, recording);
     this.renderer.render(this.scene, this.camera);
   }
 }
