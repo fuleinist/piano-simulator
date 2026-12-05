@@ -150,7 +150,7 @@ Each key can play a 3D effect when a note strikes it, in the style of a piano pe
 - **Ripple** opens three rings on the key top, one after another, with a spray of droplets.
 - **Firefly** releases 5 to 8 glowing points. Each one wanders and pulses for up to 2.4 seconds.
 
-The effect starts where the finger meets the key. A harder note makes more particles, and they rise faster. A quiet note makes fewer. Each strike also pools a soft glow of the main colour on the key top. The glow spreads over the struck key and its neighbours, so the effect reads from straight above.
+The effect pools at the top edge of the keyboard, where the keys meet the frame. It lines up across every struck key, white or black. A harder note makes more particles, and they rise faster. A quiet note makes fewer. Each strike also pools a soft glow of the main colour on the key top. The glow spreads over the struck key and its neighbours, so the effect reads from straight above. The strike light still sits where the finger meets the key.
 
 Each effect has a main colour. The colour picker sets the colour of the current effect, and each effect keeps the colour you gave it. The light on the piano and the hands takes the same colour.
 

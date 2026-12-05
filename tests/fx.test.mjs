@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   FX_ORDER, FX_NAMES, FX_COLOURS, FX_PARAMS, MAX_SPRITES, MAX_RINGS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
-  nextFx, normaliseHex, strikePoint, lightPeak, burstFor, FxSettings,
+  nextFx, normaliseHex, strikePoint, fxPoint, lightPeak, burstFor, FxSettings,
 } from '../src/fxpolicy.js';
 import { KeyFx } from '../src/fx.js';
-import { keyX, keyTopY, keyStrikeZ } from '../src/layout.js';
+import { keyX, keyTopY, keyStrikeZ, keyFxZ } from '../src/layout.js';
 
 const EFFECTS = FX_ORDER.filter((id) => id !== 'off');
 
@@ -58,6 +58,23 @@ test('a strike starts where the finger meets the key', () => {
     assert.equal(at.x, keyX(midi));
     assert.equal(at.y, keyTopY(midi));
     assert.equal(at.z, keyStrikeZ(midi));
+  }
+});
+
+test('the effect pools at the top of the keyboard, behind the finger', () => {
+  for (const midi of [21, 60, 61, 108]) {
+    const at = fxPoint(midi);
+    assert.equal(at.x, keyX(midi));
+    assert.equal(at.y, keyTopY(midi));
+    assert.equal(at.z, keyFxZ());
+    assert.ok(at.z < keyStrikeZ(midi), 'the effect sits behind the strike point');
+  }
+  // Every layer of the burst starts at the top edge, not at the finger.
+  for (const effect of EFFECTS) {
+    const { sprites, rings, glows } = burstFor(effect, 60, 0.9, 3);
+    for (const p of [...sprites, ...rings, ...glows]) {
+      assert.ok(Math.abs(p.z - keyFxZ()) <= 0.2, `${effect} starts away from the top edge`);
+    }
   }
 });
 
@@ -216,7 +233,7 @@ test('a glow lies flat on the key, spreads over its neighbours, and fades', () =
   assert.ok(Math.abs(pos.y - keyTopY(60) - 0.02) < 1e-6, 'a glow lies on the key top');
   // The instance matrix stores floats, so compare with a small tolerance.
   assert.ok(Math.abs(pos.x - keyX(60)) < 1e-4);
-  assert.ok(Math.abs(pos.z - keyStrikeZ(60)) < 1e-4);
+  assert.ok(Math.abs(pos.z - keyFxZ()) < 1e-4);
   const scale = new THREE.Vector3().setFromMatrixScale(m);
   const before = scale.x;
   const alphaBefore = fx.glows.geometry.attributes.instanceAlpha.array[0];
