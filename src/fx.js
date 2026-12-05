@@ -9,9 +9,9 @@ import {
 //
 // Two instanced quads draw every particle: a billboard sprite for sparks,
 // droplets, and fireflies, and a flat ring for the flash and the ripple. Both
-// add their light to the frame and never write depth, so they glow over the
-// keys and never hide each other. A pool of four point lights carries the
-// colour onto the keys and the hand above them.
+// draw over the keys and the hands, so the effect stays visible where a finger
+// covers the key. A pool of four point lights carries the colour onto the keys
+// and the hand above them.
 
 const VERT = /* glsl */`
   attribute vec3 instanceColor;
@@ -59,27 +59,33 @@ const FRAG = /* glsl */`
   }
 `;
 
-function material(billboard) {
+function material(band) {
   return new THREE.ShaderMaterial({
     vertexShader: VERT,
     fragmentShader: FRAG,
-    uniforms: { uSoft: { value: 1.6 }, uBand: { value: billboard ? 0 : 0.18 } },
-    defines: billboard ? { BILLBOARD: 1 } : {},
+    uniforms: { uSoft: { value: 1.4 }, uBand: { value: band } },
+    defines: band ? {} : { BILLBOARD: 1 },
     transparent: true,
+    // The effect draws over the keys and the hands, so a finger over the
+    // strike point never hides it. Additive blending would wash out to white
+    // on a white key, so the particles blend like paint.
+    depthTest: false,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
   });
 }
 
 /** An instanced quad with a per-instance alpha beside the per-instance colour. */
-function pool(scene, count, billboard) {
+function pool(scene, count, band) {
   const geo = new THREE.PlaneGeometry(1, 1);
   const alpha = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
   alpha.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('instanceAlpha', alpha);
-  const mesh = new THREE.InstancedMesh(geo, material(billboard), count);
+  const mesh = new THREE.InstancedMesh(geo, material(band), count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
+  // Last of the transparent pass, after the note bars.
+  mesh.renderOrder = 20;
   mesh.count = 0;
   scene.add(mesh);
   return mesh;
@@ -89,8 +95,10 @@ export class KeyFx {
   constructor(scene) {
     this.group = new THREE.Group();
     scene.add(this.group);
-    this.sprites = pool(this.group, MAX_SPRITES, true);
-    this.rings = pool(this.group, MAX_RINGS, false);
+    // Sprites face the camera; rings lie flat on the key. A ring takes a band
+    // width, a sprite takes none.
+    this.sprites = pool(this.group, MAX_SPRITES, 0);
+    this.rings = pool(this.group, MAX_RINGS, 0.26);
     this.settings = new FxSettings();
     this._sprite = Array.from({ length: MAX_SPRITES }, () => ({ alive: false }));
     this._free = this._sprite.map((_, i) => i);

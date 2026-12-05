@@ -61,19 +61,19 @@ export const LIGHT_MIN = 0.02;
  */
 export const FX_PARAMS = {
   fire: {
-    sparks: [12, 18], life: [0.45, 0.85], size: [0.42, 0.7],
+    sparks: [14, 20], life: [0.45, 0.85], size: [0.8, 1.3],
     rise: [1.8, 3.6], spread: 0.9, gravity: 2.5, drag: 1.6,
-    ring: { life: 0.35, r0: 0.1, r1: 0.8 },
+    ring: { life: 0.35, r0: 0.1, r1: 1.1 },
     light: 110,
   },
   ripple: {
-    sparks: [5, 7], life: [0.5, 0.7], size: [0.22, 0.1],
+    sparks: [6, 8], life: [0.5, 0.7], size: [0.36, 0.16],
     rise: [1.2, 2.2], spread: 0.7, gravity: 6, drag: 0.4,
     rings: 3, delay: 0.18, ring: { life: 1.0, r0: 0.15, r1: 1.6 },
     light: 70,
   },
   firefly: {
-    sparks: [3, 5], life: [1.4, 2.4], size: [0.3, 0.5],
+    sparks: [5, 8], life: [1.4, 2.4], size: [0.6, 0.9],
     rise: [0.25, 0.6], spread: 0.25, gravity: 0, drag: 0.3,
     wander: 0.35, blink: [1.5, 3],
     light: 45,
@@ -167,10 +167,11 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
       delay: 0,
       size0: between(p.size),
       size1: between(p.size),
-      // Fire cools from white to the main colour. Water and fireflies stay
-      // near the main colour with a little white in them.
-      tone0: effect === 'fire' ? 1 : 0.4,
-      tone1: effect === 'fire' ? 0 : 0.15,
+      // Fire starts near white and cools to the main colour, but never at
+      // pure white: a white particle is invisible on a white key. Water and
+      // fireflies stay near the main colour with a little white in them.
+      tone0: effect === 'fire' ? 0.55 : 0.25,
+      tone1: effect === 'fire' ? 0 : 0.1,
       wanderAmp: p.wander ? p.wander * (0.5 + r()) : 0,
       wanderFreq: 1.5 + r() * 2,
       wanderPhase: r() * Math.PI * 2,
@@ -191,7 +192,7 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
       delay: (p.delay ?? 0) * i,
       r0: p.ring.r0,
       r1: p.ring.r1 * (0.8 + 0.3 * v),
-      tone: effect === 'fire' ? 0.8 : 0.3,
+      tone: effect === 'fire' ? 0.5 : 0.15,
     });
   }
   return { sprites, rings };

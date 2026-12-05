@@ -86,7 +86,12 @@ test('every effect breaks into a bounded set of finite particles', () => {
 test('fire cools to the main colour, a ripple is three rings, fireflies pulse', () => {
   const fire = burstFor('fire', 60, 1, 1);
   assert.equal(fire.rings.length, 1, 'fire carries one flash ring');
-  for (const s of fire.sprites) assert.equal(s.tone0, 1, 'fire starts white-hot');
+  // Fire cools towards the main colour, and never starts at pure white,
+  // because a white particle does not show on a white key.
+  for (const s of fire.sprites) {
+    assert.ok(s.tone0 > s.tone1, 'fire must cool');
+    assert.ok(s.tone0 < 1, 'fire must not start white');
+  }
   for (const s of fire.sprites) assert.equal(s.tone1, 0, 'fire ends on the main colour');
 
   const ripple = burstFor('ripple', 60, 1, 1);

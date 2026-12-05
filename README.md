@@ -146,9 +146,9 @@ Each key can play a 3D effect when a note strikes it, in the style of a piano pe
 |---|---|---|
 | ![Fire on struck keys](docs/screenshots/keyfx-fire.png) | ![Ripple on struck keys](docs/screenshots/keyfx-ripple.png) | ![Fireflies on struck keys](docs/screenshots/keyfx-firefly.png) |
 
-- **Fire** throws up a jet of sparks. Each spark starts white-hot and cools to the main colour. A flash ring opens on the key.
+- **Fire** throws up a jet of 14 to 20 sparks. Each spark starts near white and cools to the main colour. A flash ring opens on the key.
 - **Ripple** opens three rings on the key top, one after another, with a spray of droplets.
-- **Firefly** releases a few glowing points. Each one wanders and pulses for up to 2.4 seconds.
+- **Firefly** releases 5 to 8 glowing points. Each one wanders and pulses for up to 2.4 seconds.
 
 The effect starts where the finger meets the key. A harder note makes more particles, and they rise faster. A quiet note makes fewer.
 
@@ -162,7 +162,7 @@ The **Key FX** buttons in the panel pick an effect. Press F to cycle through off
 |---|---|---|
 | ![Fire animation](docs/screenshots/key-fx-fire.gif) | ![Ripple animation](docs/screenshots/key-fx-ripple.gif) | ![Firefly animation](docs/screenshots/key-fx-firefly.gif) |
 
-The particles come from two instanced meshes: 400 sprites that face the camera, and 48 flat rings. Both draw additively and write no depth, so the effect sits over the key and never hides it. The light pool has a fixed size, so the shader program does not change at a press. With 394 particles in the pool, the frame time stays at the display rate.
+The particles come from two instanced meshes: 400 sprites that face the camera, and 48 flat rings. Both draw over the keys and the hands, so the effect stays visible where a finger covers the key. They blend like paint, not like light, so their colour shows on a white key. The light pool has a fixed size, so the shader program does not change at a press. With 394 particles in the pool, the frame time stays at the refresh rate.
 
 ### Video recording
 The recorder captures the canvas and the audio to a WebM file. It uses the browser MediaRecorder API at 60 frames per second. The file name records the shape, for example `piano-9x16-2026-11-18T09-12-44.webm`.
