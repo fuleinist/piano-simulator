@@ -392,6 +392,20 @@ document.querySelectorAll('[data-view]').forEach((b) => {
     scene.setPreset(b.dataset.view);
   });
 });
+
+// The backdrop under the piano. One row of buttons, and the B key cycles
+// through the scenes in order, so a player can try them without the panel.
+function setBackdrop(id) {
+  scene.setBackdrop(id);
+  document.querySelectorAll('[data-backdrop]').forEach((b) => {
+    const on = b.dataset.backdrop === id;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+}
+document.querySelectorAll('[data-backdrop]').forEach((b) => {
+  b.addEventListener('click', () => setBackdrop(b.dataset.backdrop));
+});
 document.querySelectorAll('[data-orbit]').forEach((b) => {
   b.addEventListener('click', () => scene.orbitBy(Number(b.dataset.orbit)));
 });
@@ -450,6 +464,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyL': $('loopToggle').checked = player.loop = !player.loop; break;
     case 'KeyM': $('scoreToggle').checked = !$('scoreToggle').checked; score.setVisible($('scoreToggle').checked); break;
     case 'KeyP': $('pedalsToggle').checked = !$('pedalsToggle').checked; bars.setPedalsVisible($('pedalsToggle').checked); break;
+    case 'KeyB': scene.backdrop.cycle(); setBackdrop(scene.backdrop.id); break;
     case 'KeyR': preview.clear(); recorder.toggle(); break;
     case 'Digit1': scene.setPreset('top'); break;
     case 'Digit2': scene.setPreset('perform'); break;
@@ -518,7 +533,8 @@ function frame() {
   scene.update(dt);
   piano.update(dt);
   score.update(player.time);
-  scene.render();
+  // A recording needs the backdrop on every frame, not at the phone cadence.
+  scene.render(recorder.recording);
   if (!seeking && player.duration) {
     $('seek').value = Math.round((player.time / player.duration) * 1000);
   }

@@ -122,6 +122,17 @@ The default view looks straight down at the keyboard at 90°, so key widths and 
 
 A drag, a wheel zoom, or a pan holds the view that you reach. A preset button resets the pan, the tilt, and the zoom. A manual change also releases the follow until you pick a preset again. OrbitControls handles the drag, the wheel zoom, and the right-drag pan. Two circle arrows beside the zoom buttons turn the view angle about the vertical axis. They keep the distance and the target, so the picture turns and does not shift. The speed slider sets the tempo from 0.25x to 2x. A seek slider moves to any point. A loop toggle repeats the piece.
 
+### Backdrop scenes
+The stage can sit over one of three procedural scenes: a cloud deck at golden hour, waves rolling onto a beach, and the Milky Way. Each scene is drawn on the ground under the piano, through the same camera, so it turns and zooms with the view. The scene also recolours the fog, the lights, and the reflections, so the piano belongs in the picture: warm key light from a low sun over the clouds, a high pale sun over the water, and cool moonlight under the stars.
+
+| Clouds | Ocean | Stars |
+|---|---|---|
+| ![Cloud deck at golden hour](docs/screenshots/backdrop-clouds.png) | ![Waves on a beach](docs/screenshots/backdrop-ocean.png) | ![Milky Way](docs/screenshots/backdrop-stars.png) |
+
+The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. Press B to cycle through the four. A change cross-fades over 0.6 seconds. Each scene is procedural, so nothing is downloaded and the scenes are the same size on every device.
+
+The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and no light march. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
+
 ### Video recording
 The recorder captures the canvas and the audio to a WebM file. It uses the browser MediaRecorder API at 60 frames per second. The file name records the shape, for example `piano-9x16-2026-11-18T09-12-44.webm`.
 
@@ -235,6 +246,7 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Pedal lane | Show or hide the pedal lanes. Press P to toggle them. |
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | View buttons | Switch between top, perform, front, side, and close views. |
+| Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, or stars. Press B to cycle through them. |
 | Mouse drag | Rotate the camera. |
 | Mouse wheel | Zoom in and out. |
 | Right drag | Move the view left and right along the keys. |
@@ -261,6 +273,9 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | `src/layout.js` | Key geometry for all 88 keys. No Three.js import. |
 | `src/fingering.js` | Hand split, chord grouping, and finger assignment. No Three.js import. |
 | `src/scene.js` | Renderer, lights, camera presets, the camera anchor, and OrbitControls. |
+| `src/backdroppolicy.js` | The backdrop scenes with their colours, the quality tiers, and the tier step. No Three.js import. |
+| `src/backdropglsl.js` | The backdrop shaders, as strings. No import. |
+| `src/backdrop.js` | The offscreen target, the ground plane, the cross-fade quad, the shadow layer, and the tier clock. |
 | `src/piano.js` | The keyboard, the keys, and the press animation. |
 | `src/bars.js` | The depth-travelling note bars and the pedal lanes. |
 | `src/pedals.js` | Pedal parsing, the hold state, and the lane geometry. No Three.js import. |
@@ -292,7 +307,7 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 npm test
 ```
 
-`npm test` runs fifteen unit suites and the smoke test. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 18 MIDIs, and runs the fingering engine on all 18 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 18 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 18 pieces pass.
+`npm test` runs nineteen unit suites and the smoke test. The backdrop test checks the scene table, the horizon rule, the tier choice per device, the tier step on frame time, the target size, the draw cadence, and the shader structure. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 18 MIDIs, and runs the fingering engine on all 18 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 18 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 18 pieces pass.
 
 `node tools/key-report.mjs` holds a second reader for the key signature. It walks the MIDI chunks itself, takes the meta event as a signed byte pair, and pairs the note events from the running status. It then checks the sheet against that read. All 12 pieces that name a key pass.
 
@@ -326,3 +341,5 @@ npm run fixtures
 - Recording uses the browser MediaRecorder API. Output is WebM. Some browsers may record video only if the audio tap is unavailable.
 - A phone that locks its screen keeps the audio only while the browser keeps its audio context. Safari may suspend that context anyway. The page declares playback audio through `navigator.audioSession` where the browser supports it, and the result on a locked iPhone needs a device check.
 - The recording fit changes the zoom only. It keeps the camera's target and angle, so a passage far from the target pulls the whole keyboard small rather than sliding the view over to it. A following preset (front, side, or close) already slides along the keys, and the fit then needs less of a pull-back.
+- The backdrop is a flat plane with a procedural shading, so it reads as ground seen from above and not as a volume. A near-horizontal view shows the horizon as a colour gradient behind the piano, and the stars scene shows a static star map there. A fade that starts from the plain stage begins at the floor's average colour, so the piano's shadow is missing for the first few frames of the fade.
+- The backdrop was measured on a desktop GPU only. The frame time added by the backdrop was under 0.3 ms per scene at the top tier. The phone tiers follow from the device profile, and the result on a real phone needs a device check.

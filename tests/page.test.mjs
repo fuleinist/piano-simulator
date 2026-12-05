@@ -277,6 +277,30 @@ test('the remote search is wired to a Worker proxy', () => {
   assert.match(proxy, /RateLimiter/, 'the proxy needs a rate limit');
 });
 
+test('the backdrop has a button per scene, a key to cycle, and a draw before the stage', () => {
+  const buttons = [...html.matchAll(/<button\b[^>]*\bdata-backdrop="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'stars'], 'one button per backdrop, in cycle order');
+  for (const m of html.matchAll(/<button\b[^>]*\bdata-backdrop="[^"]+"[^>]*>/g)) {
+    assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'a backdrop button must announce its state');
+  }
+  assert.equal(attr(html.match(/<button\b[^>]*\bdata-backdrop="off"[^>]*>/)[0], 'aria-pressed'), 'true', 'off is the scene the page opens on');
+  assert.match(css, /\.backdrop-grid\s*\{/, 'no .backdrop-grid rule in styles.css');
+
+  const main = read('src/main.js');
+  assert.match(main, /\[data-backdrop\]/, 'main.js does not wire the backdrop buttons');
+  assert.match(main, /case 'KeyB':[^\n]*scene\.backdrop\.cycle\(\)/, 'B does not cycle the backdrop');
+  assert.match(main, /scene\.render\(recorder\.recording\)/, 'a recording must draw the backdrop every frame');
+
+  const scene = read('src/scene.js');
+  assert.match(scene, /this\.backdrop\.prepare\(/, 'the stage renders without drawing the backdrop first');
+  assert.match(scene, /this\.backdrop\.resize\(\)/, 'a resize leaves the backdrop target at the old size');
+  assert.doesNotMatch(scene, /visibilitychange/, 'scene.js must not listen for a hidden tab');
+  // The scene draws through the stage camera, so the ground moves with the view.
+  const backdrop = read('src/backdrop.js');
+  assert.match(backdrop, /render\(this\.planeScene, this\.camera\)/, 'the backdrop must draw through the stage camera');
+  assert.match(backdrop, /new THREE\.ShadowMaterial/, 'the piano casts no shadow on the backdrop');
+});
+
 test('the deploy publishes the build output', () => {
   assert.equal(wrangler.assets.directory, './dist', 'the Worker must serve dist/');
   // vite writes to dist/ unless vite.config.js says otherwise.
