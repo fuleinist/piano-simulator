@@ -14,14 +14,14 @@ import {
 // and the hand above them.
 
 const VERT = /* glsl */`
-  attribute vec3 instanceColor;
+  attribute vec3 instanceTint;
   attribute float instanceAlpha;
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vAlpha;
   void main() {
     vUv = uv;
-    vColor = instanceColor;
+    vColor = instanceTint;
     vAlpha = instanceAlpha;
     #ifdef BILLBOARD
       // The quad faces the camera: the instance matrix gives the centre and
@@ -75,14 +75,20 @@ function material(band) {
   });
 }
 
-/** An instanced quad with a per-instance alpha beside the per-instance colour. */
+/** An instanced quad with per-instance tint and alpha attributes. */
 function pool(scene, count, band) {
   const geo = new THREE.PlaneGeometry(1, 1);
+  const tint = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+  tint.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('instanceTint', tint);
   const alpha = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
   alpha.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('instanceAlpha', alpha);
   const mesh = new THREE.InstancedMesh(geo, material(band), count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  // Read from instanceTint so callers still see the particle colour without
+  // creating the renderer's instanceColor buffer.
+  mesh.getColorAt = (index, color) => color.fromArray(tint.array, index * 3);
   mesh.frustumCulled = false;
   // Last of the transparent pass, after the note bars.
   mesh.renderOrder = 20;
@@ -229,6 +235,7 @@ export class KeyFx {
 
   _updateSprites(dt, camera) {
     const d = this._dummy;
+    const tint = this.sprites.geometry.attributes.instanceTint.array;
     let idx = 0;
     for (let i = 0; i < this._sprite.length; i++) {
       const p = this._sprite[i];
@@ -256,18 +263,21 @@ export class KeyFx {
       d.updateMatrix();
       this.sprites.setMatrixAt(idx, d.matrix);
       const { tone, alpha } = this._fade(p, t);
-      this.sprites.setColorAt(idx, tone);
+      tint[idx * 3] = tone.r;
+      tint[idx * 3 + 1] = tone.g;
+      tint[idx * 3 + 2] = tone.b;
       this.sprites.geometry.attributes.instanceAlpha.array[idx] = alpha;
       idx++;
     }
     this.sprites.count = idx;
     this.sprites.instanceMatrix.needsUpdate = true;
-    if (this.sprites.instanceColor) this.sprites.instanceColor.needsUpdate = true;
+    this.sprites.geometry.attributes.instanceTint.needsUpdate = true;
     this.sprites.geometry.attributes.instanceAlpha.needsUpdate = true;
   }
 
   _updateRings(dt) {
     const d = this._dummy;
+    const tint = this.rings.geometry.attributes.instanceTint.array;
     let idx = 0;
     for (let i = 0; i < this._ring.length; i++) {
       const p = this._ring[i];
@@ -291,13 +301,15 @@ export class KeyFx {
       d.updateMatrix();
       this.rings.setMatrixAt(idx, d.matrix);
       this._tint.copy(this._main).lerp(this._white, p.tone);
-      this.rings.setColorAt(idx, this._tint);
+      tint[idx * 3] = this._tint.r;
+      tint[idx * 3 + 1] = this._tint.g;
+      tint[idx * 3 + 2] = this._tint.b;
       this.rings.geometry.attributes.instanceAlpha.array[idx] = Math.pow(1 - t, 1.5);
       idx++;
     }
     this.rings.count = idx;
     this.rings.instanceMatrix.needsUpdate = true;
-    if (this.rings.instanceColor) this.rings.instanceColor.needsUpdate = true;
+    this.rings.geometry.attributes.instanceTint.needsUpdate = true;
     this.rings.geometry.attributes.instanceAlpha.needsUpdate = true;
   }
 }

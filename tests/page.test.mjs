@@ -333,6 +333,19 @@ test('the key effects have a button per effect, a colour, and a key to cycle', (
     'the piano does not report a press');
 });
 
+test('the effect shader leaves the instancing attributes to the renderer', () => {
+  const fx = read('src/fx.js');
+  const match = fx.match(/const VERT = [^`]*`([\s\S]*?)`;/);
+  assert.ok(match, 'src/fx.js has no VERT vertex shader');
+  const vert = match[1];
+  // Three.js declares instanceMatrix and instanceColor on an InstancedMesh;
+  // declaring either again in a ShaderMaterial fails shader compile.
+  assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceColor\b/,
+    'vertex shader redeclares instanceColor, which the renderer owns');
+  assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceMatrix\b/,
+    'vertex shader redeclares instanceMatrix, which the renderer owns');
+});
+
 test('the speed knob trips at 1.00x in the middle of its travel', () => {
   const knob = html.match(/<input\b[^>]*\bid="speed"[^>]*>/);
   assert.ok(knob, 'index.html carries no #speed input');
