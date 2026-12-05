@@ -3,15 +3,20 @@ import assert from 'node:assert/strict';
 import {
   BACKDROPS, BACKDROP_ORDER, TIERS, TIER_UP_S, TIER_DOWN_S,
   nextBackdrop, initialTier, nextTier, targetSize, dueThisFrame, timeScale, meanMs,
+  FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, PLATE_DROP, cameraFar, plateSize,
+  WIND, CLOUD_DRIFT, CLOUD_SCALE, cloudDrift, STARS_PERIOD_S, starsSpinRate, SKY_HORIZON, skyShare,
 } from '../src/backdroppolicy.js';
 import * as GLSL from '../src/backdropglsl.js';
 
-test('the backdrop cycle runs off, clouds, ocean, stars and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars']);
+const SCENES = ['clouds', 'ocean', 'stars', 'dunes'];
+const SHADERS = { off: GLSL.OFF_FRAG, clouds: GLSL.CLOUDS_FRAG, ocean: GLSL.OCEAN_FRAG, stars: GLSL.STARS_FRAG, dunes: GLSL.DUNES_FRAG };
+
+test('the backdrop cycle runs off, clouds, ocean, stars, dunes and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars', 'dunes']);
   let id = 'off';
   const walk = [];
-  for (let i = 0; i < 4; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'stars', 'off']);
+  for (let i = 0; i < 5; i++) { id = nextBackdrop(id); walk.push(id); }
+  assert.deepEqual(walk, ['clouds', 'ocean', 'stars', 'dunes', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
@@ -37,15 +42,40 @@ test('every scene carries the colours the stage takes on', () => {
 });
 
 test("a scene's horizon meets its fog, so the plane fades into the background", () => {
-  for (const id of ['clouds', 'ocean', 'stars']) {
+  for (const id of SCENES) {
     assert.equal(BACKDROPS[id].fog, BACKDROPS[id].background.bottom, id);
   }
 });
 
 test('a scene without a sun takes the key light as its sun', () => {
-  for (const id of ['clouds', 'ocean', 'stars']) {
+  for (const id of SCENES) {
     assert.deepEqual(BACKDROPS[id].sun, BACKDROPS[id].key.pos, id);
   }
+});
+
+test('the plate hangs five times deeper than the old floor', () => {
+  assert.equal(PLATE_DROP, 5);
+  assert.equal(PLATE_Y, -8.5);
+});
+
+test('the sky holds the fog colour up to its horizon, then fades to the top colour', () => {
+  assert.equal(skyShare(0), 0, 'the bottom of the screen is the fog colour');
+  assert.equal(skyShare(SKY_HORIZON), 0, 'the horizon line is the fog colour, where the plate ends');
+  assert.equal(skyShare(1), 1, 'the top of the screen is the top colour');
+  assert.ok(Math.abs(skyShare(1 - (1 - SKY_HORIZON) / 2) - 0.5) < 1e-12, 'the gradient is even above the horizon');
+  // The front preset puts the horizon at 0.69 of the screen: the fog meets the plate there.
+  assert.ok(SKY_HORIZON > 0.65 && SKY_HORIZON < 0.75);
+});
+
+test('the far plane clears the fog at the farthest pull-back, and the plate runs past the far clip', () => {
+  // The fog stretches with the pull-back: FOG_FAR times MAX_DISTANCE over FOG_REFERENCE.
+  const fogAtMaxPull = FOG_FAR * (MAX_DISTANCE / FOG_REFERENCE);
+  assert.ok(fogAtMaxPull > 520 && fogAtMaxPull < 522, `the fog ends at ${fogAtMaxPull.toFixed(1)} units at the farthest pull-back`);
+  assert.equal(cameraFar(), 800);
+  assert.ok(cameraFar() >= fogAtMaxPull * 1.5, 'the far plane sits half again past the fog');
+  // From the farthest camera position, the plate reaches past the far clip in every direction.
+  assert.equal(plateSize(cameraFar()), 2000);
+  assert.ok(plateSize(cameraFar()) / 2 >= cameraFar() + MAX_DISTANCE);
 });
 
 test('the tiers step down in octaves, light samples, size and cadence', () => {
@@ -113,21 +143,60 @@ test('the mean frame time over a window', () => {
 });
 
 test('every scene shader ends in the same fog and dither, and reads the tier uniforms', () => {
-  for (const [name, src] of Object.entries({
-    off: GLSL.OFF_FRAG, clouds: GLSL.CLOUDS_FRAG, ocean: GLSL.OCEAN_FRAG, stars: GLSL.STARS_FRAG,
-  })) {
+  for (const [name, src] of Object.entries(SHADERS)) {
     assert.ok(src.includes('uniform int uOctaves;'), `${name} reads the octave count`);
     assert.ok(src.includes('uFogNear') && src.includes('vFogDepth'), `${name} fogs`);
     assert.ok(src.includes('/ 255.0'), `${name} dithers`);
     assert.ok(src.includes('varying vec3 vWorld'), `${name} is placed in the world`);
   }
   assert.ok(GLSL.CLOUDS_FRAG.includes('if (uMarch > 0)'), 'the clouds march toward the sun');
-  assert.ok(!GLSL.OCEAN_FRAG.includes('if (uMarch') && !GLSL.STARS_FRAG.includes('if (uMarch'), 'only the clouds march');
+  for (const name of ['ocean', 'stars', 'dunes']) {
+    assert.ok(!SHADERS[name].includes('if (uMarch'), `only the clouds march, not the ${name}`);
+  }
   // The stage applies its tone fit in the shader, because the offscreen pass has none.
   assert.ok(GLSL.COMMON.includes('0.59719'), 'the ACES input matrix');
+  // The quad cross-fades, and keeps the target's alpha so the sky shows above the plate.
   assert.ok(GLSL.QUAD_FRAG.includes('uPrev') && GLSL.QUAD_FRAG.includes('uFade'), 'the quad cross-fades');
+  assert.ok(GLSL.QUAD_FRAG.includes('mix(prev.a, cur.a, uFade)'), 'the quad keeps the target alpha');
   // No shader samples a texture: the scenes are procedural, nothing is loaded.
-  for (const src of [GLSL.OFF_FRAG, GLSL.CLOUDS_FRAG, GLSL.OCEAN_FRAG, GLSL.STARS_FRAG]) {
+  for (const src of Object.values(SHADERS)) {
     assert.ok(!/texture2D|sampler/.test(src), 'no texture reads');
   }
+});
+
+test('the cloud deck drifts with the wind and its shapes evolve as it moves', () => {
+  // One scene unit a second downwind, so the deck crosses the 52-unit keyboard in under a minute.
+  assert.equal(CLOUD_DRIFT, 1.0);
+  assert.equal(CLOUD_SCALE, 0.12);
+  assert.ok(Math.abs(cloudDrift() - 0.12) < 1e-12, 'the drift in the shader units');
+  const tenSeconds = cloudDrift() * 10 / CLOUD_SCALE;
+  assert.ok(Math.abs(tenSeconds - 10) < 1e-9, `the deck moves ${tenSeconds} scene units in ten seconds`);
+  assert.ok(Math.abs(Math.hypot(...WIND) - 1) < 1e-3, 'the wind is a unit vector');
+  assert.ok(WIND[0] > 0 && WIND[1] > 0, 'the wind blows toward the far keys');
+  // Every cloud field is read at the moved position, so the drift costs no extra samples.
+  assert.ok(GLSL.CLOUDS_FRAG.includes('uniform vec2 uWind;') && GLSL.CLOUDS_FRAG.includes('uniform float uDrift;'));
+  assert.match(GLSL.CLOUDS_FRAG, /vec2 pc = p \+ uWind \* uDrift \* t;/);
+  const samples = GLSL.CLOUDS_FRAG.match(/fbm\(/g).length - 1; // less the definition
+  assert.equal(samples, 6, 'the same six fbm calls as before the drift: two warps, the cover, the billows, two march paths');
+  assert.ok(GLSL.CLOUDS_FRAG.includes('uDrift * t * 0.08') && GLSL.CLOUDS_FRAG.includes('uDrift * t * 0.06'), 'the warp follows at a different rate');
+  assert.ok(!GLSL.CLOUDS_FRAG.includes('uTime * 0.03'), 'the old near-static clock is gone');
+});
+
+test('the night sky turns once in STARS_PERIOD_S seconds', () => {
+  assert.equal(STARS_PERIOD_S, 360);
+  assert.ok(Math.abs(starsSpinRate() - (2 * Math.PI) / 360) < 1e-15);
+  // One degree a second: a full turn in six minutes.
+  assert.ok(Math.abs(starsSpinRate() * 180 / Math.PI - 1) < 1e-12);
+  assert.ok(GLSL.STARS_FRAG.includes('uniform float uSpin;'));
+  assert.ok(GLSL.STARS_FRAG.includes('float a = uTime * uSpin;'), 'the turn follows the clock');
+});
+
+test('the dunes blow sand along the wind and fade their ripples with distance', () => {
+  assert.ok(GLSL.DUNES_FRAG.includes('uniform vec2 uWind;'), 'the dunes read the wind');
+  assert.ok(GLSL.DUNES_FRAG.includes('- t * 2.0'), 'the grain runs downwind');
+  assert.ok(GLSL.DUNES_FRAG.includes('fwidth(rp)'), 'the ripples fade with the pixel footprint');
+  // One fbm and three value noises in the scene's own body: cheaper than the clouds' march.
+  const body = GLSL.DUNES_FRAG.slice(GLSL.DUNES_FRAG.indexOf('void main()'));
+  assert.equal(body.match(/fbm\(/g).length, 1);
+  assert.equal(body.match(/vnoise\(/g).length, 3);
 });

@@ -2,12 +2,82 @@
 // global, so node --test can import every function here.
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
-// golden-hour cloud deck, waves on a beach, or the Milky Way. Each scene also
-// carries the colours the stage must take on, so the fog, the lights and the
-// reflections agree with the ground the piano sits over.
+// golden-hour cloud deck, waves on a beach, the Milky Way, or a sand sea.
+// Each scene also carries the colours the stage must take on, so the fog, the
+// lights and the reflections agree with the ground the piano sits over.
 //
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
+
+// The stage numbers the plate and the far plane derive from. src/scene.js
+// imports these, so the fog, the camera limits and the plate agree.
+
+/** The depth range the fog fades over, at the default view distance. */
+export const FOG_NEAR = 70;
+export const FOG_FAR = 160;
+/** The view distance where the fog is tuned: the top preset's height. */
+export const FOG_REFERENCE = 46;
+/** The farthest the controls let the camera go from the keys. */
+export const MAX_DISTANCE = 150;
+
+/**
+ * The camera's far plane. A pull-back stretches the fog to FOG_FAR times the
+ * pull, and the farthest pull is MAX_DISTANCE over FOG_REFERENCE. The far
+ * plane sits half again past that, so the fog is complete before anything
+ * clips, and a viewer never sees the clip line on the ground.
+ */
+export function cameraFar(fogFar = FOG_FAR, maxDistance = MAX_DISTANCE, reference = FOG_REFERENCE) {
+  return Math.ceil(fogFar * (maxDistance / reference) * 1.5 / 100) * 100;
+}
+
+/** The old floor's depth below the keys, the reference for the plate's drop. */
+export const FLOOR_Y = -1.7;
+/** How many times deeper than the floor the plate hangs. */
+export const PLATE_DROP = 5;
+/** The plate's height: the ground the scenes are drawn on. */
+export const PLATE_Y = FLOOR_Y * PLATE_DROP;
+
+/**
+ * The plate's side. From the farthest camera position the plate must reach
+ * past the far clip in every direction, so it fills the frame to the horizon
+ * and reads as infinite. The plate's size costs nothing: the shader runs once
+ * per screen pixel, whatever the plate's area.
+ */
+export function plateSize(farPlane, maxDistance = MAX_DISTANCE) {
+  return 2 * Math.ceil((farPlane + maxDistance) / 100) * 100;
+}
+
+/** The wind over the scenes: the direction it blows on the ground (x, z), unit length. */
+export const WIND = [0.923, 0.385];
+/** How fast the cloud deck drifts downwind, in scene units per second. */
+export const CLOUD_DRIFT = 1.0;
+/** The cloud shader's scale, in its own units per scene unit. */
+export const CLOUD_SCALE = 0.12;
+/** The cloud deck's drift in the cloud shader's units per second. */
+export function cloudDrift(drift = CLOUD_DRIFT, scale = CLOUD_SCALE) {
+  return drift * scale;
+}
+
+/** One turn of the night sky in this many seconds. */
+export const STARS_PERIOD_S = 360;
+/** The night sky's spin, in radians per second. */
+export function starsSpinRate(period = STARS_PERIOD_S) {
+  return (2 * Math.PI) / period;
+}
+
+/**
+ * Where the horizon sits in the sky texture, as a share of the screen height
+ * from the bottom. The front preset puts it at 0.69. The sky gradient runs
+ * from the fog colour at that line to the top colour at the top of the screen,
+ * and holds the fog colour below it, so the plate fades into the sky without
+ * a seam. A camera that looks level sees the haze band above the plate.
+ */
+export const SKY_HORIZON = 0.7;
+
+/** A screen share from the bottom, mapped onto the sky's gradient. */
+export function skyShare(t, horizon = SKY_HORIZON) {
+  return t <= horizon ? 0 : (t - horizon) / (1 - horizon);
+}
 
 export const BACKDROPS = {
   off: {
@@ -17,7 +87,7 @@ export const BACKDROPS = {
     fog: 0x07090f,
     key: { color: 0xfff0da, intensity: 2.4, pos: [20, 44, 26] },
     hemi: { sky: 0x93a7cc, ground: 0x0c0f16, intensity: 0.55 },
-    rim: { color: 0x5f7dff, intensity: 0.9 },
+    rim: { color: 0x5f7dff, intensity: 0.9, pos: [-24, 18, -34] },
     warm: { color: 0xffb877, intensity: 0.5 },
     environmentIntensity: 0.55,
     background: { top: 0x07090f, bottom: 0x07090f, stars: false },
@@ -25,49 +95,91 @@ export const BACKDROPS = {
   },
   clouds: {
     label: 'Clouds',
-    // A low sun from the front right. Warm light on the keys, violet shade in
-    // the cloud gaps, and a warm haze that the fog and the horizon share.
-    fog: 0xe9a870,
-    key: { color: 0xffb070, intensity: 2.6, pos: [60, 16, 34] },
-    hemi: { sky: 0xffc08a, ground: 0x4a3a5a, intensity: 0.6 },
-    rim: { color: 0x7a6cff, intensity: 0.7 },
-    warm: { color: 0xffb877, intensity: 0.45 },
-    environmentIntensity: 0.6,
-    background: { top: 0x6d6a9c, bottom: 0xe9a870, stars: false },
-    shadow: 0.35,
-    sun: [60, 16, 34],
+    // Golden hour: a low sun ahead and to the right. Warm amber light rakes
+    // across the cloud tops, deep plum fills the valleys, and a cool fill
+    // keeps the keys and hands readable.
+    fog: 0xe8a978,
+    key: { color: 0xffb36b, intensity: 2.8, pos: [16, 15, -38] },
+    hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
+    rim: { color: 0x8ea2ff, intensity: 1.0, pos: [-26, 16, 24] },
+    warm: { color: 0xffb26b, intensity: 55 },
+    environmentIntensity: 0.65,
+    background: {
+      top: 0x343f74,
+      mid: 0xbd7d7c,
+      bottom: 0xe8a978,
+      stars: false,
+      glow: { x: 0.78, y: 0.81, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
+    },
+    shadow: 0.18,
+    shadowColor: 0x2a1d3d,
+    sun: [16, 15, -38],
   },
   ocean: {
     label: 'Ocean',
-    // A high afternoon sun. The water reflects a pale sky, so the piano gets
-    // more of its environment light than it does under the clouds.
-    fog: 0xcfe9f5,
-    key: { color: 0xfff4e0, intensity: 2.6, pos: [30, 50, 20] },
-    hemi: { sky: 0xbfe8ff, ground: 0x2a4a6a, intensity: 0.7 },
-    rim: { color: 0x5f9fff, intensity: 0.8 },
-    warm: { color: 0xffe0b0, intensity: 0.3 },
-    environmentIntensity: 0.7,
-    background: { top: 0x4a9be0, bottom: 0xcfe9f5, stars: false },
-    shadow: 0.4,
-    sun: [30, 50, 20],
+    // Blue hour: the sun sits low on the left after dusk, leaving a faint rose
+    // mist on the horizon and a silver twilight path across cobalt swells.
+    fog: 0x5c759a,
+    key: { color: 0xd0e2ff, intensity: 2.2, pos: [-16, 18, -42] },
+    hemi: { sky: 0x89b2e8, ground: 0x132742, intensity: 0.7 },
+    rim: { color: 0x72a4e8, intensity: 0.95, pos: [24, 16, 26] },
+    warm: { color: 0xffb370, intensity: 52 },
+    environmentIntensity: 0.65,
+    background: {
+      top: 0x0e1d3d,
+      mid: 0x365582,
+      bottom: 0x5c759a,
+      stars: false,
+      glow: { x: 0.24, y: 0.78, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
+    },
+    shadow: 0.10,
+    shadowColor: 0x0a162c,
+    sun: [-16, 18, -42],
   },
   stars: {
     label: 'Stars',
-    // Moonlight from behind the left shoulder. No sun, a dim cool key, and no
-    // shadow on the star field, because nothing there takes one.
-    fog: 0x05070f,
-    key: { color: 0x9fb4ff, intensity: 2.1, pos: [-20, 40, -10] },
-    hemi: { sky: 0x3a4a80, ground: 0x05070f, intensity: 0.6 },
-    rim: { color: 0x6a7dff, intensity: 0.9 },
-    warm: { color: 0xffb877, intensity: 0.3 },
-    environmentIntensity: 0.45,
-    background: { top: 0x05070f, bottom: 0x05070f, stars: true },
+    // Night: silver-blue moonlight from the upper left balances the Milky Way
+    // rising on the right. A front fill keeps the wrists and keys lit.
+    fog: 0x040712,
+    key: { color: 0xa4bcff, intensity: 2.2, pos: [-20, 22, -42] },
+    hemi: { sky: 0x3f5494, ground: 0x050814, intensity: 0.65 },
+    rim: { color: 0x6286ff, intensity: 1.25, pos: [24, 18, 30] },
+    warm: { color: 0xffc88c, intensity: 68 },
+    environmentIntensity: 0.5,
+    background: {
+      top: 0x02040a,
+      mid: 0x091024,
+      bottom: 0x040712,
+      stars: true,
+      glow: { x: 0.18, y: 0.85, rx: 0.20, ry: 0.13, color: 0xaec6ff, strength: 0.36, disc: 0.022 },
+    },
     shadow: 0,
-    sun: [-20, 40, -10],
+    sun: [-20, 22, -42],
+  },
+  dunes: {
+    label: 'Dunes',
+    // Late afternoon: warm sun from the left lights the long windward slopes
+    // and leaves cool violet shade on the slip faces.
+    fog: 0xdca972,
+    key: { color: 0xffcf92, intensity: 2.6, pos: [-46, 20, -8] },
+    hemi: { sky: 0x8db6eb, ground: 0xb28248, intensity: 0.65 },
+    rim: { color: 0x6e9eff, intensity: 0.95, pos: [28, 16, 24] },
+    warm: { color: 0xffba74, intensity: 45 },
+    environmentIntensity: 0.62,
+    background: {
+      top: 0x4376b8,
+      mid: 0x8ea4c2,
+      bottom: 0xdca972,
+      stars: false,
+      glow: { x: 0.04, y: 0.77, rx: 0.48, ry: 0.18, color: 0xffd28e, strength: 0.60, disc: 0 },
+    },
+    shadow: 0.28,
+    shadowColor: 0x282034,
+    sun: [-46, 20, -8],
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'stars'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'stars', 'dunes'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {

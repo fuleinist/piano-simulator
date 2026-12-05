@@ -279,7 +279,7 @@ test('the remote search is wired to a Worker proxy', () => {
 
 test('the backdrop has a button per scene, a key to cycle, and a draw before the stage', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-backdrop="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'stars'], 'one button per backdrop, in cycle order');
+  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'stars', 'dunes'], 'one button per backdrop, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-backdrop="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'a backdrop button must announce its state');
   }
@@ -299,6 +299,11 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   const backdrop = read('src/backdrop.js');
   assert.match(backdrop, /render\(this\.planeScene, this\.camera\)/, 'the backdrop must draw through the stage camera');
   assert.match(backdrop, /new THREE\.ShadowMaterial/, 'the piano casts no shadow on the backdrop');
+  // The plate hangs deep and wide, the far plane clears the fog, and the quad
+  // lets the stage's sky show above the horizon instead of a black band.
+  assert.match(scene, /new THREE\.PerspectiveCamera\(45, 1, 0\.1, cameraFar\(\)\)/, 'the far plane no longer derives from the fog');
+  assert.match(backdrop, /renderer\.setClearAlpha\(0\)/, 'the offscreen target must clear to nothing above the plate');
+  assert.match(backdrop, /transparent: true,\s*depthWrite: false/, 'the quad must let the sky show through its clear alpha');
 });
 
 test('the deploy publishes the build output', () => {
