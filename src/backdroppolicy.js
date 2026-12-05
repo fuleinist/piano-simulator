@@ -2,12 +2,82 @@
 // global, so node --test can import every function here.
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
-// golden-hour cloud deck, waves on a beach, or the Milky Way. Each scene also
-// carries the colours the stage must take on, so the fog, the lights and the
-// reflections agree with the ground the piano sits over.
+// golden-hour cloud deck, waves on a beach, the Milky Way, or a sand sea.
+// Each scene also carries the colours the stage must take on, so the fog, the
+// lights and the reflections agree with the ground the piano sits over.
 //
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
+
+// The stage numbers the plate and the far plane derive from. src/scene.js
+// imports these, so the fog, the camera limits and the plate agree.
+
+/** The depth range the fog fades over, at the default view distance. */
+export const FOG_NEAR = 70;
+export const FOG_FAR = 160;
+/** The view distance where the fog is tuned: the top preset's height. */
+export const FOG_REFERENCE = 46;
+/** The farthest the controls let the camera go from the keys. */
+export const MAX_DISTANCE = 150;
+
+/**
+ * The camera's far plane. A pull-back stretches the fog to FOG_FAR times the
+ * pull, and the farthest pull is MAX_DISTANCE over FOG_REFERENCE. The far
+ * plane sits half again past that, so the fog is complete before anything
+ * clips, and a viewer never sees the clip line on the ground.
+ */
+export function cameraFar(fogFar = FOG_FAR, maxDistance = MAX_DISTANCE, reference = FOG_REFERENCE) {
+  return Math.ceil(fogFar * (maxDistance / reference) * 1.5 / 100) * 100;
+}
+
+/** The old floor's depth below the keys, the reference for the plate's drop. */
+export const FLOOR_Y = -1.7;
+/** How many times deeper than the floor the plate hangs. */
+export const PLATE_DROP = 5;
+/** The plate's height: the ground the scenes are drawn on. */
+export const PLATE_Y = FLOOR_Y * PLATE_DROP;
+
+/**
+ * The plate's side. From the farthest camera position the plate must reach
+ * past the far clip in every direction, so it fills the frame to the horizon
+ * and reads as infinite. The plate's size costs nothing: the shader runs once
+ * per screen pixel, whatever the plate's area.
+ */
+export function plateSize(farPlane, maxDistance = MAX_DISTANCE) {
+  return 2 * Math.ceil((farPlane + maxDistance) / 100) * 100;
+}
+
+/** The wind over the scenes: the direction it blows on the ground (x, z), unit length. */
+export const WIND = [0.923, 0.385];
+/** How fast the cloud deck drifts downwind, in scene units per second. */
+export const CLOUD_DRIFT = 1.0;
+/** The cloud shader's scale, in its own units per scene unit. */
+export const CLOUD_SCALE = 0.12;
+/** The cloud deck's drift in the cloud shader's units per second. */
+export function cloudDrift(drift = CLOUD_DRIFT, scale = CLOUD_SCALE) {
+  return drift * scale;
+}
+
+/** One turn of the night sky in this many seconds. */
+export const STARS_PERIOD_S = 360;
+/** The night sky's spin, in radians per second. */
+export function starsSpinRate(period = STARS_PERIOD_S) {
+  return (2 * Math.PI) / period;
+}
+
+/**
+ * Where the horizon sits in the sky texture, as a share of the screen height
+ * from the bottom. The front preset puts it at 0.69. The sky gradient runs
+ * from the fog colour at that line to the top colour at the top of the screen,
+ * and holds the fog colour below it, so the plate fades into the sky without
+ * a seam. A camera that looks level sees the haze band above the plate.
+ */
+export const SKY_HORIZON = 0.7;
+
+/** A screen share from the bottom, mapped onto the sky's gradient. */
+export function skyShare(t, horizon = SKY_HORIZON) {
+  return t <= horizon ? 0 : (t - horizon) / (1 - horizon);
+}
 
 export const BACKDROPS = {
   off: {
@@ -65,9 +135,24 @@ export const BACKDROPS = {
     shadow: 0,
     sun: [-20, 40, -10],
   },
+  dunes: {
+    label: 'Dunes',
+    // A late-afternoon sun from the front left, low enough to light the long
+    // windward slopes and shade the slip faces. The sand throws warm light back
+    // up, so the hemisphere's ground colour is sand.
+    fog: 0xe6cfa8,
+    key: { color: 0xffd2a0, intensity: 2.4, pos: [-50, 28, 20] },
+    hemi: { sky: 0xbcd0f0, ground: 0xa8865a, intensity: 0.6 },
+    rim: { color: 0x6a8cff, intensity: 0.7 },
+    warm: { color: 0xffb877, intensity: 0.4 },
+    environmentIntensity: 0.6,
+    background: { top: 0x7fa8d8, bottom: 0xe6cfa8, stars: false },
+    shadow: 0.4,
+    sun: [-50, 28, 20],
+  },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'stars'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'stars', 'dunes'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {

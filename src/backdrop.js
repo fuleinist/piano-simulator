@@ -2,17 +2,24 @@ import * as THREE from 'three';
 import {
   BACKDROPS, TIERS, TIER_UP_MS, TIER_DOWN_MS, initialTier, nextTier, nextBackdrop,
   targetSize, dueThisFrame, timeScale, meanMs,
+  PLATE_Y, cameraFar, plateSize, WIND, cloudDrift, starsSpinRate, skyShare, SKY_HORIZON,
 } from './backdroppolicy.js';
 import {
-  PLANE_VERT, COMMON, OFF_FRAG, CLOUDS_FRAG, OCEAN_FRAG, STARS_FRAG, QUAD_VERT, QUAD_FRAG,
+  PLANE_VERT, COMMON, OFF_FRAG, CLOUDS_FRAG, OCEAN_FRAG, STARS_FRAG, DUNES_FRAG, QUAD_VERT, QUAD_FRAG,
 } from './backdropglsl.js';
 
-// The backdrop: a procedural scene drawn on the ground under the piano.
+// The backdrop: a procedural scene drawn on a plate far under the piano.
 //
 // The scene is drawn once into a small offscreen target from the stage
-// camera, and a quad at the far plane shows that target. The piano and the
-// bars draw over it, so the ground sits behind everything and still moves
-// with the camera, because it was drawn through the same camera.
+// camera, and a quad at the far plane shows it. The piano and the bars draw
+// over it, so the ground sits behind everything and still moves with the
+// camera, because it was drawn through the same camera.
+//
+// The plate hangs five times deeper than the old floor, and its side reaches
+// past the far clip from every camera position the controls allow. So the
+// ground fills the frame to the horizon and reads as infinite, and the fog
+// is complete before the far clip, so no edge shows. The plate's area costs
+// nothing: the shader runs once per screen pixel.
 //
 // The target is a share of the drawing buffer, and a phone draws it every
 // other frame. The frame time then steps the quality tier down or up.
@@ -28,24 +35,22 @@ const FADE_S = 0.6;
 // Frames in the window that steps the tier.
 const WINDOW = 60;
 
-// The size of the plane under the piano, the same as the old floor.
-const PLANE = 320;
-const PLANE_Y = -1.7;
-
-const FRAGMENTS = { off: OFF_FRAG, clouds: CLOUDS_FRAG, ocean: OCEAN_FRAG, stars: STARS_FRAG };
+// The plate under the piano: its height and its side, from the policy.
+const PLANE = plateSize(cameraFar());
+const FRAGMENTS = { off: OFF_FRAG, clouds: CLOUDS_FRAG, ocean: OCEAN_FRAG, stars: STARS_FRAG, dunes: DUNES_FRAG };
 
 /** An sRGB hex as the 0..1 floats the shaders blend in display space. */
 function displayRGB(hex) {
   return [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 }
 
-/** A vertical gradient texture for the background, sky over ground. */
+/** A vertical gradient texture for the background: the sky above the horizon. */
 function gradientTexture(top, bottom) {
   const h = 64;
   const data = new Uint8Array(h * 4);
   const a = displayRGB(top), b = displayRGB(bottom);
   for (let i = 0; i < h; i++) {
-    const t = i / (h - 1); // row 0 is the bottom of the screen
+    const t = skyShare(i / (h - 1)); // row 0 is the bottom of the screen
     for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round(255 * (b[c] + (a[c] - b[c]) * t));
     data[i * 4 + 3] = 255;
   }
@@ -69,8 +74,9 @@ function starMapTexture(top, bottom) {
   };
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const t = y / (h - 1);
-      const band = Math.exp(-Math.pow((y - h * 0.62) / (h * 0.18), 2));
+      const t = skyShare(y / (h - 1));
+      // The band sits above the horizon line, in the sky the plate leaves visible.
+      const band = Math.exp(-Math.pow((y - h * SKY_HORIZON - h * 0.1) / (h * 0.14), 2));
       let r = b[0] + (a[0] - b[0]) * t, g = b[1] + (a[1] - b[1]) * t, bl = b[2] + (a[2] - b[2]) * t;
       r += 0.35 * band * 0.95; g += 0.35 * band * 0.80; bl += 0.35 * band * 0.62;
       if (rand() < 0.02) {
@@ -128,6 +134,13 @@ export class Backdrop {
     this.lights = lights;
     this.floor = floor;
 
+    // The offscreen pass clears its target to nothing where the plate is not
+    // drawn, which is above the horizon. The quad keeps that alpha, so the
+    // stage's own sky shows there. The stage's passes set their own clear:
+    // a colour background forces alpha 1, and a texture background paints
+    // the whole frame.
+    renderer.setClearAlpha(0);
+
     this.id = 'off';
     this.prevId = 'off';
     this.fade = 1;
@@ -159,7 +172,12 @@ export class Backdrop {
       uFogNear: { value: 70 },
       uFogFar: { value: 160 },
       uExposure: { value: renderer.toneMappingExposure },
-      uOffColor: { value: new THREE.Color().setRGB(...displayRGB(OFF_GROUND), THREE.SRGBColorSpace) },
+      uOffColor: { value: new THREE.Color().setRGB(...displayRGB(OFF_GROUND), THREE.LinearSRGBColorSpace) },
+      // The wind and the sky's turn, from the policy: the clouds drift with
+      // the wind, the dunes blow their sand along it, and the stars turn.
+      uWind: { value: new THREE.Vector2(...WIND) },
+      uDrift: { value: cloudDrift() },
+      uSpin: { value: starsSpinRate() },
     };
     this.materials = {};
     for (const [name, fragment] of Object.entries(FRAGMENTS)) {
@@ -175,7 +193,7 @@ export class Backdrop {
     // pass costs one draw call.
     this.plane = new THREE.Mesh(new THREE.PlaneGeometry(PLANE, PLANE), this.materials.off);
     this.plane.rotation.x = -Math.PI / 2;
-    this.plane.position.y = PLANE_Y;
+    this.plane.position.y = PLATE_Y;
     this.planeScene = new THREE.Scene();
     this.planeScene.add(this.plane);
 
@@ -192,6 +210,10 @@ export class Backdrop {
           uPrev: { value: this.targets[1].texture },
           uFade: { value: 1 },
         },
+        // Transparent, so the alpha the target carries lets the stage's sky
+        // show above the horizon. The quad still tests depth, so the piano
+        // and the bars stay in front of it.
+        transparent: true,
         depthWrite: false,
       }),
     );
@@ -207,7 +229,7 @@ export class Backdrop {
       new THREE.ShadowMaterial({ opacity: 0 }),
     );
     this.shadow.rotation.x = -Math.PI / 2;
-    this.shadow.position.y = PLANE_Y + 0.01;
+    this.shadow.position.y = PLATE_Y + 0.01;
     this.shadow.receiveShadow = true;
     this.shadow.visible = false;
     scene.add(this.shadow);
@@ -280,8 +302,10 @@ export class Backdrop {
     const sun = b.sun || b.key.pos;
     this.uniforms.uSunDir.value.set(...sun).normalize();
     this.uniforms.uSunColor.value.setHex(b.key.color);
-    const fog = displayRGB(b.fog);
-    this.uniforms.uFogColor.value.setRGB(...fog, THREE.SRGBColorSpace);
+    // The shaders blend in display space, so the fog and the ground go in as
+    // their display values. A Color converts an sRGB input to linear, and the
+    // linear value would show darker than the sky's texture of the same hex.
+    this.uniforms.uFogColor.value.setRGB(...displayRGB(b.fog), THREE.LinearSRGBColorSpace);
     this.shadow.material.opacity = b.shadow;
   }
 

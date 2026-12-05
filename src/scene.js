@@ -5,6 +5,7 @@ import { BOARD_W } from './layout.js';
 import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, cameraFar } from './backdroppolicy.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
 // camera directly above its target, so the keys read at their real width and
@@ -39,9 +40,8 @@ const ARRIVE = 0.02;
 // The depth range the fog fades over, tuned for the default view. A recording
 // fit, or a manual zoom-out, pulls the camera back, and a fixed range would
 // walk the piano into the haze, so the range rides the pull-back (update).
-const FOG_NEAR = 70;
-const FOG_FAR = 160;
-const FOG_REFERENCE = 46; // the top preset's distance, where the fog is tuned
+// The numbers live in src/backdroppolicy.js, where the backdrop's plate and
+// the camera's far plane derive from them.
 
 export class Scene {
   constructor(canvas) {
@@ -57,14 +57,16 @@ export class Scene {
     this.scene.background = new THREE.Color(0x07090f);
     this.scene.fog = new THREE.Fog(0x07090f, FOG_NEAR, FOG_FAR);
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
+    // The far plane clears the fog at the farthest pull-back, so the backdrop
+    // plate runs to the horizon without a visible clip line.
+    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, cameraFar());
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 7;
     // A recording fit is a lower bound on the distance, and a narrow frame can
     // ask for the whole keyboard: the cap must leave room for that.
-    this.controls.maxDistance = 150;
+    this.controls.maxDistance = MAX_DISTANCE;
     this.controls.maxPolarAngle = 1.48;
     this.controls.screenSpacePanning = false;
 
@@ -170,7 +172,7 @@ export class Scene {
   }
 
   /**
-   * Set the backdrop under the piano: 'off', 'clouds', 'ocean' or 'stars'.
+   * Set the backdrop under the piano: 'off', 'clouds', 'ocean', 'stars' or 'dunes'.
    * A new scene cross-fades in over the one on screen.
    */
   setBackdrop(id) {
