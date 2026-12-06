@@ -308,7 +308,7 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
 
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-fx="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'fire', 'ripple', 'firefly'], 'one button per effect, in cycle order');
+  assert.deepEqual(buttons, ['off', 'fire', 'smoke', 'sparkle'], 'one button per effect, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-fx="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'an effect button must announce its state');
   }
@@ -326,24 +326,29 @@ test('the key effects have a button per effect, a colour, and a key to cycle', (
   assert.match(main, /\[data-fx\]/, 'main.js does not wire the effect buttons');
   assert.match(main, /fxColor/, 'main.js does not wire the colour picker');
   assert.match(main, /piano\.onPress = /, 'a strike never reaches the effect');
-  assert.match(main, /fx\.update\(dt, scene\.camera\)/, 'the particles are never advanced');
+  assert.match(main, /fx\.update\(dt, scene\.camera, scene\.renderer\)/, 'the particles are never advanced');
   assert.match(main, /case 'KeyF':[^\n]*setFx\(/, 'F does not cycle the effects');
   // A press on the page is the one path into the effect, so the piano reports it.
   assert.match(read('src/piano.js'), /if \(this\.onPress\) this\.onPress\(midi, velocity\)/,
     'the piano does not report a press');
 });
 
-test('the effect shader leaves the instancing attributes to the renderer', () => {
+test('the effect shaders leave the instancing attributes to the renderer', () => {
   const fx = read('src/fx.js');
-  const match = fx.match(/const VERT = [^`]*`([\s\S]*?)`;/);
-  assert.ok(match, 'src/fx.js has no VERT vertex shader');
-  const vert = match[1];
-  // Three.js declares instanceMatrix and instanceColor on an InstancedMesh;
-  // declaring either again in a ShaderMaterial fails shader compile.
-  assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceColor\b/,
-    'vertex shader redeclares instanceColor, which the renderer owns');
-  assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceMatrix\b/,
-    'vertex shader redeclares instanceMatrix, which the renderer owns');
+  // The point sprites and the instanced glow each own a vertex shader. Neither
+  // may redeclare instanceMatrix or instanceColor: the renderer declares those
+  // on an InstancedMesh, and a second declaration fails shader compile.
+  for (const name of ['VERT', 'GLOW_VERT']) {
+    const start = fx.indexOf(`const ${name} = `);
+    assert.ok(start >= 0, `src/fx.js has no ${name} vertex shader`);
+    const open = fx.indexOf('`', start);
+    const close = fx.indexOf('`;', open + 1);
+    const vert = fx.slice(open + 1, close);
+    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceColor\b/,
+      `${name} redeclares instanceColor, which the renderer owns`);
+    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceMatrix\b/,
+      `${name} redeclares instanceMatrix, which the renderer owns`);
+  }
 });
 
 test('the speed knob trips at 1.00x in the middle of its travel', () => {

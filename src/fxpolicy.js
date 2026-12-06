@@ -1,6 +1,12 @@
-// The effect that plays on a key when it is struck: fire, a water ripple, or
-// fireflies. Pure module: no three.js imports, so Node can test the particle
-// lists and the colour rules. src/fx.js draws what this module describes.
+// The effect that plays on a key when it is struck: fire, smoke, or sparkle.
+// Pure module: no three.js imports, so Node can test the particle lists and
+// the colour rules. src/fx.js draws what this module describes.
+//
+// The effects follow Bobby Roe's "Simple Particle Effects" tutorial
+// (https://github.com/bobbyroe/Simple-Particle-Effects, MIT licence): textured
+// point sprites with a per-particle size, spin and colour, an alpha curve over
+// life, and an upward velocity with drag. Fire, smoke and sparkle are his three
+// effects. The pools, the strike anchor and the colour rules are this app's.
 //
 // One unit is one white key width. A particle list from `burstFor` is a set of
 // plain descriptors: where each particle starts, how it moves, how long it
@@ -9,20 +15,23 @@
 import { keyX, keyTopY, keyStrikeZ, keyFxZ } from './layout.js';
 
 /** The effects in cycle order. `off` draws nothing. */
-export const FX_ORDER = ['off', 'fire', 'ripple', 'firefly'];
+export const FX_ORDER = ['off', 'fire', 'smoke', 'sparkle'];
 
 /** The name of each effect on its button. */
-export const FX_NAMES = { off: 'Off', fire: 'Fire', ripple: 'Ripple', firefly: 'Firefly' };
+export const FX_NAMES = { off: 'Off', fire: 'Fire', smoke: 'Smoke', sparkle: 'Sparkle' };
 
 /** The main colour of each effect, until the player picks another one. */
-export const FX_COLOURS = { fire: '#ff7a1a', ripple: '#4fc3ff', firefly: '#ffe066' };
+export const FX_COLOURS = { fire: '#ff7a1a', smoke: '#6b7684', sparkle: '#ffe066' };
 
 /** The colour the picker shows while the effect is off. */
 export const DEFAULT_COLOUR = FX_COLOURS.fire;
 
-/** The pool sizes. A burst that finds its pool full draws fewer particles. */
-export const MAX_SPRITES = 400;
-export const MAX_RINGS = 48;
+/**
+ * The pool sizes. A burst that finds its pool full draws fewer particles.
+ * Only the active effect draws, so each point system holds the same cap and
+ * the frame uploads one buffer set, not three.
+ */
+export const MAX_POINTS = 400;
 export const MAX_GLOWS = 24;
 
 /**
@@ -48,43 +57,50 @@ export const LIGHT_MIN = 0.02;
  * How each effect breaks into particles. Ranges are [min, max] and a particle
  * takes a value between them at random.
  *
- * - `sparks`: sprite count per strike. `life` in seconds. `size` in scene
- *   units, from `size[0]` at birth to `size[1]` at death.
- * - `rise`: upward speed at birth. `spread`: sideways speed. `gravity` and
- *   `drag` act on the speed every second.
- * - `ring`: one flat ring per strike, with `r0` the start radius, `r1` the end
- *   radius, and `life` in seconds. `rings` with `delay` make a ripple of
- *   several rings.
- * - `wander`: sideways sway of a firefly, in units. `blink`: the range of its
- *   pulse rate, in hertz.
+ * Every particle is a textured point sprite, after the tutorial:
+ * - `points`: count per strike. `life` in seconds. `size` in scene units at
+ *   birth; the sprite grows toward `size * grow` by death.
+ * - `rise`: upward speed at birth. `spread`: sideways speed. `drag` acts on
+ *   the speed every second. `spin`: rotation rate range in radians/second.
+ * - `alpha`: peak opacity. The sprite fades in over the first `alphaRise` of
+ *   its life, then out to zero - the tutorial's alpha spline, as two numbers.
+ * - `tone0`/`tone1`: the mix toward white at birth and at death. A particle is
+ *   never pure white at birth: on a white key pure white shows nothing.
+ * - `wander`: sideways sway in units. `blink`: pulse rate range in hertz.
  * - `glow`: one soft pool of light on the key top per strike. It spreads from
  *   `r0` to `r1` over `life` seconds at `alpha` strength. This is the layer
- *   that reads in a top-down view, where a rising spark does not move on
- *   screen.
+ *   that reads in a top-down view, where a rising point moves end-on.
  * - `light`: the peak intensity of the strike light, in candela, at full
  *   velocity.
+ * - `texture`: the sprite file under public/fx/, from the tutorial's assets.
  */
 export const FX_PARAMS = {
   fire: {
-    sparks: [14, 20], life: [0.45, 0.85], size: [0.8, 1.3],
-    rise: [1.8, 3.6], spread: 1.6, gravity: 2.5, drag: 1.6,
-    ring: { life: 0.35, r0: 0.1, r1: 1.1 },
+    texture: 'fire.png',
+    points: [14, 20], life: [0.5, 0.9], size: [0.7, 1.2], grow: [1.5, 2.1],
+    rise: [1.6, 3.2], spread: 1.4, drag: 1.6, spin: [-1.2, 1.2],
+    alpha: 0.9, alphaRise: 0.25, tone0: 0.55, tone1: 0,
     glow: { life: 0.6, r0: 0.6, r1: 2.0, alpha: 0.5 },
     light: 110,
   },
-  ripple: {
-    sparks: [6, 8], life: [0.5, 0.7], size: [0.36, 0.16],
-    rise: [1.2, 2.2], spread: 0.7, gravity: 6, drag: 0.4,
-    rings: 3, delay: 0.18, ring: { life: 1.0, r0: 0.15, r1: 1.6 },
-    glow: { life: 1.1, r0: 0.5, r1: 2.3, alpha: 0.45 },
-    light: 70,
+  // Smoke reads by darkening the key, not by glowing: a mid-grey tint at low
+  // alpha, a long life and a wide grow. A pale haze on a white key shows nothing.
+  smoke: {
+    texture: 'smoke.png',
+    points: [8, 12], life: [1.6, 2.6], size: [0.8, 1.3], grow: [2.2, 3.0],
+    rise: [0.7, 1.3], spread: 0.5, drag: 0.8, spin: [-0.5, 0.5],
+    alpha: 0.45, alphaRise: 0.3, tone0: 0, tone1: 0.25,
+    glow: { life: 1.0, r0: 0.5, r1: 1.8, alpha: 0.3 },
+    light: 40,
   },
-  firefly: {
-    sparks: [5, 8], life: [1.4, 2.4], size: [0.6, 0.9],
-    rise: [0.25, 0.6], spread: 0.25, gravity: 0, drag: 0.3,
-    wander: 0.35, blink: [1.5, 3],
-    glow: { life: 1.6, r0: 0.5, r1: 1.7, alpha: 0.35 },
-    light: 45,
+  sparkle: {
+    texture: 'circle.png',
+    points: [6, 10], life: [1.2, 2.2], size: [0.3, 0.5], grow: [1.0, 1.3],
+    rise: [0.3, 0.8], spread: 0.3, drag: 0.3, spin: [-1.5, 1.5],
+    alpha: 0.95, alphaRise: 0.15, tone0: 0.35, tone1: 0.1,
+    wander: 0.25, blink: [2, 4],
+    glow: { life: 1.4, r0: 0.5, r1: 1.6, alpha: 0.35 },
+    light: 55,
   },
 };
 
@@ -145,50 +161,49 @@ function rng(seed) {
 /**
  * The particles of one strike.
  *
- * Each sprite carries a position, a speed, a lifetime, and how its size and
- * tone change over that lifetime. `tone` is 0 for the main colour and 1 for
- * white: fire starts white-hot and cools to the main colour. A ring lies flat
- * on the key and grows from `r0` to `r1`.
+ * Each point carries a position, a speed, a lifetime, and how its size, spin
+ * and tone change over that lifetime. `tone` is 0 for the main colour and 1
+ * for white: fire starts white-hot and cools to the main colour. The alpha
+ * curve rises to `alpha` over `alphaRise` of the life, then falls to zero.
  *
  * The same seed gives the same list, so a test or a capture can replay a
  * burst. A strike at the low end of the velocity range makes fewer, slower,
  * and shorter particles.
  *
- * @returns {{sprites: object[], rings: object[], glows: object[]}}
+ * @returns {{points: object[], glows: object[]}}
  */
 export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
   const p = FX_PARAMS[effect];
-  if (!p) return { sprites: [], rings: [], glows: [] };
+  if (!p) return { points: [], glows: [] };
   const v = unit(velocity);
   const r = rng(seed * 7919 + midi * 31 + 7);
   const at = fxPoint(midi);
   const between = ([a, b]) => a + (b - a) * r();
-  const count = Math.round(between(p.sparks) * (0.7 + 0.3 * v));
+  const count = Math.round(between(p.points) * (0.7 + 0.3 * v));
 
-  const sprites = [];
+  const points = [];
   for (let i = 0; i < count; i++) {
     const angle = r() * Math.PI * 2;
     const speed = p.spread * (0.3 + 0.7 * r()) * (0.7 + 0.3 * v);
-    const life = between(p.life);
-    sprites.push({
-      kind: 'sprite',
+    points.push({
+      kind: 'point',
       x: at.x + (r() - 0.5) * 0.3,
       y: at.y + 0.06,
       z: at.z + (r() - 0.5) * 0.2,
       vx: Math.cos(angle) * speed,
       vy: between(p.rise) * (0.7 + 0.3 * v),
       vz: Math.sin(angle) * speed,
-      gravity: p.gravity,
       drag: p.drag,
-      life,
+      life: between(p.life),
       delay: 0,
-      size0: between(p.size),
-      size1: between(p.size),
-      // Fire starts near white and cools to the main colour, but never at
-      // pure white: a white particle is invisible on a white key. Water and
-      // fireflies stay near the main colour with a little white in them.
-      tone0: effect === 'fire' ? 0.55 : 0.25,
-      tone1: effect === 'fire' ? 0 : 0.1,
+      size: between(p.size) * (0.7 + 0.3 * v),
+      grow: between(p.grow),
+      angle: r() * Math.PI * 2,
+      spin: between(p.spin),
+      tone0: p.tone0,
+      tone1: p.tone1,
+      alpha: p.alpha,
+      alphaRise: p.alphaRise,
       wanderAmp: p.wander ? p.wander * (0.5 + r()) : 0,
       wanderFreq: 1.5 + r() * 2,
       wanderPhase: r() * Math.PI * 2,
@@ -197,21 +212,6 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
     });
   }
 
-  const rings = [];
-  const ringCount = p.rings ?? (p.ring ? 1 : 0);
-  for (let i = 0; i < ringCount; i++) {
-    rings.push({
-      kind: 'ring',
-      x: at.x,
-      y: at.y + 0.03,
-      z: at.z,
-      life: p.ring.life,
-      delay: (p.delay ?? 0) * i,
-      r0: p.ring.r0,
-      r1: p.ring.r1 * (0.8 + 0.3 * v),
-      tone: effect === 'fire' ? 0.5 : 0.15,
-    });
-  }
   // One soft pool of light on the key top. It spreads over the struck key and
   // its neighbours, so the effect reads from straight above.
   const glows = [];
@@ -228,7 +228,7 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
       alpha: p.glow.alpha * (0.7 + 0.3 * v),
     });
   }
-  return { sprites, rings, glows };
+  return { points, glows };
 }
 
 /**
