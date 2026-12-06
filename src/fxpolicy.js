@@ -6,7 +6,7 @@
 // plain descriptors: where each particle starts, how it moves, how long it
 // lives, and how it fades. The draw code only integrates them.
 
-import { keyX, keyTopY, keyStrikeZ } from './layout.js';
+import { keyX, keyTopY, keyStrikeZ, keyFxZ } from './layout.js';
 
 /** The effects in cycle order. `off` draws nothing. */
 export const FX_ORDER = ['off', 'fire', 'ripple', 'firefly'];
@@ -23,6 +23,7 @@ export const DEFAULT_COLOUR = FX_COLOURS.fire;
 /** The pool sizes. A burst that finds its pool full draws fewer particles. */
 export const MAX_SPRITES = 400;
 export const MAX_RINGS = 48;
+export const MAX_GLOWS = 24;
 
 /**
  * The lights that carry the effect onto the piano and the hands. A fixed pool
@@ -56,26 +57,33 @@ export const LIGHT_MIN = 0.02;
  *   several rings.
  * - `wander`: sideways sway of a firefly, in units. `blink`: the range of its
  *   pulse rate, in hertz.
+ * - `glow`: one soft pool of light on the key top per strike. It spreads from
+ *   `r0` to `r1` over `life` seconds at `alpha` strength. This is the layer
+ *   that reads in a top-down view, where a rising spark does not move on
+ *   screen.
  * - `light`: the peak intensity of the strike light, in candela, at full
  *   velocity.
  */
 export const FX_PARAMS = {
   fire: {
     sparks: [14, 20], life: [0.45, 0.85], size: [0.8, 1.3],
-    rise: [1.8, 3.6], spread: 0.9, gravity: 2.5, drag: 1.6,
+    rise: [1.8, 3.6], spread: 1.6, gravity: 2.5, drag: 1.6,
     ring: { life: 0.35, r0: 0.1, r1: 1.1 },
+    glow: { life: 0.6, r0: 0.6, r1: 2.0, alpha: 0.5 },
     light: 110,
   },
   ripple: {
     sparks: [6, 8], life: [0.5, 0.7], size: [0.36, 0.16],
     rise: [1.2, 2.2], spread: 0.7, gravity: 6, drag: 0.4,
     rings: 3, delay: 0.18, ring: { life: 1.0, r0: 0.15, r1: 1.6 },
+    glow: { life: 1.1, r0: 0.5, r1: 2.3, alpha: 0.45 },
     light: 70,
   },
   firefly: {
     sparks: [5, 8], life: [1.4, 2.4], size: [0.6, 0.9],
     rise: [0.25, 0.6], spread: 0.25, gravity: 0, drag: 0.3,
     wander: 0.35, blink: [1.5, 3],
+    glow: { life: 1.6, r0: 0.5, r1: 1.7, alpha: 0.35 },
     light: 45,
   },
 };
@@ -95,9 +103,18 @@ export function normaliseHex(hex) {
   return m ? `#${m[1].toLowerCase()}` : null;
 }
 
-/** Where a finger meets this key: the point a burst starts from. */
+/** Where a finger meets this key: the point the strike light sits over. */
 export function strikePoint(midi) {
   return { x: keyX(midi), y: keyTopY(midi), z: keyStrikeZ(midi) };
+}
+
+/**
+ * Where the visible effect pools: the top (back edge) of the struck key. The
+ * burst sits here rather than at the finger, so the animation aligns with the
+ * top of the keyboard in the top-down view.
+ */
+export function fxPoint(midi) {
+  return { x: keyX(midi), y: keyTopY(midi), z: keyFxZ() };
 }
 
 /** Velocity from 0 to 1. A value outside that range is clipped. */
@@ -137,14 +154,14 @@ function rng(seed) {
  * burst. A strike at the low end of the velocity range makes fewer, slower,
  * and shorter particles.
  *
- * @returns {{sprites: object[], rings: object[]}}
+ * @returns {{sprites: object[], rings: object[], glows: object[]}}
  */
 export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
   const p = FX_PARAMS[effect];
-  if (!p) return { sprites: [], rings: [] };
+  if (!p) return { sprites: [], rings: [], glows: [] };
   const v = unit(velocity);
   const r = rng(seed * 7919 + midi * 31 + 7);
-  const at = strikePoint(midi);
+  const at = fxPoint(midi);
   const between = ([a, b]) => a + (b - a) * r();
   const count = Math.round(between(p.sparks) * (0.7 + 0.3 * v));
 
@@ -195,7 +212,23 @@ export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
       tone: effect === 'fire' ? 0.5 : 0.15,
     });
   }
-  return { sprites, rings };
+  // One soft pool of light on the key top. It spreads over the struck key and
+  // its neighbours, so the effect reads from straight above.
+  const glows = [];
+  if (p.glow) {
+    glows.push({
+      kind: 'glow',
+      x: at.x,
+      y: at.y + 0.02,
+      z: at.z,
+      life: p.glow.life,
+      delay: 0,
+      r0: p.glow.r0,
+      r1: p.glow.r1 * (0.8 + 0.3 * v),
+      alpha: p.glow.alpha * (0.7 + 0.3 * v),
+    });
+  }
+  return { sprites, rings, glows };
 }
 
 /**

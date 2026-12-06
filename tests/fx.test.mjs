@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  FX_ORDER, FX_NAMES, FX_COLOURS, FX_PARAMS, MAX_SPRITES, MAX_RINGS, LIGHT_COUNT, LIGHT_HEIGHT,
-  nextFx, normaliseHex, strikePoint, lightPeak, burstFor, FxSettings,
+  FX_ORDER, FX_NAMES, FX_COLOURS, FX_PARAMS, MAX_SPRITES, MAX_RINGS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
+  nextFx, normaliseHex, strikePoint, fxPoint, lightPeak, burstFor, FxSettings,
 } from '../src/fxpolicy.js';
 import { KeyFx } from '../src/fx.js';
-import { keyX, keyTopY, keyStrikeZ } from '../src/layout.js';
+import { keyX, keyTopY, keyStrikeZ, keyFxZ } from '../src/layout.js';
 
 const EFFECTS = FX_ORDER.filter((id) => id !== 'off');
 
@@ -61,13 +61,31 @@ test('a strike starts where the finger meets the key', () => {
   }
 });
 
+test('the effect pools at the top of the keyboard, behind the finger', () => {
+  for (const midi of [21, 60, 61, 108]) {
+    const at = fxPoint(midi);
+    assert.equal(at.x, keyX(midi));
+    assert.equal(at.y, keyTopY(midi));
+    assert.equal(at.z, keyFxZ());
+    assert.ok(at.z < keyStrikeZ(midi), 'the effect sits behind the strike point');
+  }
+  // Every layer of the burst starts at the top edge, not at the finger.
+  for (const effect of EFFECTS) {
+    const { sprites, rings, glows } = burstFor(effect, 60, 0.9, 3);
+    for (const p of [...sprites, ...rings, ...glows]) {
+      assert.ok(Math.abs(p.z - keyFxZ()) <= 0.2, `${effect} starts away from the top edge`);
+    }
+  }
+});
+
 test('every effect breaks into a bounded set of finite particles', () => {
   for (const effect of EFFECTS) {
-    const { sprites, rings } = burstFor(effect, 60, 0.9, 3);
+    const { sprites, rings, glows } = burstFor(effect, 60, 0.9, 3);
     assert.ok(sprites.length >= FX_PARAMS[effect].sparks[0] * 0.7, `${effect} draws no sprites`);
     assert.ok(sprites.length <= FX_PARAMS[effect].sparks[1], `${effect} draws too many sprites`);
-    assert.ok(sprites.length <= MAX_SPRITES && rings.length <= MAX_RINGS);
-    for (const p of [...sprites, ...rings]) {
+    assert.ok(sprites.length <= MAX_SPRITES && rings.length <= MAX_RINGS && glows.length <= MAX_GLOWS);
+    assert.equal(glows.length, 1, `${effect} draws no glow on the key top`);
+    for (const p of [...sprites, ...rings, ...glows]) {
       for (const k of ['x', 'y', 'z', 'life']) assert.ok(Number.isFinite(p[k]), `${effect} ${k} is not finite`);
       assert.ok(p.life > 0, `${effect} life must be positive`);
       assert.ok(p.delay >= 0);
@@ -81,6 +99,7 @@ test('every effect breaks into a bounded set of finite particles', () => {
   }
   assert.equal(burstFor('off', 60).sprites.length, 0);
   assert.equal(burstFor('off', 60).rings.length, 0);
+  assert.equal(burstFor('off', 60).glows.length, 0);
 });
 
 test('fire cools to the main colour, a ripple is three rings, fireflies pulse', () => {
@@ -162,6 +181,7 @@ test('a strike draws particles above its key and lights the pool', () => {
   const s = fx.state();
   assert.ok(s.sprites > 0, 'fire draws no sprites');
   assert.ok(s.rings === 1, 'fire draws one flash ring');
+  assert.equal(s.glows, 1, 'fire pools one glow on the key top');
   const lit = fx.lights.filter((l) => l.intensity > 0);
   assert.equal(lit.length, 1, 'a strike lights one light');
   assert.equal(lit[0].position.x, keyX(60));
@@ -201,6 +221,39 @@ test('a ripple lies flat on the key and opens outward', () => {
   assert.ok(scale.x > before, 'a ring grows');
 });
 
+test('a glow lies flat on the key, spreads over its neighbours, and fades', () => {
+  const fx = new KeyFx(new THREE.Scene());
+  fx.setEffect('ripple');
+  fx.burst(60, 1);
+  step(fx, 0.05);
+  assert.equal(fx.state().glows, 1);
+  const m = new THREE.Matrix4();
+  fx.glows.getMatrixAt(0, m);
+  const pos = new THREE.Vector3().setFromMatrixPosition(m);
+  assert.ok(Math.abs(pos.y - keyTopY(60) - 0.02) < 1e-6, 'a glow lies on the key top');
+  // The instance matrix stores floats, so compare with a small tolerance.
+  assert.ok(Math.abs(pos.x - keyX(60)) < 1e-4);
+  assert.ok(Math.abs(pos.z - keyFxZ()) < 1e-4);
+  const scale = new THREE.Vector3().setFromMatrixScale(m);
+  const before = scale.x;
+  const alphaBefore = fx.glows.geometry.attributes.instanceAlpha.array[0];
+  step(fx, 0.4);
+  fx.glows.getMatrixAt(0, m);
+  scale.setFromMatrixScale(m);
+  assert.ok(scale.x > before, 'a glow spreads');
+  // The glow covers more than the struck key: its radius passes one key width.
+  assert.ok(scale.x / 2 > 1, 'a glow must reach the neighbouring keys');
+  const alphaAfter = fx.glows.geometry.attributes.instanceAlpha.array[0];
+  assert.ok(alphaAfter < alphaBefore, 'a glow fades');
+  // The glow draws under the rings and the sprites, and over the keys.
+  assert.ok(fx.glows.renderOrder < fx.rings.renderOrder);
+  assert.ok(fx.rings.renderOrder < fx.sprites.renderOrder);
+  assert.equal(fx.glows.material.depthTest, false);
+  step(fx, 2);
+  assert.equal(fx.state().glows, 0, 'a glow outlives its lifetime');
+  assert.equal(fx._glowFree.length, MAX_GLOWS, 'the glow pool lost a slot');
+});
+
 test('every particle dies on time and the pool takes the next strike', () => {
   const fx = new KeyFx(new THREE.Scene());
   for (const effect of EFFECTS) {
@@ -212,10 +265,12 @@ test('every particle dies on time and the pool takes the next strike', () => {
     const s = fx.state();
     assert.equal(s.sprites, 0, `${effect} sprites outlive their lifetime`);
     assert.equal(s.rings, 0, `${effect} rings outlive their lifetime`);
+    assert.equal(s.glows, 0, `${effect} glows outlive their lifetime`);
     assert.deepEqual(s.lights, s.lights.map(() => 0), `${effect} lights never fade`);
     // The pool is whole again: every slot is free for the next strike.
     assert.equal(fx._free.length, MAX_SPRITES, `${effect} lost part of its sprite pool`);
     assert.equal(fx._ringFree.length, MAX_RINGS, `${effect} lost part of its ring pool`);
+    assert.equal(fx._glowFree.length, MAX_GLOWS, `${effect} lost part of its glow pool`);
   }
 });
 
@@ -258,6 +313,7 @@ test('off hides every particle and darkens every light', () => {
   step(fx, 0.05);
   assert.equal(fx.state().sprites, 0, 'off must not draw');
   assert.equal(fx.state().rings, 0, 'off must keep no ring from the last effect');
+  assert.equal(fx.state().glows, 0, 'off must keep no glow from the last effect');
   fx.setEffect('nope');
   assert.equal(fx.effect, 'off');
 });
