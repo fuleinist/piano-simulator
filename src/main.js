@@ -580,8 +580,8 @@ function frame() {
   scene.setFitBox(fit.box, fit.hold);
   scene.update(dt);
   piano.update(dt);
-  // The particles face the camera, so they take this frame's view.
-  fx.update(dt, scene.camera);
+  // The point size comes from the camera and the drawing buffer this frame.
+  fx.update(dt, scene.camera, scene.renderer);
   score.update(player.time);
   // A recording needs the backdrop on every frame, not at the phone cadence.
   scene.render(recorder.recording);
