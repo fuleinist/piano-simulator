@@ -212,6 +212,18 @@ void main() {
   float edge = smoothstep(0.38, 0.48, d) * (1.0 - smoothstep(0.48, 0.64, d));
   cloud += uSunColor * edge * (0.35 + 0.85 * pow(sunAlign, 2.0));
 
+  // The MIDI bus answers here, and only here: a warm rim on the sunlit
+  // crests as the energy rises, weighted toward whichever end of the
+  // keyboard sounds, and a soft underglow through the thin edges where
+  // the key strip is lit. Both terms stay small, so the deck keeps its
+  // place behind the piano.
+  float energy = clamp(uEnergy, 0.0, 1.0);
+  float balance = clamp(uPitchBalance, 0.0, 1.0);
+  float keyX = keyGlow(vWorld.x);
+  float keyV = clamp(texture2D(uKeyTexture, vec2(keyX, 0.5)).r, 0.0, 1.0);
+  cloud += uSunColor * smoothstep(0.35, 1.0, lit) * energy * (0.6 + 0.4 * balance) * 0.10;
+  cloud += vec3(1.0, 0.72, 0.45) * edge * keyV * energy * 0.12;
+
   vec3 gap = mix(vec3(0.06, 0.06, 0.16), vec3(1.15, 0.50, 0.22), pow(sunAlign, 1.5) * 0.88);
   vec3 col = mix(gap, cloud, cover);
   // Distant valleys warm softly toward the setting sun.
@@ -288,6 +300,15 @@ void main() {
   col = mix(col, vec3(0.72, 0.80, 0.90), foam * smoothstep(0.0, 0.3, depth));
   col += glintCol * (glint * 1.15 + sheen * 0.22) * smoothstep(0.4, 2.2, depth);
 
+  // The MIDI bus: the twilight glitter brightens with the energy, and a
+  // streak of it lies under the sounding keys. The strip is sampled once
+  // at the world x the streak answers to, so the cost is one texture read.
+  float energy = clamp(uEnergy, 0.0, 1.0);
+  float keyX = keyGlow(xz.x);
+  float keyV = clamp(texture2D(uKeyTexture, vec2(keyX, 0.5)).r, 0.0, 1.0);
+  col += glintCol * glint * energy * 0.12;
+  col += glintCol * sheen * keyV * energy * 0.10;
+
   gl_FragColor = finish(col);
 }
 `;
@@ -321,6 +342,15 @@ void main() {
   col += glow * band * (1.0 - 0.86 * dust) * 0.32;
   col += vec3(0.10, 0.06, 0.18) * fbm(p * 0.12 + 7.0) * 0.20;
 
+  // The MIDI bus: a soft bloom lifts the nebula while the damper pedal is
+  // down, and the energy and the key strip below steady the twinkle. Both
+  // stay small, so the sky keeps its place behind the piano.
+  float energy = clamp(uEnergy, 0.0, 1.0);
+  float sustain = clamp(uSustain, 0.0, 1.0);
+  float keyX = keyGlow(vWorld.x);
+  float keyV = clamp(texture2D(uKeyTexture, vec2(keyX, 0.5)).r, 0.0, 1.0);
+  col += glow * band * sustain * 0.10;
+
   // Stars are denser inside the band; jitter and halo stay inside the cell.
   float threshold = 0.85 - 0.09 * band;
   if (h > threshold) {
@@ -336,6 +366,8 @@ void main() {
     float twinkle = 0.86 + 0.14 * sin(uTime * (1.2 + h2 * 2.6) + h * 40.0);
     vec3 tint = mix(vec3(0.68, 0.82, 1.0), vec3(1.0, 0.84, 0.62), hash12(cell + 9.9));
     col += tint * (core + halo) * bright * twinkle;
+    // The bus adds a gentle boost where the keys sound.
+    col += tint * (core + halo) * bright * twinkle * energy * keyV * 0.12;
   }
 
   gl_FragColor = finish(col);
@@ -398,6 +430,14 @@ void main() {
   col = mix(col, vec3(1.05, 0.90, 0.68), blow * 0.58);
   // A haze of dust drifts over the troughs.
   col = mix(col, vec3(0.90, 0.76, 0.58), (1.0 - h) * smoothstep(0.52, 0.94, stream) * gust * 0.18);
+
+  // The MIDI bus: the crests catch a little more sun as the energy rises,
+  // and the dust haze over the troughs lifts with the sustain pedal. Both
+  // stay small, so the sand keeps its place behind the piano.
+  float energy = clamp(uEnergy, 0.0, 1.0);
+  float sustain = clamp(uSustain, 0.0, 1.0);
+  col += uSunColor * crest * energy * 0.12;
+  col += vec3(0.90, 0.76, 0.58) * (1.0 - h) * sustain * 0.10;
 
   gl_FragColor = finish(col);
 }

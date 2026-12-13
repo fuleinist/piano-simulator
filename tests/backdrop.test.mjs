@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   BACKDROPS, BACKDROP_ORDER, TIERS, TIER_UP_S, TIER_DOWN_S,
   nextBackdrop, initialTier, nextTier, targetSize, dueThisFrame, timeScale, meanMs,
@@ -203,4 +204,70 @@ test('the dunes blow sand along the wind and fade their ripples with distance', 
   const body = GLSL.DUNES_FRAG.slice(GLSL.DUNES_FRAG.indexOf('void main()'));
   assert.equal(body.match(/fbm\(/g).length, 1);
   assert.equal(body.match(/vnoise\(/g).length, 3);
+});
+
+test('the MIDI terms add no noise: every scene keeps its sample budget', () => {
+  // Counts are over the whole shader string, less the one definition COMMON
+  // carries. The clouds keep their six fbm calls and the one vnoise call
+  // inside fbm; the dunes keep their one fbm and three value noises in the
+  // body. Nothing else samples noise, so the shader cost does not grow.
+  const calls = (src, fn) => (src.match(new RegExp(`${fn}\\(`, 'g')) || []).length;
+  assert.equal(calls(GLSL.CLOUDS_FRAG, 'fbm') - 1, 6, 'the six fbm calls, as before');
+  assert.equal(calls(GLSL.CLOUDS_FRAG, 'vnoise') - 1, 1, 'the one vnoise call, inside fbm');
+  const duneBody = GLSL.DUNES_FRAG.slice(GLSL.DUNES_FRAG.indexOf('void main()'));
+  assert.equal(duneBody.match(/fbm\(/g).length, 1, 'the dunes keep their one fbm');
+  assert.equal(duneBody.match(/vnoise\(/g).length, 3, 'the dunes keep their three value noises');
+  // The ocean and the stars keep their own budgets too.
+  const oceanBody = GLSL.OCEAN_FRAG.slice(GLSL.OCEAN_FRAG.indexOf('void main()'));
+  assert.equal(oceanBody.match(/fbm\(/g).length, 2, 'the ocean keeps its two fbm');
+  assert.equal(oceanBody.match(/vnoise\(/g).length, 1, 'the ocean keeps its one vnoise');
+  const starsBody = GLSL.STARS_FRAG.slice(GLSL.STARS_FRAG.indexOf('void main()'));
+  assert.equal(starsBody.match(/fbm\(/g).length, 2, 'the stars keep their two fbm');
+  assert.equal((starsBody.match(/vnoise\(/g) || []).length, 0, 'the stars sample no value noise');
+});
+
+test('every scene answers the MIDI bus, and only the key strip is sampled', () => {
+  for (const name of ['clouds', 'ocean', 'stars', 'dunes']) {
+    assert.ok(SHADERS[name].includes('uEnergy'), `${name} reads the energy`);
+  }
+  const keyed = ['clouds', 'ocean', 'stars', 'dunes'].filter((name) =>
+    SHADERS[name].includes('texture2D(uKeyTexture'));
+  assert.ok(keyed.length >= 1, 'at least one scene samples the key strip');
+  // keyGlow stays defined once, in COMMON, which every shader carries, and
+  // no scene adds a second definition or a second sampler.
+  assert.equal((GLSL.COMMON.match(/float keyGlow\(/g) || []).length, 1, 'keyGlow is defined once');
+  for (const [name, src] of Object.entries(SHADERS)) {
+    assert.equal((src.match(/float keyGlow\(/g) || []).length, 1, `${name} carries the one keyGlow`);
+    assert.equal((src.match(/sampler2D/g) || []).length, 1, `${name} declares one sampler`);
+  }
+});
+
+test('dispose releases what the backdrop created, and is safe twice', () => {
+  // The constructor needs the DOM (window.matchMedia) and a live WebGL
+  // renderer, so it cannot run headlessly here. The dispose body is asserted
+  // as source instead: it must release the materials, the geometries, the
+  // targets, the pmrem and the fallback key texture, behind a guard that
+  // makes a second call a no-op, and it must not touch what the stage owns.
+  const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
+  const start = source.indexOf('dispose() {');
+  assert.ok(start >= 0, 'the class has a dispose');
+  const end = source.indexOf('\n  }', start);
+  const body = source.slice(start, end);
+  assert.ok(body.includes('this._disposed'), 'a guard makes the second call a no-op');
+  assert.ok(body.includes('this.materials'), 'dispose walks the scene materials');
+  assert.ok(body.includes('material.dispose()'), 'each material is released');
+  assert.ok(body.includes('this.plane.geometry.dispose()'), 'the plane geometry is released');
+  assert.ok(body.includes('this.quad.geometry.dispose()'), 'the quad geometry is released');
+  assert.ok(body.includes('this.quad.material.dispose()'), 'the quad material is released');
+  assert.ok(body.includes('this.shadow.geometry.dispose()'), 'the shadow geometry is released');
+  assert.ok(body.includes('this.shadow.material.dispose()'), 'the shadow material is released');
+  assert.ok(body.includes('this.targets'), 'the offscreen targets are released');
+  assert.ok(body.includes('target.dispose()'), 'each target is released');
+  assert.ok(body.includes('this.pmrem.dispose()'), 'the pmrem generator is released');
+  assert.ok(body.includes('this._fallbackKeys'), 'the fallback key texture is released');
+  // The stage's own lights, floor, scene and background textures are not
+  // the backdrop's to release.
+  assert.ok(!body.includes('this.lights'), 'dispose does not touch the stage lights');
+  assert.ok(!body.includes('this.floor'), 'dispose does not touch the stage floor');
+  assert.ok(!body.includes('this.scene.'), 'dispose does not touch the stage scene');
 });

@@ -337,6 +337,7 @@ export class Backdrop {
     this._samples = [];
     this._slowFor = 0;
     this._fastFor = 0;
+    this._disposed = false;
 
     // One set of uniforms shared by every scene material, so the fog and the
     // sun reach all of them through one update.
@@ -604,10 +605,37 @@ export class Backdrop {
     return { id: this.id, tier: this.tier, floorTier: this.floorTier, fade: this.fade, target: [w, h] };
   }
 
+  /**
+   * Release everything this class created: the scene materials, the plane
+   * and quad geometries and the quad's own material, the shadow mesh's
+   * geometry and material, the two offscreen targets, the pmrem generator
+   * and the fallback key texture. The flag makes a second call a no-op, so
+   * each release runs at most once. The stage's own lights, floor, scene
+   * and textures belong to the caller and are not touched here.
+   */
   dispose() {
-    for (const t of this.targets) t.dispose();
-    this.pmrem.dispose();
-    if (this._fallbackKeys) this._fallbackKeys.dispose();
+    if (this._disposed) return;
+    this._disposed = true;
+
+    for (const material of Object.values(this.materials)) material.dispose();
+    this.materials = {};
+
+    this.plane.geometry.dispose();
+    this.quad.geometry.dispose();
+    this.quad.material.dispose();
+    if (this.shadow) {
+      this.shadow.geometry.dispose();
+      this.shadow.material.dispose();
+    }
+
+    for (const target of this.targets) target.dispose();
+    this.targets = [];
+
+    if (this.pmrem) this.pmrem.dispose();
+    if (this._fallbackKeys) {
+      this._fallbackKeys.dispose();
+      this._fallbackKeys = null;
+    }
   }
 }
 
