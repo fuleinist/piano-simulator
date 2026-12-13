@@ -301,8 +301,11 @@ export class Backdrop {
    * `lights` holds the stage's key, hemisphere, rim and warm lights, so a
    * scene can recolour them. `floor` is the old ground: it stays in view
    * with no backdrop and gives way to the backdrop otherwise.
+   * `midiUniforms` is the MIDI bus's uniform set; with no bus the bus's
+   * four uniforms rest at their idle values, and a 1x1 texture stands in
+   * for the key strip, so every shader still compiles with a bound sampler.
    */
-  constructor(renderer, scene, camera, lights, floor) {
+  constructor(renderer, scene, camera, lights, floor, midiUniforms = null) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
@@ -354,6 +357,18 @@ export class Backdrop {
       uDrift: { value: cloudDrift() },
       uSpin: { value: starsSpinRate() },
     };
+    // The MIDI bus feeds four more uniforms through the shared set. With no
+    // bus the three floats rest at their idle values, and a 1x1 texture
+    // stands in for the key strip, so the sampler is never null.
+    if (midiUniforms) {
+      Object.assign(this.uniforms, midiUniforms);
+    } else {
+      this.uniforms.uEnergy = { value: 0 };
+      this.uniforms.uPitchBalance = { value: 0.5 };
+      this.uniforms.uSustain = { value: 0 };
+      this._fallbackKeys = fallbackKeyTexture();
+      this.uniforms.uKeyTexture = { value: this._fallbackKeys };
+    }
     this.materials = {};
     for (const [name, fragment] of Object.entries(FRAGMENTS)) {
       this.materials[name] = new THREE.ShaderMaterial({
@@ -592,10 +607,22 @@ export class Backdrop {
   dispose() {
     for (const t of this.targets) t.dispose();
     this.pmrem.dispose();
+    if (this._fallbackKeys) this._fallbackKeys.dispose();
   }
 }
 
 function ease(t) { return t * t * (3 - 2 * t); }
+
+// The stand-in for the key strip when no MIDI bus is present: one dark byte,
+// so the sampler reads black wherever a shader looks it up.
+function fallbackKeyTexture() {
+  const tex = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  return tex;
+}
 
 function makeTarget([w, h]) {
   const t = new THREE.WebGLRenderTarget(w, h, {

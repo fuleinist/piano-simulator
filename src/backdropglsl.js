@@ -37,8 +37,28 @@ uniform vec3 uFogColor;
 uniform float uFogNear;
 uniform float uFogFar;
 uniform float uExposure;
+// The MIDI bus: how much of the keyboard sounds, where on the keyboard that
+// sound sits, whether the damper pedal is down, and the 88-key strip itself
+// as one data texture.
+uniform float uEnergy;
+uniform float uPitchBalance;
+uniform float uSustain;
+uniform sampler2D uKeyTexture;
 varying vec3 vWorld;
 varying float vFogDepth;
+
+// The keyboard's span, from src/layout.js: 52 white keys of width one,
+// centred on x = 0. GLSL cannot import the numbers, so they are written out.
+const float BOARD_W = 52.0;
+const float X_MIN = -26.0;
+
+// How far along the sounding strip this world x sits: 0..1 across the
+// keyboard, and 0 outside it. The bus fills the strip; the shaders read it.
+float keyGlow(float worldX) {
+  float t = clamp((worldX - X_MIN) / BOARD_W, 0.0, 1.0);
+  if (worldX < X_MIN || worldX > X_MIN + BOARD_W) return 0.0;
+  return t;
+}
 
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);

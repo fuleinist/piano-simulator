@@ -158,9 +158,13 @@ test('every scene shader ends in the same fog and dither, and reads the tier uni
   // The quad cross-fades, and keeps the target's alpha so the sky shows above the plate.
   assert.ok(GLSL.QUAD_FRAG.includes('uPrev') && GLSL.QUAD_FRAG.includes('uFade'), 'the quad cross-fades');
   assert.ok(GLSL.QUAD_FRAG.includes('mix(prev.a, cur.a, uFade)'), 'the quad keeps the target alpha');
-  // No shader samples a texture: the scenes are procedural, nothing is loaded.
+  // No shader samples a texture except the one MIDI key strip the bus feeds:
+  // the scenes are procedural, nothing else is loaded.
   for (const src of Object.values(SHADERS)) {
-    assert.ok(!/texture2D|sampler/.test(src), 'no texture reads');
+    const withoutBus = src
+      .replace(/uniform sampler2D uKeyTexture;/g, '')
+      .replace(/texture2D\(uKeyTexture[^)]*\)/g, '');
+    assert.ok(!/texture2D|sampler/.test(withoutBus), 'no texture reads');
   }
 });
 

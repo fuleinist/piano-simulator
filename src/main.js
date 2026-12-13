@@ -31,7 +31,11 @@ const player = new Player(piano, bars, hands);
 // The effect that plays on a key when the piano presses it. It listens to the
 // piano, so a strike from the piece and a strike from a seek both draw it.
 const fx = new KeyFx(scene.scene);
-piano.onPress = (midi, velocity) => fx.burst(midi, velocity);
+piano.onPress = (midi, velocity) => {
+  fx.burst(midi, velocity);
+  // The bus carries the same strike to the backdrop's shaders.
+  scene.midiBus.onPress(midi, velocity);
+};
 // A phone that locks its screen keeps the music. Safari suspends the audio
 // context unless the page declares playback, and other browsers ignore this.
 if (navigator.audioSession) navigator.audioSession.type = 'playback';
@@ -583,6 +587,11 @@ function frame() {
   // The point size comes from the camera and the drawing buffer this frame.
   fx.update(dt, scene.camera, scene.renderer);
   score.update(player.time);
+  // The damper pedal lifts the dampers, so the bus slows the keys' decay
+  // while it is down. The same reading feeds the pedal label below.
+  const down = player.pedalState.active();
+  scene.midiBus.setSustain(down.includes('damper'));
+  scene.midiBus.update(dt);
   // A recording needs the backdrop on every frame, not at the phone cadence.
   scene.render(recorder.recording);
   if (!seeking && player.duration) {
@@ -591,7 +600,6 @@ function frame() {
   $('timeLabel').textContent = `${fmt(player.time)} / ${fmt(player.duration)}`;
   // Show the pedals that are down. The text changes only on a pedal event, so
   // the frame loop does not write the DOM on every frame.
-  const down = player.pedalState.active();
   const pedalText = down.length ? `Pedal: ${down.join(' + ')}` : '';
   if (pedalText !== lastPedalText) {
     $('pedalLabel').textContent = pedalText;
