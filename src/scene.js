@@ -5,6 +5,7 @@ import { BOARD_W } from './layout.js';
 import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
+import { MidiBus } from './midibus.js';
 import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, cameraFar } from './backdroppolicy.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
@@ -73,9 +74,13 @@ export class Scene {
     this._lights();
     this._environment();
     this._floor();
+    // The MIDI bus feeds the backdrop's shaders: the energy of the keyboard,
+    // where the sound sits on it, the damper pedal, and the keys themselves
+    // as one data texture.
+    this.midiBus = new MidiBus();
     // The procedural ground under the piano. It owns the lights and the fog
     // from here on, because each scene recolours both.
-    this.backdrop = new Backdrop(this.renderer, this.scene, this.camera, this._stageLights, this._floorMesh);
+    this.backdrop = new Backdrop(this.renderer, this.scene, this.camera, this._stageLights, this._floorMesh, this.midiBus.uniforms);
 
     // Camera state. `_base` is the view the camera settles on: a preset
     // anchor, or the view that the player moved it to. `_followX` is the
