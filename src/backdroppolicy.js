@@ -351,60 +351,60 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 0,
   }),
   clouds: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the cloud deck plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D layered cloudscape: sky dome, sun disc, and 4–6 instanced cloud layers. */
+    objects: 12,
+    /** Upper bound across sky dome, sun disc, and all instanced cloud puffs at tier 0. */
+    triangles: 60000,
+    /** No particle systems. */
     particles: 0,
   }),
   ocean: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the ocean plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D ocean: sky dome, sun disc on glitter axis, and displaced water plane. */
+    objects: 10,
+    /** Upper bound across sky dome, sun disc, and high-tier displaced water grid. */
+    triangles: 80000,
+    /** No particle systems. */
     particles: 0,
   }),
   stars: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the starfield plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D cosmos: night sky dome, 3 star shells, Milky Way ribbon, and nebula billboards. */
+    objects: 20,
+    /** Upper bound across sky dome, star shells, Milky Way, and nebula billboards at tier 0. */
+    triangles: 40000,
+    /** No particle systems. */
     particles: 0,
   }),
   dunes: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the dunes plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
-    particles: 0,
+    /** 3D desert: sky dome, sun disc, displaced heightfield terrain, and instanced dust motes. */
+    objects: 40,
+    /** Upper bound across sky dome, sun disc, heightfield terrain, and dust motes at tier 0. */
+    triangles: 120000,
+    /** Wind-blown dust motes near dune crests. */
+    particles: 1024,
   }),
   impasto: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the impasto plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D oil-paint gallery: backdrop dome and 3–5 sculpted impasto paint slabs at staggered depths. */
+    objects: 30,
+    /** Upper bound across backdrop dome and high-tier sculpted slabs. */
+    triangles: 100000,
+    /** No particle systems. */
     particles: 0,
   }),
   swirl: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the swirl plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D nocturnal vortex: night sky dome and 2–3 nested twisting spiral tubes. */
+    objects: 20,
+    /** Upper bound across sky dome and high-tier nested vortex tubes. */
+    triangles: 80000,
+    /** No particle systems. */
     particles: 0,
   }),
   stage: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the stage plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
-    particles: 0,
+    /** 3D concert stage: dark sky dome, reflective floor, truss, lamps, lenses, volume beams, and floor haze. */
+    objects: 25,
+    /** Upper bound across sky dome, floor plane, rigging, volumetric cones, and floor haze puffs. */
+    triangles: 60000,
+    /** Low drifting stage-floor haze billboard puffs. */
+    particles: 512,
   }),
 });
 
@@ -432,4 +432,17 @@ export function fitsBudget(id, measured) {
     triangles <= Math.min(limit.triangles, MAX_BUDGET.triangles) &&
     particles <= Math.min(limit.particles, MAX_BUDGET.particles)
   );
+}
+
+/** Return `{ id, field, value, ceiling }` entries for every budget field exceeding policy or MAX_BUDGET. */
+export function budgetViolations(id, measured) {
+  const out = [];
+  if (!measured) return out;
+  const limit = WORLD_BUDGETS[id];
+  for (const field of ['objects', 'triangles', 'particles']) {
+    const ceiling = limit ? Math.min(limit[field], MAX_BUDGET[field]) : MAX_BUDGET[field];
+    const value = measured[field];
+    if (Number.isFinite(value) && value > ceiling) out.push({ id, field, value, ceiling });
+  }
+  return out;
 }

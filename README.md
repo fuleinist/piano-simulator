@@ -141,7 +141,16 @@ The scenes move. The clouds drift with the wind and their shapes evolve as they 
 
 The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. Press B to cycle through the eight. A change cross-fades over 0.6 seconds. Each scene is procedural, so nothing is downloaded and the scenes are the same size on every device. Every scene shader is precompiled at startup so switching themes mid-playback never stalls.
 
-The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and no light march. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
+For per-world object lists, tier 0 / tier 2 triangle budgets, MIDI bindings, fog colours, and screenshots, see [docs/backdrops.md](docs/backdrops.md).
+
+#### Backdrop system & WebGPU architecture
+- **World contract (`src/backdrops/base.js`)**: Every backdrop subclasses `World`, owns a `THREE.Group` built headlessly inside `plateFrame()` (`+X` across keys, `+Y` toward the horizon, `+Z` up from `y = -8.5`), implements `build()`, zero-allocation `update(dt, ctx)`, `setTier(tier)`, `cost()`, `budget()`, and idempotent `dispose()`.
+- **World registry (`src/backdrops/index.js`)**: Registers all eight worlds (`off`, `clouds`, `ocean`, `stars`, `dunes`, `impasto`, `swirl`, `stage`) matching `BACKDROP_ORDER`. `Backdrop` (`src/backdrop.js`) mounts at most two worlds during a 0.6 s `uThemeMix` cross-fade and disposes the outgoing world on completion.
+- **Runtime budget guard**: On a world's first build with a live renderer, `Backdrop` checks `world.budget()` against both `budgetFor(id)` and `MAX_BUDGET` (`40` objects, `120,000` triangles, `4,096` particles). Any violation logs one `console.warn` and is recorded in `backdrop.budgetWarnings()` without throwing or interrupting the fade.
+- **WebGPU with WebGL2 fallback (`src/renderer.js`)**: `createRenderer()` boots Three.js r187's `WebGPURenderer` and automatically retries once with `{ forceWebGL: true }` if WebGPU initialisation fails, keeping ACES filmic tone mapping (`exposure = 1.06`) and sRGB output across both backends.
+- **Opt-in selective bloom (`?bloom=1`)**: Disabled by default (`src/postfx.js` delegates directly to `renderer.render()`). Adding `?bloom=1` to the URL or calling `window.__piano.scene.postfx.enable('bloom')` enables a selective MRT `bloomEmissive` pass over bright backdrop elements (lamp lenses, sun glitter, swirl rings, star glow) while leaving the piano, hands, keys, sheet panel, and UI unbloomed. If MRT bloom cannot build on the current backend, `PostFx` logs one warning, stays off, and falls back to direct rendering.
+
+The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and reduced geometry work. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
 
 ### Key press effects
 Each key can play a 3D effect when a note strikes it, in the style of a piano performance video. Three effects are available: **Fire**, **Smoke**, and **Sparkle**. **Off** draws none.
@@ -292,6 +301,7 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Record | Save a WebM video with audio. The recording stops when the piece ends. The camera pulls back to keep the pressed keys in frame. |
 | `?hands=procedural` | Use the primitive hands instead of the rigged mesh. |
 | `?hands=debug` | Draw the hand skeletons over the mesh. |
+| `?bloom=1` | Enable opt-in selective MRT bloom on bright backdrop elements. |
 
 ### On a phone
 

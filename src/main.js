@@ -24,6 +24,10 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
 
 const scene = await Scene.create(canvas);
+scene.postfx.setBackdrop(scene.backdrop);
+if (new URLSearchParams(window.location.search).get('bloom') === '1') {
+  scene.postfx.enable('bloom');
+}
 const piano = new Piano(scene.scene);
 const bars = new Bars(scene.scene);
 const hands = new Hands(scene.scene);
