@@ -129,6 +129,10 @@ The stage can sit over one of seven procedural scenes: a cloud deck at golden ho
 |---|---|---|---|
 | ![Cloud deck at golden hour](docs/screenshots/backdrop-clouds.png) | ![Waves on a beach](docs/screenshots/backdrop-ocean.png) | ![Milky Way](docs/screenshots/backdrop-stars.png) | ![Sand dunes](docs/screenshots/backdrop-dunes.png) |
 
+| Impasto | Swirl | Stage |
+|---|---|---|
+| ![Oil-paint flow-field](docs/screenshots/backdrop-impasto.png) | ![Night-sky vortices](docs/screenshots/backdrop-swirl.png) | ![Concert void with light pillars](docs/screenshots/backdrop-stage.png) |
+
 The scenes move. The clouds drift with the wind and their shapes evolve as they go, the stars turn once every six minutes, and the dunes blow sand along the wind. The motion costs no extra noise samples: the shaders read the same fields at a position that moves with the clock.
 
 | Clouds drifting | Stars turning (one turn, sped up) | Sand blowing |
