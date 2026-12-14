@@ -10,7 +10,7 @@ import {
   ROT, createContext, hash12, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
-  World, createSkyDomeMesh, createSunDiscMesh, hexToSceneLinear, measureBuilders,
+  World, createSkyDomeMesh, createSunDiscMesh, hexToSceneLinear, measureBuilders, setBloomEmissive,
 } from './base.js';
 
 // 3D blue-hour ocean built inside the plate's own frame (+X across the
@@ -295,6 +295,14 @@ function createWaterMaterial(u, waveCount) {
   });
   mat.positionNode = Fn(() => buildOceanVertex(createContext(u, false), u, waveCount, vWaveNormal, vWaveCrest, vViewDepth))();
   mat.colorNode = Fn(() => buildOceanFragment(createContext(u, false), u, vWaveNormal, vWaveCrest, vViewDepth))();
+  // Selective MRT emissive: emits ONLY crisp sun-glitter highlights along uSunDir when bloom is enabled.
+  setBloomEmissive(mat, Fn(() => {
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const reflDot = max(dot(reflect(u.uSunDir.negate(), normalize(vWaveNormal)), V.negate()), 0.0);
+    const glint = pow(reflDot, 90.0).mul(1.85).mul(float(1.0).sub(smoothstep(90.0, 260.0, vViewDepth)));
+    const glintCol = mix(u.uSunColor, vec3(1.0, 0.80, 0.70), 0.35);
+    return vec4(glintCol.mul(glint), 1.0);
+  })());
   return mat;
 }
 

@@ -9,10 +9,7 @@ import { BACKDROPS, budgetFor } from '../backdroppolicy.js';
 import {
   createContext, hash12, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
-import {
-  World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear,
-  measureBuilders,
-} from './base.js';
+import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 
 // 3D cosmos in plate frame (+X across keys, +Y horizon = world -Z, +Z up = world +Y):
 // sky dome with warm horizon dust & anchored sheet-panel glow, 3 warm nebula billboards,
@@ -340,6 +337,13 @@ function createStarShellMaterial(u) {
   })();
 
   mat.colorNode = Fn(() => buildStarFragment(createContext(u, false), u, vUv, vLook))();
+  setBloomEmissive(mat, Fn(() => {
+    const r = length(vUv.sub(0.5).mul(2.0));
+    const core = float(1.0).sub(smoothstep(0.08, 0.45, r));
+    const fade = smoothstep(0.01, 0.08, abs(normalize(positionWorld.sub(cameraPosition)).y));
+    const tint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.86, 0.64), vLook.x);
+    return vec4(tint.mul(core).mul(vLook.w).mul(0.72).mul(fade), clamp(core.mul(fade), 0.0, 1.0));
+  })());
   return mat;
 }
 
@@ -399,7 +403,12 @@ export class StarsWorld extends World {
   _build() {
     const frame = this.plateFrame();
     this._group.add(frame);
-    frame.add(createSkyDomeMesh('stars:sky', SKY_RADIUS, buildStarSky, this.uniforms));
+    const sky = createSkyDomeMesh('stars:sky', SKY_RADIUS, buildStarSky, this.uniforms);
+    setBloomEmissive(sky.material, Fn(() => {
+      const d = max(dot(normalize(positionWorld.sub(cameraPosition)), normalize(vec3(-0.435, 0.068, -0.898))), 0.0);
+      return vec4(vec3(1.0, 0.94, 0.84).mul(pow(d, 220.0).mul(2.2)), 1.0);
+    })());
+    frame.add(sky);
     this._starMaterial = createStarShellMaterial(this.uniforms);
     this._rebuildTierContent(this._tier);
   }
@@ -414,27 +423,21 @@ export class StarsWorld extends World {
       if (old.material && old.material !== this._starMaterial) old.material.dispose();
     }
     this._tierMeshes.length = 0;
-
     const cfg = STAR_TIERS[clamped];
-    for (let i = 0; i < cfg.nebulaCount; i++) {
-      const neb = createNebulaMesh(NEBULA_SPECS[i], this.uniforms);
-      frame.add(neb); this._tierMeshes.push(neb);
-    }
-    const mw = createMilkyWayMesh(cfg.mwCount, this.uniforms);
-    frame.add(mw); this._tierMeshes.push(mw);
+    const add = (m) => { frame.add(m); this._tierMeshes.push(m); };
+    for (let i = 0; i < cfg.nebulaCount; i++) add(createNebulaMesh(NEBULA_SPECS[i], this.uniforms));
+    add(createMilkyWayMesh(cfg.mwCount, this.uniforms));
     for (const sIdx of cfg.shells) {
       const spec = SHELL_SPECS[sIdx];
       const count = sIdx === 2 ? Math.max(1, Math.round(spec.count * cfg.farScale)) : spec.count;
-      const shell = createStarShellMesh(spec, count, sIdx, this._starMaterial);
-      frame.add(shell); this._tierMeshes.push(shell);
+      add(createStarShellMesh(spec, count, sIdx, this._starMaterial));
     }
     this._builtTier = clamped;
   }
 
   setTier(tier) {
-    const clamped = Math.max(0, Math.min(STAR_TIERS.length - 1, tier | 0));
-    this._tier = clamped;
-    if (this._built && !this._disposed) this._rebuildTierContent(clamped);
+    this._tier = Math.max(0, Math.min(STAR_TIERS.length - 1, tier | 0));
+    if (this._built && !this._disposed) this._rebuildTierContent(this._tier);
   }
 
   /** Zero-allocation per-frame hook (GPU celestial rotation tracks uTime * uSpin directly). */

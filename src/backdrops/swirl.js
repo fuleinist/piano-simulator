@@ -10,7 +10,7 @@ import {
   BOARD_W, X_MIN, createContext, hash12, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
-  World, createSkyDomeMesh, hexToSceneLinear, measureBuilders,
+  World, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive,
 } from './base.js';
 
 // 3D nocturnal lavender spirals in plate frame (+X across keys, +Y horizon =
@@ -340,6 +340,14 @@ function createSpiralCoilMaterial(u) {
   });
   mat.positionNode = Fn(() => buildSwirlVertex(createContext(u, false), u, vNormal, vFlow, vLook))();
   mat.colorNode = Fn(() => buildSwirlFragment(createContext(u, false), u, vNormal, vFlow, vLook))();
+  // Selective MRT emissive: luminous lavender-periwinkle spiral rings glow softly when bloom is enabled.
+  setBloomEmissive(mat, Fn(() => {
+    const s = vFlow.x;
+    const ndv = clamp(abs(dot(normalize(vNormal), normalize(cameraPosition.sub(positionWorld)))), 0.0, 1.0);
+    const fade = smoothstep(0.0, 0.10, s).mul(float(1.0).sub(smoothstep(0.78, 0.99, s))).mul(smoothstep(0.10, 0.55, ndv));
+    const col = mix(vec3(0.45, 0.36, 0.95), vec3(0.75, 0.48, 0.62), vLook.x.mul(0.45));
+    return vec4(col.mul(fade).mul(0.85), 1.0);
+  })());
   return mat;
 }
 

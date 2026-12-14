@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { Fn, cameraViewMatrix, positionLocal, vec3 } from 'three/tsl';
+import { Fn, cameraViewMatrix, clamp, exp, length, mrt, positionLocal, uv, vec3, vec4 } from 'three/tsl';
 import { PLATE_Y, cameraFar, plateSize } from '../backdroppolicy.js';
 import { createContext, createUniforms, measureBuilder } from '../backdropcommon.js';
 
@@ -177,6 +177,13 @@ export function createSkyDomeMesh(name, radius, builder, uniforms) {
   return mesh;
 }
 
+/** Register a selective MRT `bloomEmissive` node on a world material (activated only during PostFx MRT bloom). */
+export function setBloomEmissive(material, emissiveNode) {
+  material.userData.bloomEmissive = emissiveNode;
+  material.userData.bloomMrt = mrt({ bloomEmissive: emissiveNode });
+  return material;
+}
+
 /** Build a camera-facing sun disc mesh positioned along world `sunPos` in plate frame. */
 export function createSunDiscMesh(name, sunPos, distance, radius, builder, uniforms) {
   const [sx, sy, sz] = sunPos;
@@ -190,6 +197,12 @@ export function createSunDiscMesh(name, sunPos, distance, radius, builder, unifo
     return center.add(basis.right.mul(positionLocal.x)).add(basis.up.mul(positionLocal.y));
   })();
   mat.colorNode = Fn(() => builder(createContext(uniforms, false), uniforms))();
+  setBloomEmissive(mat, Fn(() => {
+    const p = uv().sub(0.5).mul(2.0);
+    const r = length(p);
+    const glow = exp(r.mul(r).negate().mul(5.2)).mul(1.35);
+    return vec4(uniforms.uSunColor.mul(glow), clamp(glow, 0.0, 1.0));
+  })());
   const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 24), mat);
   mesh.name = name;
   mesh.renderOrder = -5;

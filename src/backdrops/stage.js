@@ -10,10 +10,7 @@ import { BACKDROPS, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js
 import {
   BOARD_W, X_MIN, createContext, hash12, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
-import {
-  World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear,
-  measureBuilders,
-} from './base.js';
+import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 
 // 3D lit concert stage in plate frame (+X keys, +Y horizon = world -Z, +Z up = world +Y):
 // dark hall dome + acoustic back/side walls, reflective floor with 6 discrete
@@ -299,6 +296,13 @@ function createBeamMaterial(u) {
     return aOrigin.xyz.add(axis.mul(along)).add(radialVec.mul(mix(aOrigin.w, aTarget.w, along)));
   })();
   mat.colorNode = Fn(() => buildBeamFragment(createContext(u, false), u, vNormal, vBeamData))();
+  setBloomEmissive(mat, Fn(() => {
+    const along = clamp(vBeamData.x, 0.0, 1.0);
+    const facing = clamp(abs(dot(normalize(vNormal), normalize(cameraPosition.sub(positionWorld)))), 0.0, 1.0);
+    const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vBeamData.z);
+    const g = pow(facing, 1.5).mul(exp(along.negate().mul(4.0))).mul(smoothstep(0.0, 0.04, along)).mul(0.95);
+    return vec4(tint.mul(g), clamp(g, 0.0, 1.0));
+  })());
   return mat;
 }
 
@@ -391,6 +395,7 @@ export class StageWorld extends World {
     this._lensMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._lensMat.positionNode = Fn(() => { vLensUv.assign(uv()); vLensMix.assign(attribute('aLensMix', 'float')); return positionLocal; })();
     this._lensMat.colorNode = Fn(() => buildLensFragment(createContext(this.uniforms, false), this.uniforms, vLensUv, vLensMix))();
+    setBloomEmissive(this._lensMat, Fn(() => vec4(mix(vec3(1.0, 0.86, 0.68), vec3(0.74, 0.88, 1.0), vLensMix).mul(2.6), 1.0))());
     this._beamMat = createBeamMaterial(this.uniforms); this._hazeMat = createHazeMaterial(this.uniforms);
     frame.add(createWallsMesh(this._wallMat)); frame.add(createTrussMesh(this._rigMat));
     this._rebuildTierContent(this._tier);
