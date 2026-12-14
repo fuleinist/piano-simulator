@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -153,7 +153,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('impasto'), { fbm: 5, vnoise: 0, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('swirl'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 1, textures: 2 });
 
@@ -292,6 +292,32 @@ test('clouds and ocean setTier() change real geometry work and dispose swapped r
   assert.equal(d2.particles * 2, d0.particles, 'dunes tier 2 halves dust mote count');
   assert.ok(d2.triangles < d0.triangles / 3, 'dunes tier 2 halves terrain segment count');
   dunes.dispose();
+
+  // Impasto: tier 2 drops slab count & resolution, disposing replaced slab geometries.
+  const impasto = buildHeadlessWorld('impasto', u);
+  const i0 = impasto.budget();
+  const i0Geos = [];
+  impasto.group.traverse((o) => { if (o.isMesh && o.name.startsWith('impasto:slab:')) i0Geos.push(o.geometry); });
+  let iDisposed = 0;
+  for (const g of i0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { iDisposed += 1; orig(); }; }
+  impasto.setTier(2);
+  const i2 = impasto.budget();
+  assert.equal(iDisposed, i0Geos.length, 'impasto disposes replaced slab geometries on tier change');
+  assert.ok(i2.objects < i0.objects && i2.triangles < i0.triangles / 3, 'impasto tier 2 reduces slabs and triangles');
+  impasto.dispose();
+
+  // Swirl: tier 2 drops outer tube & lowers tube resolution, disposing replaced geometries.
+  const swirl = buildHeadlessWorld('swirl', u);
+  const sw0 = swirl.budget();
+  const sw0Geos = [];
+  swirl.group.traverse((o) => { if (o.isMesh && o.name.startsWith('swirl:tube:')) sw0Geos.push(o.geometry); });
+  let swDisposed = 0;
+  for (const g of sw0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { swDisposed += 1; orig(); }; }
+  swirl.setTier(2);
+  const sw2 = swirl.budget();
+  assert.equal(swDisposed, sw0Geos.length, 'swirl disposes replaced tube geometries on tier change');
+  assert.ok(sw2.objects < sw0.objects && sw2.triangles < sw0.triangles / 4, 'swirl tier 2 drops outer tube and triangles');
+  swirl.dispose();
 });
 
 test('dispose() empties the group and is safe to call twice without freeing shared textures', () => {
@@ -320,8 +346,8 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     ocean: ['uEnergy', 'uKeyTexture'],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
-    impasto: ['uEnergy', 'uPitchBalance'],
-    swirl: ['uSustain', 'uKeyTexture'],
+    impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
+    swirl: ['uEnergy', 'uSustain', 'uKeyTexture'],
     stage: ['uEnergy', 'uKeyTexture'],
   };
 

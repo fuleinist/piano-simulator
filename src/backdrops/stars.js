@@ -17,32 +17,35 @@ import {
 // 3D cosmos built inside the plate's own frame (+X across the keyboard, +Y
 // toward the horizon = world -Z, +Z up = world +Y). Comprises an inverted night
 // sky dome with graded horizon haze into BACKDROPS.stars.fog, 3 large soft
-// nebula billboards behind the shells, a tilted instanced Milky Way ribbon of
-// low-frequency FBM billboards, and 3 concentric instanced star shells (near,
-// mid, far) rotating slowly at `starsSpinRate` (uSpin).
+// nebula billboards positioned inside the visible front/perform/top arcs behind
+// the shells, a rich tilted Milky Way instanced ribbon of low-frequency FBM
+// billboards, and 3 concentric star shells rotating at `starsSpinRate` (uSpin).
 
 const SKY_RADIUS = 560;
 const GALACTIC_TILT = 0.6; // matches shader's 0.6 rad galactic plane tilt
 
 /** Three concentric star shells: near (few, large, bright) to far (many, small, dim). */
 const SHELL_SPECS = Object.freeze([
-  { id: 'near', count: 280, rMin: 145, rMax: 215, sMin: 2.6, sMax: 5.4, bMin: 1.45, bMax: 2.85, order: 5 },
-  { id: 'mid', count: 1200, rMin: 240, rMax: 330, sMin: 1.7, sMax: 3.3, bMin: 0.78, bMax: 1.70, order: 4 },
-  { id: 'far', count: 3600, rMin: 350, rMax: 440, sMin: 1.15, sMax: 2.15, bMin: 0.35, bMax: 0.98, order: 3 },
+  { id: 'near', count: 320, rMin: 145, rMax: 215, sMin: 2.8, sMax: 5.6, bMin: 1.65, bMax: 3.10, order: 5 },
+  { id: 'mid', count: 1400, rMin: 240, rMax: 330, sMin: 1.8, sMax: 3.5, bMin: 0.90, bMax: 1.95, order: 4 },
+  { id: 'far', count: 4000, rMin: 350, rMax: 440, sMin: 1.25, sMax: 2.35, bMin: 0.42, bMax: 1.15, order: 3 },
 ]);
 
-/** Three large soft nebula billboards placed behind all star shells. */
+/**
+ * Three large soft nebula billboards placed behind all star shells within the
+ * visible front/perform/top elevation arcs (front sees dir.y in [-0.53, +0.23]).
+ */
 const NEBULA_SPECS = Object.freeze([
-  { id: 'sapphire', dir: [0.36, 0.78, 0.51], dist: 485, sx: 260, sy: 175, roll: 0.42, col: [0.12, 0.18, 0.42], alpha: 0.20, seed: 3.1 },
-  { id: 'rose', dir: [-0.28, 0.84, 0.46], dist: 495, sx: 240, sy: 165, roll: -0.55, col: [0.30, 0.14, 0.28], alpha: 0.17, seed: 11.7 },
-  { id: 'nadir', dir: [0.18, 0.24, -0.95], dist: 470, sx: 310, sy: 210, roll: 0.68, col: [0.14, 0.11, 0.30], alpha: 0.22, seed: 19.4 },
+  { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 460, sy: 240, roll: 0.56, col: [0.54, 0.44, 0.50], alpha: 0.56, seed: 3.1 },
+  { id: 'upper-sapphire', dir: [-0.26, 0.95, 0.16], dist: 495, sx: 400, sy: 210, roll: -0.48, col: [0.24, 0.34, 0.62], alpha: 0.42, seed: 11.7 },
+  { id: 'lower-band', dir: [0.05, 0.92, -0.39], dist: 465, sx: 640, sy: 290, roll: 0.36, col: [0.44, 0.34, 0.31], alpha: 0.36, seed: 19.4 },
 ]);
 
 /** Tier table: tier 2 drops the far star shell and all nebula billboards. */
 const STAR_TIERS = Object.freeze([
-  { shells: [0, 1, 2], farScale: 1.0, nebulaCount: 3, mwCount: 72 },
-  { shells: [0, 1, 2], farScale: 0.65, nebulaCount: 2, mwCount: 56 },
-  { shells: [0, 1], farScale: 0.0, nebulaCount: 0, mwCount: 44 },
+  { shells: [0, 1, 2], farScale: 1.0, nebulaCount: 3, mwCount: 96 },
+  { shells: [0, 1, 2], farScale: 0.65, nebulaCount: 2, mwCount: 68 },
+  { shells: [0, 1], farScale: 0.0, nebulaCount: 0, mwCount: 48 },
 ]);
 
 function makeRng(seed) {
@@ -60,7 +63,7 @@ function spinPlatePoint(pt, angle) {
   return vec3(pt.x.mul(c).sub(pt.y.mul(s)), pt.x.mul(s).add(pt.y.mul(c)), pt.z);
 }
 
-/** Night sky dome with moonlight glow, MIDI key-horizon bloom, and wide haze into uFogColor. */
+/** Night sky dome with moonlight glow, MIDI key-horizon bloom, and smooth haze into uFogColor. */
 function buildStarSky(ctx, u) {
   const bg = BACKDROPS.stars.background;
   const topLin = hexToSceneLinear(bg.top);
@@ -72,20 +75,23 @@ function buildStarSky(ctx, u) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const s1 = smoothstep(0.0, 0.32, elev);
-  const s2 = smoothstep(0.14, 0.85, elev);
+  const s1 = smoothstep(0.0, 0.24, elev);
+  const s2 = smoothstep(0.10, 0.68, elev);
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  // Soft silver-blue moonlight halo along uSunDir.
+  // Soft silver-blue moonlight halo along uSunDir + low upper-left moon disc glow matching policy.
   const moonDot = max(dot(dir, sunDir), 0.0);
-  const moonHalo = pow(moonDot, 16.0).mul(0.28).add(pow(moonDot, 140.0).mul(0.55));
-  skyLin.addAssign(vec3(...glowLin).mul(moonHalo).mul(smoothstep(-0.04, 0.16, dir.y)));
+  const moonHalo = pow(moonDot, 12.0).mul(0.32).add(pow(moonDot, 90.0).mul(0.65));
+  const moonLowDir = normalize(vec3(-0.34, 0.16, -0.92));
+  const lowMoonDot = max(dot(dir, moonLowDir), 0.0);
+  const lowMoonGlow = pow(lowMoonDot, 36.0).mul(0.36).add(pow(lowMoonDot, 420.0).mul(1.6));
+  skyLin.addAssign(vec3(...glowLin).mul(moonHalo.add(lowMoonGlow)).mul(smoothstep(0.01, 0.10, dir.y)));
 
   // MIDI: faint cool-silver bloom above the sounding keys along the horizon band.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
-  const horizonBand = exp(dir.y.mul(dir.y).mul(-22.0)).mul(smoothstep(-0.15, 0.35, dir.z.negate()));
+  const horizonBand = exp(dir.y.mul(dir.y).mul(-38.0)).mul(smoothstep(-0.15, 0.35, dir.z.negate()));
   const projX = dir.x.div(max(dir.z.negate(), 0.25)).mul(33.0);
   const inSpan = smoothstep(-28.0, -24.0, projX).mul(smoothstep(28.0, 24.0, projX));
   const keyV = clamp(ctx.sampleKey(vec2(keyGlow(projX), 0.5)).r, 0.0, 1.0);
@@ -93,42 +99,42 @@ function buildStarSky(ctx, u) {
   skyLin.addAssign(vec3(0.14, 0.20, 0.44).mul(horizonBand).mul(sustain).mul(0.08));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  // Wide graded haze band around dir.y = 0 anchors the horizon directly to BACKDROPS.stars.fog.
-  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(16.0));
+  // Smooth graded haze band centered at dir.y = 0 keeps the horizon seamless into BACKDROPS.stars.fog.
+  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(48.0));
   const col = mix(skySrgb, u.uFogColor, hazeBell.mul(0.92));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
 
-/** Nebula billboard fragment shader: slow FBM motion, low opacity, faded into horizon haze. */
-function buildNebulaFragment(ctx, u, vUvNode = uv(), vColorNode = vec3(0.14, 0.18, 0.38), vParamsNode = vec3(0.18, 3.1, 1.0)) {
+/** Nebula billboard fragment shader: rich FBM clouds with slow drift, fading smoothly at the horizon. */
+function buildNebulaFragment(ctx, u, vUvNode = uv(), vColorNode = vec3(0.45, 0.38, 0.48), vParamsNode = vec3(0.55, 3.1, 1.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
-  const env = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 2.1);
+  const env = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.55);
 
   const dir = normalize(positionWorld.sub(cameraPosition));
-  const horizonFade = smoothstep(0.02, 0.26, abs(dir.y));
+  const horizonFade = smoothstep(0.012, 0.14, abs(dir.y));
 
   const slowDrift = vec2(u.uTime.mul(0.012), u.uTime.mul(-0.008));
-  const n = ctx.fbm(vUvNode.mul(2.4).add(vec2(vParamsNode.y, vParamsNode.y.mul(0.63))).add(slowDrift));
-  const wisp = smoothstep(0.26, 0.78, n).mul(env);
+  const n = ctx.fbm(vUvNode.mul(2.6).add(vec2(vParamsNode.y, vParamsNode.y.mul(0.63))).add(slowDrift));
+  const wisp = smoothstep(0.18, 0.78, n).mul(env);
 
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const nebLin = vColorNode.mul(wisp).mul(float(1.0).add(sustain.mul(0.32)).add(energy.mul(0.18)));
+  const nebLin = vColorNode.mul(wisp).mul(float(0.48).add(sustain.mul(0.20)).add(energy.mul(0.12)));
   const cBase = toSRGB(toneFit(nebLin, u.uExposure));
   const alpha = clamp(wisp.mul(vParamsNode.x).mul(horizonFade), 0.0, 1.0);
   return vec4(cBase, alpha);
 }
 
-/** Milky Way instanced ribbon fragment shader: low-frequency FBM dust lanes + warm core. */
-function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0, 0.0, 0.25)) {
+/** Milky Way instanced ribbon fragment shader: broad luminous dust + warm rose-gold core. */
+function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0, 0.0, 0.42)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
-  const env = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.85);
+  const env = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.50);
 
   const dir = normalize(positionWorld.sub(cameraPosition));
-  const horizonFade = smoothstep(0.02, 0.24, abs(dir.y));
+  const horizonFade = smoothstep(0.012, 0.12, abs(dir.y));
 
   const coreFactor = vMetaNode.x;
   const seed = vMetaNode.y;
@@ -138,13 +144,13 @@ function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0
   const cA = cos(rotA);
   const sA = sin(rotA);
   const pRot = vec2(p.x.mul(cA).sub(p.y.mul(sA)), p.x.mul(sA).add(p.y.mul(cA)));
-  const dust = smoothstep(0.28, 0.68, ctx.fbm(pRot.mul(1.6).add(vec2(seed.mul(3.7), seed.mul(2.1)))));
+  const dust = smoothstep(0.30, 0.72, ctx.fbm(pRot.mul(1.65).add(vec2(seed.mul(3.7), seed.mul(2.1)))));
 
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const glow = mix(vec3(0.20, 0.34, 0.72), vec3(0.95, 0.70, 0.50), coreFactor);
-  const density = env.mul(float(1.0).sub(dust.mul(0.72)));
-  const mwLin = glow.mul(density).mul(float(0.62).add(sustain.mul(0.22)).add(energy.mul(0.14)));
+  const glow = mix(vec3(0.22, 0.36, 0.74), vec3(0.98, 0.74, 0.54), coreFactor);
+  const density = env.mul(float(1.0).sub(dust.mul(0.68)));
+  const mwLin = glow.mul(density).mul(float(0.65).add(sustain.mul(0.22)).add(energy.mul(0.14)));
   const cBase = toSRGB(toneFit(mwLin, u.uExposure));
   const alpha = clamp(density.mul(opacity).mul(horizonFade), 0.0, 1.0);
   return vec4(cBase, alpha);
@@ -154,11 +160,11 @@ function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0
 function buildStarFragment(ctx, u, vUvNode = uv(), vLookNode = vec4(0.5, 0.0, 2.0, 1.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r = length(p);
-  const core = float(1.0).sub(smoothstep(0.06, 0.26, r));
-  const halo = exp(r.mul(r).negate().mul(9.0)).mul(0.45).mul(float(1.0).sub(smoothstep(0.45, 1.0, r)));
+  const core = float(1.0).sub(smoothstep(0.06, 0.28, r));
+  const halo = exp(r.mul(r).negate().mul(8.5)).mul(0.48).mul(float(1.0).sub(smoothstep(0.45, 1.0, r)));
 
   const dir = normalize(positionWorld.sub(cameraPosition));
-  const horizonFade = smoothstep(0.01, 0.18, abs(dir.y));
+  const horizonFade = smoothstep(0.008, 0.075, abs(dir.y));
 
   const temp = vLookNode.x;
   const phase = vLookNode.y;
@@ -170,7 +176,6 @@ function buildStarFragment(ctx, u, vUvNode = uv(), vLookNode = vec4(0.5, 0.0, 2.
   const keyX = keyGlow(positionWorld.x);
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0);
 
-  // Twinkle deepens with uSustain; overall brightness lifts with uEnergy; faint bloom above sounding keys.
   const twDepth = float(0.14).add(sustain.mul(0.24));
   const twinkle = float(1.0).sub(twDepth.mul(float(0.5).sub(sin(u.uTime.mul(speed).add(phase)).mul(0.5))));
   const bright = baseBright.mul(twinkle).mul(float(1.0).add(energy.mul(0.45)).add(keyV.mul(0.30)));
@@ -215,10 +220,29 @@ function createNebulaMesh(spec, u) {
   return mesh;
 }
 
+/** Map galactic (lon, lat) onto the tilted galactic great circle visible in front, perform & top. */
+function galacticToPlateDir(lon, lat) {
+  const cl = Math.cos(lat);
+  const gx = Math.cos(lon) * cl;
+  const gy = Math.sin(lon) * cl;
+  const gz = Math.sin(lat);
+  // Tilted ~0.6 rad so the Milky Way sweeps diagonally across both upper front sky and lower cosmos.
+  const cT = Math.cos(GALACTIC_TILT);
+  const sT = Math.sin(GALACTIC_TILT);
+  const py0 = gy * cT - gz * sT;
+  const pz0 = gy * sT + gz * cT;
+  const yaw = -0.35;
+  return [
+    gx * Math.cos(yaw) - py0 * Math.sin(yaw),
+    gx * Math.sin(yaw) + py0 * Math.cos(yaw),
+    pz0,
+  ];
+}
+
 /** Build the tilted Milky Way instanced billboard ribbon rotating at uSpin. */
 function createMilkyWayMesh(count, u) {
   const vUv = varying(uv(), 'vMwUv');
-  const vMeta = varying(vec4(0.5, 1.0, 0.0, 0.25), 'vMwMeta');
+  const vMeta = varying(vec4(0.5, 1.0, 0.0, 0.42), 'vMwMeta');
   const mat = new MeshBasicNodeMaterial({
     transparent: true, depthWrite: false, depthTest: true, fog: false,
     toneMapped: false, lights: false, blending: THREE.AdditiveBlending,
@@ -248,9 +272,6 @@ function createMilkyWayMesh(count, u) {
   const metaArr = new Float32Array(count * 4);
   const rand = makeRng(4901);
 
-  // Tilted galactic plane basis in plate frame (matches shader's 0.6 rad galactic inclination).
-  const cT = Math.cos(GALACTIC_TILT);
-  const sT = Math.sin(GALACTIC_TILT);
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.name = 'stars:milkyway';
   mesh.renderOrder = -3;
@@ -258,25 +279,29 @@ function createMilkyWayMesh(count, u) {
 
   const idMat = new THREE.Matrix4();
   for (let i = 0; i < count; i++) {
-    const lon = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.18;
-    const lat = (rand() - 0.5) * 0.34;
-    const cl = Math.cos(lat);
-    const gx = Math.cos(lon) * cl;
-    const gy = Math.sin(lon) * cl;
-    const gz = Math.sin(lat);
-    // Tilt galactic plane by 0.6 rad around X and yaw slightly so it sweeps across both top and front views.
-    const py0 = gy * cT - gz * sT;
-    const pz0 = gy * sT + gz * cT;
-    const px = gx * Math.cos(0.45) - py0 * Math.sin(0.45);
-    const py = gx * Math.sin(0.45) + py0 * Math.cos(0.45);
-    const pz = pz0;
+    // 65% along the main tilted galactic ring + 35% sweeping across the lower cosmos under the piano.
+    let px; let py; let pz; let coreFactor;
+    if (i < Math.floor(count * 0.65)) {
+      const lon = (i / Math.floor(count * 0.65)) * Math.PI * 2 + (rand() - 0.5) * 0.16;
+      const lat = (rand() - 0.5) * 0.36;
+      [px, py, pz] = galacticToPlateDir(lon, lat);
+      coreFactor = Math.exp(-lat * lat * 14.0) * (0.52 + 0.48 * Math.cos(lon - 1.25));
+    } else {
+      const t = ((i - Math.floor(count * 0.65)) / Math.max(1, count - Math.floor(count * 0.65))) * 1.9 - 0.9;
+      const dx = t * 0.88 + (rand() - 0.5) * 0.18;
+      const dy = 0.80 + (rand() - 0.5) * 0.24;
+      const dz = -0.38 - t * 0.12 + (rand() - 0.5) * 0.12;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      px = dx / len; py = dy / len; pz = dz / len;
+      coreFactor = Math.exp(-t * t * 1.1) * (0.68 + rand() * 0.32);
+    }
 
-    const r = 395 + rand() * 45;
-    const coreFactor = Math.exp(-lat * lat * 18.0) * (0.55 + 0.45 * Math.cos(lon - 1.1));
-    const sx = 78 + rand() * 82;
-    const sy = 50 + rand() * 54;
+    const r = 390 + rand() * 50;
+    const sx = 95 + rand() * 95;
+    const sy = 58 + rand() * 62;
     const roll = (rand() - 0.5) * Math.PI * 2;
-    const opacity = 0.24 + 0.24 * Math.max(0, coreFactor);
+    const isLower = i >= Math.floor(count * 0.65);
+    const opacity = isLower ? (0.15 + 0.14 * Math.max(0, coreFactor)) : (0.28 + 0.28 * Math.max(0, coreFactor));
 
     const o = i * 4;
     posArr.set([px * r, py * r, pz * r, 0], o);
@@ -322,8 +347,6 @@ function createStarShellMesh(spec, count, shellIndex, material) {
   const posArr = new Float32Array(count * 4);
   const lookArr = new Float32Array(count * 4);
   const rand = makeRng(7307 + shellIndex * 1811);
-  const cT = Math.cos(GALACTIC_TILT);
-  const sT = Math.sin(GALACTIC_TILT);
 
   const mesh = new THREE.InstancedMesh(geo, material, count);
   mesh.name = `stars:shell:${spec.id}`;
@@ -332,41 +355,24 @@ function createStarShellMesh(spec, count, shellIndex, material) {
 
   const idMat = new THREE.Matrix4();
   for (let i = 0; i < count; i++) {
-    // 55% of stars concentrate near the galactic plane; 45% fill the full sphere.
-    const inBand = rand() < 0.55;
     let dx; let dy; let dz;
-    if (inBand) {
+    if (rand() < 0.58) {
       const lon = rand() * Math.PI * 2;
-      const lat = (rand() - 0.5) * 0.55 * (rand() < 0.6 ? 0.5 : 1.0);
-      const cl = Math.cos(lat);
-      const gx = Math.cos(lon) * cl;
-      const gy = Math.sin(lon) * cl;
-      const gz = Math.sin(lat);
-      const py0 = gy * cT - gz * sT;
-      const pz0 = gy * sT + gz * cT;
-      dx = gx * Math.cos(0.45) - py0 * Math.sin(0.45);
-      dy = gx * Math.sin(0.45) + py0 * Math.cos(0.45);
-      dz = pz0;
+      const lat = (rand() - 0.5) * 0.52 * (rand() < 0.6 ? 0.45 : 1.0);
+      [dx, dy, dz] = galacticToPlateDir(lon, lat);
     } else {
       const z = rand() * 2 - 1;
       const a = rand() * Math.PI * 2;
       const rxy = Math.sqrt(Math.max(0, 1 - z * z));
-      dx = Math.cos(a) * rxy;
-      dy = Math.sin(a) * rxy;
-      dz = z;
+      dx = Math.cos(a) * rxy; dy = Math.sin(a) * rxy; dz = z;
     }
 
     const radius = spec.rMin + rand() * (spec.rMax - spec.rMin);
-    const sizePow = Math.pow(rand(), 2.2);
-    const size = spec.sMin + sizePow * (spec.sMax - spec.sMin);
-    const bright = spec.bMin + Math.pow(rand(), 1.8) * (spec.bMax - spec.bMin);
-    const temp = rand();
-    const phase = rand() * 62.83;
-    const speed = 1.2 + rand() * 2.8;
-
+    const size = spec.sMin + Math.pow(rand(), 2.0) * (spec.sMax - spec.sMin);
+    const bright = spec.bMin + Math.pow(rand(), 1.6) * (spec.bMax - spec.bMin);
     const o = i * 4;
     posArr.set([dx * radius, dy * radius, dz * radius, size], o);
-    lookArr.set([temp, phase, speed, bright], o);
+    lookArr.set([rand(), rand() * 62.83, 1.2 + rand() * 2.8, bright], o);
     mesh.setMatrixAt(i, idMat);
   }
   mesh.instanceMatrix.needsUpdate = true;

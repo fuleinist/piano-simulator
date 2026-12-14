@@ -383,19 +383,19 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 1024,
   }),
   impasto: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the impasto plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D oil-paint gallery: backdrop dome and 3–5 sculpted impasto paint slabs at staggered depths. */
+    objects: 30,
+    /** Upper bound across backdrop dome and high-tier sculpted slabs. */
+    triangles: 100000,
+    /** No particle systems. */
     particles: 0,
   }),
   swirl: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the swirl plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D nocturnal vortex: night sky dome and 2–3 nested twisting spiral tubes. */
+    objects: 20,
+    /** Upper bound across sky dome and high-tier nested vortex tubes. */
+    triangles: 80000,
+    /** No particle systems. */
     particles: 0,
   }),
   stage: Object.freeze({
