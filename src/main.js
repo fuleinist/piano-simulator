@@ -23,7 +23,7 @@ import { KeyFx } from './fx.js';
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
 
-const scene = new Scene(canvas);
+const scene = await Scene.create(canvas);
 const piano = new Piano(scene.scene);
 const bars = new Bars(scene.scene);
 const hands = new Hands(scene.scene);
@@ -619,5 +619,6 @@ frame();
 // Debug/test handle (harmless in production).
 window.__piano = {
   player, scene, piano, bars, hands, recorder, preview, score, THREE, picker, store, panel, search, fx,
+  postfx: scene.postfx,
   library: () => ({ ready: libraryReady, records, currentEntry }),
 };

@@ -941,7 +941,13 @@ export function createCompositeMaterial(uniforms = null, { current = null, previ
     ? uniforms.uThemeMix
     : uniform(1, 'float').setName('uThemeMix');
 
-  const vUv = varying(positionLocal.xy.mul(0.5).add(0.5), 'vUv');
+  // WebGPURenderer normalises RenderTargetTexture sampling to top-down UV
+  // coordinates (v = 0 at top, v = 1 at bottom) on both WebGPU and WebGL2
+  // backends, so flip Y relative to clip-space positionLocal.y (-1 bottom..+1 top).
+  const vUv = varying(
+    vec2(positionLocal.x.mul(0.5).add(0.5), float(0.5).sub(positionLocal.y.mul(0.5))),
+    'vUv',
+  );
 
   const material = new MeshBasicNodeMaterial({
     transparent: true,

@@ -303,7 +303,10 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   // lets the stage's sky show above the horizon instead of a black band.
   assert.match(scene, /new THREE\.PerspectiveCamera\(45, 1, 0\.1, cameraFar\(\)\)/, 'the far plane no longer derives from the fog');
   assert.match(backdrop, /renderer\.setClearAlpha\(0\)/, 'the offscreen target must clear to nothing above the plate');
-  assert.match(backdrop, /transparent: true,\s*depthWrite: false/, 'the quad must let the sky show through its clear alpha');
+  assert.match(backdrop, /createCompositeMaterial\(/, 'the quad must use the TSL composite material');
+  assert.match(backdrop, /quadMaterial\.transparent = true;[\s\S]*?quadMaterial\.depthWrite = false;/, 'the quad must let the sky show through its clear alpha');
+  const backdropnodes = read('src/backdropnodes.js');
+  assert.match(backdropnodes, /transparent: true,\s*depthWrite: false/, 'the composite node material must keep transparent: true, depthWrite: false');
 });
 
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {

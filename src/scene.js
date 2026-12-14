@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PMREMGenerator } from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BOARD_W } from './layout.js';
@@ -7,6 +8,8 @@ import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
 import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, cameraFar } from './backdroppolicy.js';
+import { createRenderer } from './renderer.js';
+import { PostFx } from './postfx.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
 // camera directly above its target, so the keys read at their real width and
@@ -45,14 +48,16 @@ const ARRIVE = 0.02;
 // the camera's far plane derive from them.
 
 export class Scene {
-  constructor(canvas) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+  static async create(canvas) {
+    const { renderer, backend } = await createRenderer(canvas);
+    const scene = new Scene(canvas, { renderer, backend });
+    await scene.backdrop.compile();
+    return scene;
+  }
+
+  constructor(canvas, { renderer, backend }) {
+    this.renderer = renderer;
+    this.backend = backend;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x07090f);
@@ -80,7 +85,8 @@ export class Scene {
     this.midiBus = new MidiBus();
     // The procedural ground under the piano. It owns the lights and the fog
     // from here on, because each scene recolours both.
-    this.backdrop = new Backdrop(this.renderer, this.scene, this.camera, this._stageLights, this._floorMesh, this.midiBus.uniforms);
+    this.backdrop = new Backdrop(this.renderer, this.scene, this.camera, this._stageLights, this._floorMesh, this.midiBus);
+    this.postfx = new PostFx(this.renderer);
 
     // Camera state. `_base` is the view the camera settles on: a preset
     // anchor, or the view that the player moved it to. `_followX` is the
@@ -133,7 +139,7 @@ export class Scene {
   }
 
   _environment() {
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const pmrem = new PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.55;
     pmrem.dispose();
@@ -476,8 +482,9 @@ export class Scene {
 
   render(recording = false) {
     // The backdrop draws into its own target first, then the stage draws
-    // over it. A recording draws the backdrop every frame.
+    // over it (optionally through PostFx when enabled). A recording draws
+    // the backdrop every frame.
     this.backdrop.prepare(this._lastDt, recording);
-    this.renderer.render(this.scene, this.camera);
+    this.postfx.render(this.scene, this.camera);
   }
 }
