@@ -351,19 +351,19 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 0,
   }),
   clouds: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the cloud deck plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D layered cloudscape: sky dome, sun disc, and 4–6 instanced cloud layers. */
+    objects: 12,
+    /** Upper bound across sky dome, sun disc, and all instanced cloud puffs at tier 0. */
+    triangles: 60000,
+    /** No particle systems. */
     particles: 0,
   }),
   ocean: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the ocean plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D ocean: sky dome, sun disc on glitter axis, and displaced water plane. */
+    objects: 10,
+    /** Upper bound across sky dome, sun disc, and high-tier displaced water grid. */
+    triangles: 80000,
+    /** No particle systems. */
     particles: 0,
   }),
   stars: Object.freeze({

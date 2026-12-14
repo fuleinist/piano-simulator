@@ -2,65 +2,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  DataTexture,
-  Mesh,
-  MeshBasicNodeMaterial,
-  PerspectiveCamera,
-  PlaneGeometry,
-  RedFormat,
-  RGBAFormat,
-  Scene,
-  UnsignedByteType,
-  WebGPURenderer,
-  WGSLNodeBuilder,
+  DataTexture, Mesh, MeshBasicNodeMaterial, PerspectiveCamera, PlaneGeometry,
+  RedFormat, RGBAFormat, Scene, UnsignedByteType, WebGPURenderer, WGSLNodeBuilder,
 } from 'three/webgpu';
 import {
-  BACKDROPS,
-  BACKDROP_ORDER,
-  MAX_BUDGET,
-  WORLD_BUDGETS,
-  budgetFor,
-  fitsBudget,
+  BACKDROPS, BACKDROP_ORDER, MAX_BUDGET, PLATE_Y, WORLD_BUDGETS,
+  budgetFor, cameraFar, fitsBudget, plateSize,
 } from '../src/backdroppolicy.js';
-import {
-  createUniforms,
-  createCompositeMaterial,
-} from '../src/backdropcommon.js';
-import {
-  WORLD_IDS,
-  World,
-  worldFor,
-  createWorld,
-} from '../src/backdrops/index.js';
+import { createUniforms, createCompositeMaterial } from '../src/backdropcommon.js';
+import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.js';
+import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-function compileWGSL(material) {
+const THREE_D_WORLDS = new Set(['clouds', 'ocean']);
+
+function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
     canvas: { width: 1, height: 1, style: {}, addEventListener() {}, removeEventListener() {} },
   });
   renderer._bindings = { getSharedBindGroup: (g) => g };
   renderer.hasFeature = () => true;
-  const mesh = new Mesh(new PlaneGeometry(2, 2), material);
+  const mesh = targetMesh || new Mesh(new PlaneGeometry(2, 2), material);
   const builder = new WGSLNodeBuilder(mesh, renderer);
   builder.camera = new PerspectiveCamera();
   builder.scene = new Scene();
   builder.build();
-  return {
-    vertex: builder.vertexShader,
-    fragment: builder.fragmentShader,
-  };
+  return { vertex: builder.vertexShader, fragment: builder.fragmentShader };
 }
 
 function buildHeadlessWorld(id, uniforms = createUniforms()) {
   const WorldClass = worldFor(id);
-  const world = new WorldClass({
-    id,
-    scene: null,
-    camera: null,
-    renderer: null,
-    uniforms,
-    policy: null,
-  });
+  const world = new WorldClass({ id, scene: null, camera: null, renderer: null, uniforms, policy: null });
   world.build();
   return world;
 }
@@ -117,7 +89,7 @@ test('createUniforms exposes all shared uniform nodes with writable .value', () 
   assert.equal(withKey.uKeyTexture.value, strip);
 });
 
-test('every id in the registry builds headless with a non-empty group and valid plate material', async () => {
+test('every id in the registry builds headless with a non-empty group and valid materials', async () => {
   const u = createUniforms();
   for (const id of WORLD_IDS) {
     const WorldClass = worldFor(id);
@@ -130,21 +102,39 @@ test('every id in the registry builds headless with a non-empty group and valid 
     await world.ready;
 
     assert.ok(world.group.children.length > 0, `${id} group is non-empty after build()`);
-    const mesh = world.group.children[0];
-    assert.ok(mesh.isMesh, `${id} mounts a plate mesh`);
-    const mat = mesh.material;
-    assert.ok(mat instanceof MeshBasicNodeMaterial, `${id} uses MeshBasicNodeMaterial`);
-    assert.ok(mat.colorNode && mat.colorNode.isNode, `${id} has colorNode`);
-    assert.equal(mat.lights, false, `${id} is unlit`);
-    assert.equal(mat.fog, false, `${id} does not apply stage fog twice`);
-    assert.equal(mat.toneMapped, false, `${id} does not tone-map twice`);
-    assert.equal(mat.depthWrite, true, `${id} writes depth`);
 
-    // setTier and update must work without rebuilding or throwing.
-    world.setTier(2);
-    assert.equal(world.group.children[0], mesh, `${id} setTier does not rebuild`);
+    const renderables = [];
+    world.group.traverse((obj) => {
+      if (obj.isMesh || obj.isInstancedMesh) renderables.push(obj);
+    });
+    assert.ok(renderables.length > 0, `${id} mounts at least one renderable mesh`);
+    for (const obj of renderables) {
+      const mat = obj.material;
+      assert.ok(mat instanceof MeshBasicNodeMaterial, `${id}:${obj.name || 'mesh'} uses MeshBasicNodeMaterial`);
+      assert.ok(mat.colorNode && mat.colorNode.isNode, `${id}:${obj.name || 'mesh'} has colorNode`);
+      assert.equal(mat.lights, false, `${id}:${obj.name || 'mesh'} is unlit`);
+      assert.equal(mat.fog, false, `${id}:${obj.name || 'mesh'} does not apply stage fog twice`);
+      assert.equal(mat.toneMapped, false, `${id}:${obj.name || 'mesh'} does not tone-map twice`);
+    }
+
+    if (THREE_D_WORLDS.has(id)) {
+      const frame = world.plateFrame();
+      assert.equal(world.group.children[0], frame, `${id} mounts its plateFrame group`);
+      assert.equal(frame.rotation.x, -Math.PI / 2, `${id} plateFrame uses -PI/2 X rotation`);
+      assert.equal(frame.position.y, PLATE_Y, `${id} plateFrame sits at PLATE_Y`);
+      assert.equal(frame.userData.plateSize, plateSize(cameraFar()), `${id} plateFrame records plateSize`);
+      const hiTriangles = world.budget().triangles;
+      world.setTier(2);
+      assert.ok(world.budget().triangles < hiTriangles, `${id} setTier(2) reduces geometry work`);
+    } else {
+      const mesh = world.group.children[0];
+      assert.ok(mesh.isMesh, `${id} mounts a plate mesh`);
+      assert.equal(mesh.material.depthWrite, true, `${id} writes depth`);
+      world.setTier(2);
+      assert.equal(world.group.children[0], mesh, `${id} setTier does not rebuild`);
+    }
+
     world.update(1 / 60, { tier: 2, uniforms: u });
-
     world.dispose();
   }
 });
@@ -159,8 +149,8 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   };
 
   assert.deepEqual(costOf('off'), { fbm: 0, vnoise: 0, loops: 0, textures: 0 });
-  assert.deepEqual(costOf('clouds'), { fbm: 6, vnoise: 0, loops: 1, textures: 1 });
-  assert.deepEqual(costOf('ocean'), { fbm: 2, vnoise: 1, loops: 0, textures: 1 });
+  assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
+  assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 3, loops: 0, textures: 0 });
   assert.deepEqual(costOf('impasto'), { fbm: 5, vnoise: 0, loops: 0, textures: 0 });
@@ -169,14 +159,16 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
 
   // Calling twice on the same world instance must not accumulate counts.
   const clouds = createWorld('clouds', { uniforms: u });
-  assert.deepEqual(clouds.cost(), { fbm: 6, vnoise: 0, loops: 1, textures: 1 });
-  assert.deepEqual(clouds.cost(), { fbm: 6, vnoise: 0, loops: 1, textures: 1 });
+  assert.deepEqual(clouds.cost(), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
+  assert.deepEqual(clouds.cost(), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   clouds.dispose();
 
-  for (const id of ['impasto', 'swirl', 'stage']) {
+  for (const id of WORLD_IDS) {
     const c = costOf(id);
     assert.ok(c.fbm <= 6, `${id} fbm ${c.fbm} <= 6`);
-    assert.ok(c.loops <= 1, `${id} loops ${c.loops} <= 1`);
+    assert.ok(c.vnoise <= 4, `${id} vnoise ${c.vnoise} <= 4`);
+    assert.ok(c.textures <= 2, `${id} textures ${c.textures} <= 2`);
+    assert.ok(c.loops <= 2, `${id} loops ${c.loops} <= 2`);
   }
 });
 
@@ -190,11 +182,83 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
     assert.deepEqual(worldFor(id).budget, budgetFor(id), `${id} static budget matches policy`);
 
     const world = buildHeadlessWorld(id);
-    const measured = world.budget();
-    assert.deepEqual(measured, { objects: 1, triangles: 2, particles: 0 }, `${id} plate budget`);
-    assert.equal(fitsBudget(id, measured), true, `${id} measured budget fits policy`);
+    if (THREE_D_WORLDS.has(id)) {
+      for (const tier of [0, 1, 2]) {
+        world.setTier(tier);
+        const measured = world.budget();
+        assert.ok(measured.objects > 1, `${id} tier ${tier} has multiple 3D objects`);
+        assert.ok(measured.triangles > 2, `${id} tier ${tier} has 3D geometry triangles`);
+        assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
+        assert.equal(fitsBudget(id, measured), true, `${id} tier ${tier} measured budget fits policy`);
+      }
+    } else {
+      const measured = world.budget();
+      assert.deepEqual(measured, { objects: 1, triangles: 2, particles: 0 }, `${id} plate budget`);
+      assert.equal(fitsBudget(id, measured), true, `${id} measured budget fits policy`);
+    }
     world.dispose();
   }
+});
+
+test('clouds and ocean setTier() change real geometry work and dispose swapped resources', () => {
+  const u = createUniforms();
+  const clouds = buildHeadlessWorld('clouds', u);
+  const c0 = clouds.budget();
+  const c0LayerGeos = [];
+  let c0ManualTris = 0;
+  clouds.group.traverse((o) => {
+    if (o.isInstancedMesh) { c0LayerGeos.push(o.geometry); c0ManualTris += (o.geometry.index.count / 3) * o.count; }
+    else if (o.isMesh) { c0ManualTris += o.geometry.index.count / 3; }
+  });
+  assert.equal(c0.triangles, c0ManualTris, 'clouds budget multiplies each InstancedMesh by its instance count');
+
+  const grp = new THREE.Group();
+  const instGeo = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1));
+  instGeo.instanceCount = 25;
+  grp.add(new THREE.Mesh(instGeo, new MeshBasicNodeMaterial()));
+  const hidden = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new MeshBasicNodeMaterial());
+  hidden.visible = false;
+  grp.add(hidden);
+  assert.deepEqual(measureGroupBudget(grp), { objects: 1, triangles: 50, particles: 0 });
+  instGeo.dispose(); hidden.geometry.dispose();
+  let cDisposed = 0;
+  for (const g of c0LayerGeos) {
+    const orig = g.dispose.bind(g);
+    g.dispose = () => { cDisposed += 1; orig(); };
+  }
+  clouds.setTier(1);
+  const c1 = clouds.budget();
+  assert.equal(cDisposed, c0LayerGeos.length, 'clouds disposes every replaced layer geometry on tier change');
+  clouds.setTier(2);
+  const c2 = clouds.budget();
+  assert.ok(c0.objects > c1.objects && c1.objects > c2.objects, 'clouds layer count decreases across tiers');
+  assert.ok(c0.triangles > c1.triangles && c1.triangles > c2.triangles, 'clouds triangles decrease across tiers');
+  clouds.dispose();
+
+  // Ocean: wave count and water plane segment count drop across tiers without leaking old resources.
+  const ocean = buildHeadlessWorld('ocean', u);
+  const o0 = ocean.budget();
+  const w0 = ocean.waveCount;
+  let waterMesh = null;
+  ocean.group.traverse((o) => { if (o.name === 'ocean:water') waterMesh = o; });
+  assert.ok(waterMesh, 'ocean mounts named water mesh');
+  let waterGeoDisposed = 0;
+  let waterMatDisposed = 0;
+  const origGeoDispose = waterMesh.geometry.dispose.bind(waterMesh.geometry);
+  waterMesh.geometry.dispose = () => { waterGeoDisposed += 1; origGeoDispose(); };
+  const origMatDispose = waterMesh.material.dispose.bind(waterMesh.material);
+  waterMesh.material.dispose = () => { waterMatDisposed += 1; origMatDispose(); };
+  ocean.setTier(1);
+  const o1 = ocean.budget();
+  const w1 = ocean.waveCount;
+  assert.equal(waterGeoDisposed, 1, 'ocean disposes replaced water geometry on tier change');
+  assert.equal(waterMatDisposed, 1, 'ocean disposes replaced water material on tier change');
+  ocean.setTier(2);
+  const o2 = ocean.budget();
+  const w2 = ocean.waveCount;
+  assert.ok(w0 > w1 && w1 > w2, 'ocean wave count decreases across tiers');
+  assert.ok(o0.triangles > o1.triangles && o1.triangles > o2.triangles, 'ocean water triangles decrease across tiers');
+  ocean.dispose();
 });
 
 test('dispose() empties the group and is safe to call twice without freeing shared textures', () => {
@@ -280,28 +344,40 @@ test('every world compiles cleanly to WGSL with exact column-major ROT and ACES 
   const u = createUniforms();
   for (const id of WORLD_IDS) {
     const world = buildHeadlessWorld(id, u);
-    const mat = world.group.children[0].material;
-    const { fragment } = compileWGSL(mat);
-    assert.ok(fragment.includes('fn main'), `${id} emits a WGSL fragment entry point`);
+    const seen = new Set();
+    let hasRot = false;
+    let hasOctaves = false;
+    let hasWaveNormal = false;
+
+    world.group.traverse((obj) => {
+      if (!(obj.isMesh || obj.isInstancedMesh) || seen.has(obj.material)) return;
+      seen.add(obj.material);
+      const { vertex, fragment } = compileWGSL(obj.material, obj);
+      const label = `${id}:${obj.name || 'plate'}`;
+      assert.ok(fragment.includes('fn main'), `${label} emits a WGSL fragment entry point`);
+      if (id !== 'off') {
+        assert.ok(
+          fragment.includes('mat3x3<f32>( 0.59719, 0.076, 0.0284, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777 )'),
+          `${label} emits exact ACES input matrix`,
+        );
+        assert.ok(
+          fragment.includes('mat3x3<f32>( 1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602 )'),
+          `${label} emits exact ACES output matrix`,
+        );
+      }
+      if (fragment.includes('mat2x2<f32>( 0.8, 0.6, -0.6, 0.8 )')) hasRot = true;
+      if (fragment.includes('uOctaves')) hasOctaves = true;
+      if (vertex.includes('vWaveNormal') && fragment.includes('vWaveNormal')) hasWaveNormal = true;
+      assert.ok(!fragment.includes('uMarch'), `${label} does not use uMarch`);
+    });
+
+    assert.ok(seen.size > 0, `${id} compiled at least one material`);
     if (id !== 'off') {
-      assert.ok(
-        fragment.includes('mat2x2<f32>( 0.8, 0.6, -0.6, 0.8 )'),
-        `${id} emits column-major ROT so ROT * vec2(1,0) = vec2(0.8,0.6)`,
-      );
-      assert.ok(
-        fragment.includes('mat3x3<f32>( 0.59719, 0.076, 0.0284, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777 )'),
-        `${id} emits exact ACES input matrix`,
-      );
-      assert.ok(
-        fragment.includes('mat3x3<f32>( 1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602 )'),
-        `${id} emits exact ACES output matrix`,
-      );
-      assert.ok(fragment.includes('uOctaves'), `${id} uses uOctaves`);
+      assert.ok(hasRot, `${id} emits column-major ROT so ROT * vec2(1,0) = vec2(0.8,0.6)`);
+      assert.ok(hasOctaves, `${id} uses uOctaves`);
     }
-    if (id === 'clouds') {
-      assert.ok(fragment.includes('uMarch'), 'clouds uses uMarch');
-    } else {
-      assert.ok(!fragment.includes('uMarch'), `${id} does not use uMarch`);
+    if (id === 'ocean') {
+      assert.ok(hasWaveNormal, 'ocean passes derived vertex wave normal to fragment stage');
     }
     world.dispose();
   }

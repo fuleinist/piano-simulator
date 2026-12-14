@@ -9,6 +9,7 @@ import {
   MAX_BUDGET, WORLD_BUDGETS, budgetFor, fitsBudget,
 } from '../src/backdroppolicy.js';
 import { worldFor } from '../src/backdrops/index.js';
+import { Backdrop } from '../src/backdrop.js';
 
 function worldCost(id) {
   const W = worldFor(id);
@@ -160,10 +161,10 @@ test('the cloud deck drifts with the wind and its shapes evolve as it moves', ()
   assert.ok(Math.abs(tenSeconds - 10) < 1e-9, `the deck moves ${tenSeconds} scene units in ten seconds`);
   assert.ok(Math.abs(Math.hypot(...WIND) - 1) < 1e-3, 'the wind is a unit vector');
   assert.ok(WIND[0] > 0 && WIND[1] > 0, 'the wind blows toward the far keys');
-  // Every cloud field is read at the moved position, so the drift costs no extra samples.
+  // The cloud deck drifts along uWind at uDrift within the shader cost ceiling.
   const cloudsSrc = readFileSync(new URL('../src/backdrops/clouds.js', import.meta.url), 'utf8');
   assert.ok(cloudsSrc.includes('uWind') && cloudsSrc.includes('uDrift'), 'clouds.js reads uWind and uDrift');
-  assert.equal(worldCost('clouds').fbm, 6, 'the same six fbm calls as before the drift');
+  assert.ok(worldCost('clouds').fbm <= 6, 'clouds fbm stays within the six-call ceiling');
 });
 
 test('the night sky turns once in STARS_PERIOD_S seconds', () => {
@@ -245,4 +246,45 @@ test('dispose releases what the backdrop created, and is safe twice', () => {
   assert.ok(!body.includes('this.lights'), 'dispose does not touch the stage lights');
   assert.ok(!body.includes('this.floor'), 'dispose does not touch the stage floor');
   assert.ok(!body.includes('this.scene.'), 'dispose does not touch the stage scene');
+});
+
+test('Backdrop catches world build/update/render throws, logs once, and keeps the previous world and loop alive', () => {
+  const floor = { visible: true };
+  const backdrop = new Backdrop(null, null, null, null, floor, null);
+  backdrop.set('clouds');
+  backdrop.prepare(0.7);
+  assert.deepEqual(backdrop.live(), ['clouds']);
+  assert.equal(backdrop.state().fade, 1);
+
+  const logged = [];
+  const origErr = console.error;
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    // 1. World throwing during update() during cross-fade rolls back to 'clouds' and logs once.
+    backdrop.set('ocean');
+    backdrop._current.update = () => { throw new Error('boom-update'); };
+    assert.doesNotThrow(() => backdrop.prepare(0.1));
+    assert.deepEqual(backdrop.live(), ['clouds']);
+    assert.equal(backdrop.id, 'clouds');
+    assert.equal(backdrop.state().fade, 1);
+    assert.equal(logged.length, 1);
+
+    // Repeating a throw for the same world id does not spam console.error.
+    backdrop.set('ocean');
+    backdrop._current.update = () => { throw new Error('boom-update-2'); };
+    assert.doesNotThrow(() => backdrop.prepare(0.1));
+    assert.equal(logged.length, 1);
+    assert.deepEqual(backdrop.live(), ['clouds']);
+
+    // 2. NaN / undefined dt never poisons fade or time.
+    backdrop.set('stars');
+    assert.doesNotThrow(() => backdrop.prepare(undefined));
+    assert.equal(backdrop.state().fade, 0);
+    backdrop.prepare(0.7);
+    assert.equal(backdrop.state().fade, 1);
+    assert.deepEqual(backdrop.live(), ['stars']);
+  } finally {
+    console.error = origErr;
+    backdrop.dispose();
+  }
 });

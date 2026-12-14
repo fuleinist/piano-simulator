@@ -42,30 +42,24 @@ export class Backdrop {
     this.time = 0;
 
     const hasWindow = typeof window !== 'undefined';
-    const hasMatchMedia = hasWindow && typeof window.matchMedia === 'function';
-    const coarse = hasMatchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
-    this.reducedMotion = hasMatchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)').matches : false;
+    const mm = hasWindow && typeof window.matchMedia === 'function' ? (q) => window.matchMedia(q).matches : () => false;
+    this.reducedMotion = mm('(prefers-reduced-motion: reduce)');
     const nav = hasWindow && typeof navigator !== 'undefined' ? navigator : null;
-    this.floorTier = initialTier({ cores: (nav && nav.hardwareConcurrency) || 8, memory: (nav && nav.deviceMemory) || 8, coarse });
+    this.floorTier = initialTier({ cores: (nav && nav.hardwareConcurrency) || 8, memory: (nav && nav.deviceMemory) || 8, coarse: mm('(pointer: coarse)') });
     this.tier = this.floorTier;
 
-    this._samples = [];
-    this._slowFor = 0;
-    this._fastFor = 0;
-    this._compiled = false;
-    this._disposed = false;
+    this._samples = []; this._slowFor = 0; this._fastFor = 0;
+    this._compiled = false; this._disposed = false;
+    this._loggedErrors = new Set();
     this._bufSize = new THREE.Vector2();
     this._clearColor = new THREE.Color();
 
-    const keyTexture = midiBus && midiBus.keyTexture
-      ? midiBus.keyTexture
-      : (midiBus && midiBus.uKeyTexture ? midiBus.uKeyTexture.value : null);
+    const keyTexture = midiBus && (midiBus.keyTexture || (midiBus.uKeyTexture && midiBus.uKeyTexture.value)) || null;
     this._fallbackKeys = keyTexture ? null : fallbackKeyTexture();
     this.uniforms = createUniforms({ keyTexture: keyTexture || this._fallbackKeys });
     this.uniforms.uOctaves.value = TIERS[this.tier].octaves;
     this.uniforms.uMarch.value = TIERS[this.tier].march;
-    this.uniforms.uExposure.value = this.renderer && Number.isFinite(this.renderer.toneMappingExposure)
-      ? this.renderer.toneMappingExposure : 1;
+    this.uniforms.uExposure.value = this.renderer && Number.isFinite(this.renderer.toneMappingExposure) ? this.renderer.toneMappingExposure : 1;
     this.uniforms.uOffColor.value.setRGB(...displayRGB(OFF_GROUND), THREE.LinearSRGBColorSpace);
     this.uniforms.uWind.value.set(...WIND);
     this.uniforms.uDrift.value = cloudDrift();
@@ -80,25 +74,18 @@ export class Backdrop {
     const size = this._size();
     this.targets = [makeTarget(size), makeTarget(size)];
     this.cur = 0;
-    const quadMaterial = createCompositeMaterial(this.uniforms, {
-      current: this.targets[0].texture,
-      previous: this.targets[1].texture,
-    });
+    const quadMaterial = createCompositeMaterial(this.uniforms, { current: this.targets[0].texture, previous: this.targets[1].texture });
     quadMaterial.transparent = true;
     quadMaterial.depthWrite = false;
     quadMaterial.fog = false;
     quadMaterial.toneMapped = false;
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quadMaterial);
-    this.quad.frustumCulled = false;
-    this.quad.renderOrder = -1;
-    this.quad.visible = false;
+    this.quad.frustumCulled = false; this.quad.renderOrder = -1; this.quad.visible = false;
     if (this.scene) this.scene.add(this.quad);
 
     this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(PLANE, PLANE), new THREE.ShadowMaterial({ opacity: 0 }));
-    this.shadow.rotation.x = -Math.PI / 2;
-    this.shadow.position.y = PLATE_Y + 0.01;
-    this.shadow.receiveShadow = true;
-    this.shadow.visible = false;
+    this.shadow.rotation.x = -Math.PI / 2; this.shadow.position.y = PLATE_Y + 0.01;
+    this.shadow.receiveShadow = true; this.shadow.visible = false;
     if (this.scene) this.scene.add(this.shadow);
 
     this.pmrem = this.renderer ? new PMREMGenerator(this.renderer) : null;
@@ -149,6 +136,50 @@ export class Backdrop {
     this._outgoing = null;
   }
 
+  _reportWorldError(id, err) {
+    const key = String(id || 'unknown');
+    if (this._loggedErrors.has(key)) return;
+    this._loggedErrors.add(key);
+    console.error(`Backdrop world "${key}" failed:`, err);
+  }
+
+  /** Run `fn(world)` safely; on throw, log once and recover so the frame loop stays alive. */
+  _guardWorld(world, fn) {
+    if (!world) return;
+    try { fn(world); }
+    catch (err) { this._recoverWorld(world, err); }
+  }
+
+  /** Roll back from a broken world so the loop and previous world stay alive. */
+  _recoverWorld(failed, err) {
+    this._reportWorldError(failed ? failed.id : this.id, err);
+    const quad = this.quad.material.userData.uniforms;
+    if (failed === this._outgoing) {
+      this._finishFade();
+      this.fade = 1;
+      quad.uThemeMix.value = 1;
+      return;
+    }
+    const prev = this._outgoing;
+    this._unmountWorld(this._current);
+    this._outgoing = null;
+    if (prev) {
+      this._current = prev;
+      if (prev.id !== 'off') this.cur = 1 - this.cur;
+      this.id = this.prevId = prev.id;
+    } else {
+      this._current = this._mountWorld('off');
+      this.id = this.prevId = 'off';
+    }
+    this.fade = 1;
+    quad.uCur.value = this.targets[this.cur].texture;
+    quad.uPrev.value = this.targets[1 - this.cur].texture;
+    quad.uThemeMix.value = 1;
+    this._apply(this.id);
+    if (this.floor) this.floor.visible = this.id === 'off';
+    this.quad.visible = this.shadow.visible = this.id !== 'off';
+  }
+
   /** Compile every registered world once at startup so set() never stalls. */
   async compile() {
     if (this._disposed || !this.renderer) return;
@@ -162,12 +193,18 @@ export class Backdrop {
       for (const id of this._registry.ids) {
         if (this._disposed) return;
         const isCurrent = this._current && this._current.id === id;
-        const temp = isCurrent ? null : this._mountWorld(id);
-        if (this._current) this._current.group.visible = isCurrent;
-        if (this._outgoing) this._outgoing.group.visible = false;
-        if (temp) temp.group.visible = true;
-        try { await this.renderer.compileAsync(this.planeScene, this.camera); }
-        finally { if (temp) this._unmountWorld(temp); }
+        let temp = null;
+        try {
+          temp = isCurrent ? null : this._mountWorld(id);
+          if (this._current) this._current.group.visible = isCurrent;
+          if (this._outgoing) this._outgoing.group.visible = false;
+          if (temp) temp.group.visible = true;
+          await this.renderer.compileAsync(this.planeScene, this.camera);
+        } catch (err) {
+          this._reportWorldError(id, err);
+        } finally {
+          if (temp) this._unmountWorld(temp);
+        }
       }
       if (this._disposed) return;
       this.renderer.setRenderTarget(prevTarget);
@@ -244,6 +281,17 @@ export class Backdrop {
   /** Switch to a backdrop by id. The outgoing world cross-fades into the incoming one. */
   set(id) {
     if (this._disposed || !this._registry.has(id) || id === this.id) return;
+
+    // Build the incoming world first so a failing world leaves the previous one intact.
+    let incoming = null;
+    try {
+      incoming = this._mountWorld(id);
+    } catch (err) {
+      this._reportWorldError(id, err);
+      if (incoming) this._unmountWorld(incoming);
+      return;
+    }
+
     // Never own more than two live worlds: if a previous fade is still running,
     // unmount and dispose its outgoing world before starting the new fade.
     if (this._outgoing) this._finishFade();
@@ -257,7 +305,7 @@ export class Backdrop {
     }
 
     this._outgoing = this._current;
-    this._current = this._mountWorld(id);
+    this._current = incoming;
 
     const quad = this.quad.material.userData.uniforms;
     quad.uPrev.value = this.targets[1 - this.cur].texture;
@@ -282,8 +330,8 @@ export class Backdrop {
     this.tier = t;
     this.uniforms.uOctaves.value = TIERS[t].octaves;
     this.uniforms.uMarch.value = TIERS[t].march;
-    if (this._current) this._current.setTier(t);
-    if (this._outgoing) this._outgoing.setTier(t);
+    this._guardWorld(this._current, (w) => w.setTier(t));
+    this._guardWorld(this._outgoing, (w) => w.setTier(t));
     this._resizeTargets();
   }
 
@@ -302,18 +350,24 @@ export class Backdrop {
     if (!this.renderer || this._disposed) return;
     const prevAlpha = this.renderer.getClearAlpha();
     this.renderer.setClearAlpha(0);
-    if (this._outgoing && this.fade < 1) this._renderWorld(this._outgoing, this.targets[1 - this.cur]);
-    if (this._current) this._renderWorld(this._current, this.targets[this.cur]);
-    if (this._outgoing) this._outgoing.group.visible = true;
-    if (this._current) this._current.group.visible = true;
-    this.renderer.setRenderTarget(null);
-    this.renderer.setClearAlpha(prevAlpha);
+    try {
+      if (this._outgoing && this.fade < 1) {
+        this._guardWorld(this._outgoing, (w) => this._renderWorld(w, this.targets[1 - this.cur]));
+      }
+      this._guardWorld(this._current, (w) => this._renderWorld(w, this.targets[this.cur]));
+    } finally {
+      if (this._outgoing) this._outgoing.group.visible = true;
+      if (this._current) this._current.group.visible = true;
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearAlpha(prevAlpha);
+    }
   }
 
   prepare(dt, recording = false) {
     if (this._disposed) return;
+    const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
     this.frame++;
-    const scaledDt = dt * timeScale(this.reducedMotion);
+    const scaledDt = stepDt * timeScale(this.reducedMotion);
     this.time += scaledDt;
     this.uniforms.uTime.value = this.time;
     if (this.scene && this.scene.fog) {
@@ -325,7 +379,7 @@ export class Backdrop {
     if (this.id === 'off' && this.fade >= 1) return;
 
     if (this.fade < 1) {
-      this.fade = Math.min(1, this.fade + dt / FADE_S);
+      this.fade = Math.min(1, this.fade + stepDt / FADE_S);
       this.quad.material.userData.uniforms.uThemeMix.value = ease(this.fade);
       if (this.fade >= 1) {
         this._finishFade();
@@ -338,10 +392,10 @@ export class Backdrop {
     }
 
     this._updateCtx.tier = this.tier;
-    if (this._outgoing) this._outgoing.update(scaledDt, this._updateCtx);
-    if (this._current) this._current.update(scaledDt, this._updateCtx);
+    this._guardWorld(this._outgoing, (w) => w.update(scaledDt, this._updateCtx));
+    this._guardWorld(this._current, (w) => w.update(scaledDt, this._updateCtx));
 
-    this._stepTier(dt);
+    this._stepTier(stepDt);
     if (this.renderer && dueThisFrame(this.frame, TIERS[this.tier].cadence, recording)) this.render();
   }
 
