@@ -399,12 +399,12 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 0,
   }),
   stage: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the stage plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
-    particles: 0,
+    /** 3D concert stage: dark sky dome, reflective floor, truss, lamps, lenses, volume beams, and floor haze. */
+    objects: 25,
+    /** Upper bound across sky dome, floor plane, rigging, volumetric cones, and floor haze puffs. */
+    triangles: 60000,
+    /** Low drifting stage-floor haze billboard puffs. */
+    particles: 512,
   }),
 });
 
@@ -432,4 +432,17 @@ export function fitsBudget(id, measured) {
     triangles <= Math.min(limit.triangles, MAX_BUDGET.triangles) &&
     particles <= Math.min(limit.particles, MAX_BUDGET.particles)
   );
+}
+
+/** Return `{ id, field, value, ceiling }` entries for every budget field exceeding policy or MAX_BUDGET. */
+export function budgetViolations(id, measured) {
+  const out = [];
+  if (!measured) return out;
+  const limit = WORLD_BUDGETS[id];
+  for (const field of ['objects', 'triangles', 'particles']) {
+    const ceiling = limit ? Math.min(limit[field], MAX_BUDGET[field]) : MAX_BUDGET[field];
+    const value = measured[field];
+    if (Number.isFinite(value) && value > ceiling) out.push({ id, field, value, ceiling });
+  }
+  return out;
 }

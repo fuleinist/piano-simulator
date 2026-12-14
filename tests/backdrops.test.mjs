@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -155,7 +155,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('swirl'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 1, textures: 2 });
+  assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
 
   // Calling twice on the same world instance must not accumulate counts.
   const clouds = createWorld('clouds', { uniforms: u });
@@ -189,6 +189,7 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
         assert.ok(measured.objects > 1, `${id} tier ${tier} has multiple 3D objects`);
         assert.ok(measured.triangles > 2, `${id} tier ${tier} has 3D geometry triangles`);
         if (id === 'dunes') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
+        else if (id === 'stage') assert.ok(measured.particles > 0 && measured.particles <= 512, `${id} tier ${tier} particles in range`);
         else assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
         assert.equal(fitsBudget(id, measured), true, `${id} tier ${tier} measured budget fits policy`);
       }
@@ -318,6 +319,21 @@ test('clouds and ocean setTier() change real geometry work and dispose swapped r
   assert.equal(swDisposed, sw0Geos.length, 'swirl disposes replaced tube geometries on tier change');
   assert.ok(sw2.objects < sw0.objects && sw2.triangles < sw0.triangles / 4, 'swirl tier 2 drops outer tube and triangles');
   swirl.dispose();
+
+  // Stage: tier 2 halves floor segments & haze puffs and drops outer beams, disposing replaced geometries.
+  const stage = buildHeadlessWorld('stage', u);
+  const st0 = stage.budget();
+  let st0Manual = 0;
+  stage.group.traverse((o) => {
+    if (o.isInstancedMesh) st0Manual += (o.geometry.index.count / 3) * o.count;
+    else if (o.isMesh) st0Manual += o.geometry.index.count / 3;
+  });
+  assert.equal(st0.triangles, st0Manual, 'stage budget multiplies InstancedMesh by count');
+  stage.setTier(2);
+  const st2 = stage.budget();
+  assert.equal(st2.particles * 2, st0.particles, 'stage tier 2 halves floor haze puff count');
+  assert.ok(st2.triangles < st0.triangles / 2, 'stage tier 2 drops floor segments and outer spotlights');
+  stage.dispose();
 });
 
 test('dispose() empties the group and is safe to call twice without freeing shared textures', () => {

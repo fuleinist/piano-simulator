@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PMREMGenerator, RenderTarget } from 'three/webgpu';
 import {
   BACKDROPS, TIERS, TIER_UP_MS, TIER_DOWN_MS, initialTier, nextTier, nextBackdrop,
-  targetSize, dueThisFrame, timeScale, meanMs, budgetFor,
+  targetSize, dueThisFrame, timeScale, meanMs, budgetFor, budgetViolations,
   PLATE_Y, cameraFar, plateSize, WIND, cloudDrift, starsSpinRate,
 } from './backdroppolicy.js';
 import {
@@ -50,9 +50,8 @@ export class Backdrop {
 
     this._samples = []; this._slowFor = 0; this._fastFor = 0;
     this._compiled = false; this._disposed = false;
-    this._loggedErrors = new Set();
-    this._bufSize = new THREE.Vector2();
-    this._clearColor = new THREE.Color();
+    this._loggedErrors = new Set(); this._checkedBudgets = new Set(); this._budgetWarnings = [];
+    this._bufSize = new THREE.Vector2(); this._clearColor = new THREE.Color();
 
     const keyTexture = midiBus && (midiBus.keyTexture || (midiBus.uKeyTexture && midiBus.uKeyTexture.value)) || null;
     this._fallbackKeys = keyTexture ? null : fallbackKeyTexture();
@@ -120,9 +119,27 @@ export class Backdrop {
     });
     world.build();
     world.setTier(this.tier);
+    if (this.renderer && !this._checkedBudgets.has(id)) {
+      this._checkedBudgets.add(id);
+      this._checkBudget(world);
+    }
     this.planeScene.add(world.group);
     return world;
   }
+
+  /** Compare a world's first rendered build against policy & MAX_BUDGET; warn once, never throw. */
+  _checkBudget(world) {
+    try {
+      const measured = world && typeof world.budget === 'function' ? world.budget() : null;
+      const misses = budgetViolations(world.id, measured);
+      if (!misses.length) return;
+      const miss = misses[0];
+      this._budgetWarnings.push(miss);
+      console.warn(`Backdrop world "${miss.id}" exceeded budget: ${miss.field}=${miss.value} > ${miss.ceiling}`);
+    } catch { /* never throw or block fade */ }
+  }
+
+  budgetWarnings() { return [...this._budgetWarnings]; }
 
   _unmountWorld(world) {
     if (!world) return;
@@ -168,12 +185,10 @@ export class Backdrop {
       if (prev.id !== 'off') this.cur = 1 - this.cur;
       this.id = this.prevId = prev.id;
     } else {
-      this._current = this._mountWorld('off');
-      this.id = this.prevId = 'off';
+      this._current = this._mountWorld('off'); this.id = this.prevId = 'off';
     }
     this.fade = 1;
-    quad.uCur.value = this.targets[this.cur].texture;
-    quad.uPrev.value = this.targets[1 - this.cur].texture;
+    quad.uCur.value = this.targets[this.cur].texture; quad.uPrev.value = this.targets[1 - this.cur].texture;
     quad.uThemeMix.value = 1;
     this._apply(this.id);
     if (this.floor) this.floor.visible = this.id === 'off';
@@ -184,8 +199,7 @@ export class Backdrop {
   async compile() {
     if (this._disposed || !this.renderer) return;
     const prevTarget = this.renderer.getRenderTarget();
-    const prevQuad = this.quad.visible;
-    const prevShadow = this.shadow.visible;
+    const prevQuad = this.quad.visible; const prevShadow = this.shadow.visible;
     const prevCurVis = this._current ? this._current.group.visible : true;
     const prevOutVis = this._outgoing ? this._outgoing.group.visible : false;
     try {
@@ -200,29 +214,23 @@ export class Backdrop {
           if (this._outgoing) this._outgoing.group.visible = false;
           if (temp) temp.group.visible = true;
           await this.renderer.compileAsync(this.planeScene, this.camera);
-        } catch (err) {
-          this._reportWorldError(id, err);
-        } finally {
-          if (temp) this._unmountWorld(temp);
-        }
+        } catch (err) { this._reportWorldError(id, err); }
+        finally { if (temp) this._unmountWorld(temp); }
       }
       if (this._disposed) return;
       this.renderer.setRenderTarget(prevTarget);
       if (this._current) this._current.group.visible = prevCurVis;
       if (this._outgoing) this._outgoing.group.visible = prevOutVis;
-      this.quad.visible = true;
-      await this.renderer.compileAsync(this.quad, this.camera, this.scene);
+      this.quad.visible = true; await this.renderer.compileAsync(this.quad, this.camera, this.scene);
       if (this._disposed) return;
-      this.shadow.visible = true;
-      await this.renderer.compileAsync(this.shadow, this.camera, this.scene);
+      this.shadow.visible = true; await this.renderer.compileAsync(this.shadow, this.camera, this.scene);
       if (!this._disposed) this._compiled = true;
     } finally {
       if (!this._disposed) {
         this.renderer.setRenderTarget(prevTarget);
         if (this._current) this._current.group.visible = prevCurVis;
         if (this._outgoing) this._outgoing.group.visible = prevOutVis;
-        this.quad.visible = prevQuad;
-        this.shadow.visible = prevShadow;
+        this.quad.visible = prevQuad; this.shadow.visible = prevShadow;
       }
     }
   }
@@ -282,27 +290,16 @@ export class Backdrop {
   set(id) {
     if (this._disposed || !this._registry.has(id) || id === this.id) return;
 
-    // Build the incoming world first so a failing world leaves the previous one intact.
     let incoming = null;
-    try {
-      incoming = this._mountWorld(id);
-    } catch (err) {
-      this._reportWorldError(id, err);
-      if (incoming) this._unmountWorld(incoming);
-      return;
-    }
+    try { incoming = this._mountWorld(id); }
+    catch (err) { this._reportWorldError(id, err); if (incoming) this._unmountWorld(incoming); return; }
 
-    // Never own more than two live worlds: if a previous fade is still running,
-    // unmount and dispose its outgoing world before starting the new fade.
+    // Never own more than two live worlds: unmount and dispose any active outgoing world first.
     if (this._outgoing) this._finishFade();
 
-    // The image on screen becomes the previous scene. A scene in mid-fade
-    // hands over what it has drawn so far.
-    if (this.id !== 'off') {
-      this.cur = 1 - this.cur;
-    } else if (this.renderer) {
-      this._fill(this.targets[1 - this.cur], OFF_GROUND);
-    }
+    // The image on screen becomes the previous scene.
+    if (this.id !== 'off') this.cur = 1 - this.cur;
+    else if (this.renderer) this._fill(this.targets[1 - this.cur], OFF_GROUND);
 
     this._outgoing = this._current;
     this._current = incoming;
@@ -402,16 +399,11 @@ export class Backdrop {
   _stepTier(dt) {
     this._samples.push(dt * 1000);
     if (this._samples.length < WINDOW) return;
-    const mean = meanMs(this._samples);
-    this._samples.length = 0;
+    const mean = meanMs(this._samples); this._samples.length = 0;
     this._slowFor = mean > TIER_UP_MS ? this._slowFor + WINDOW * dt : 0;
     this._fastFor = mean < TIER_DOWN_MS ? this._fastFor + WINDOW * dt : 0;
     const tier = nextTier(this.tier, { meanMs: mean, slowFor: this._slowFor, fastFor: this._fastFor }, this.floorTier);
-    if (tier !== this.tier) {
-      this.setTier(tier);
-      this._slowFor = 0;
-      this._fastFor = 0;
-    }
+    if (tier !== this.tier) { this.setTier(tier); this._slowFor = 0; this._fastFor = 0; }
   }
 
   programs() { return { count: this._registry.ids.length, compiled: this._compiled }; }

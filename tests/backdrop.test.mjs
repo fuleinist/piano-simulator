@@ -287,3 +287,59 @@ test('Backdrop catches world build/update/render throws, logs once, and keeps th
     backdrop.dispose();
   }
 });
+
+test('Backdrop runtime budget guard warns once on an oversized world and keeps fading and rendering alive', () => {
+  let renderCalls = 0;
+  const fakeRenderer = {
+    toneMappingExposure: 1,
+    getDrawingBufferSize: (v) => v.set(800, 600),
+    getClearColor: (c) => c.setHex(0x000000),
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    setClearAlpha: () => {},
+    setRenderTarget: () => {},
+    clear: () => {},
+    render: () => { renderCalls += 1; },
+  };
+  const backdrop = new Backdrop(null, null, null, null, { visible: true }, null);
+  backdrop.renderer = fakeRenderer;
+  const origRegistry = backdrop._registry;
+  const origCreate = origRegistry.create.bind(origRegistry);
+  const fakeRegistry = {
+    ids: origRegistry.ids,
+    has: (id) => origRegistry.has(id),
+    create: (id, opts) => {
+      const w = origCreate(id, opts);
+      if (id === 'stage') w.budget = () => ({ objects: 7, triangles: 999999, particles: 128 });
+      return w;
+    },
+  };
+  backdrop._registry = fakeRegistry;
+
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    backdrop.set('stage');
+    assert.equal(warnings.length, 1, 'logs one console.warn for oversized world');
+    assert.match(warnings[0], /stage.*triangles.*999999.*60000/);
+    assert.deepEqual(backdrop.budgetWarnings(), [{ id: 'stage', field: 'triangles', value: 999999, ceiling: 60000 }]);
+
+    // Fade still completes and rendering still runs cleanly.
+    backdrop.prepare(0.3);
+    backdrop.prepare(0.4);
+    assert.equal(backdrop.state().fade, 1);
+    assert.deepEqual(backdrop.live(), ['stage']);
+    assert.ok(renderCalls > 0, 'rendering continued after budget warning');
+
+    // Re-mounting the same world does not duplicate the first-build warning.
+    backdrop.set('off');
+    backdrop.prepare(0.7);
+    backdrop.set('stage');
+    assert.equal(warnings.length, 1, 'warning is logged only once on first build');
+    assert.equal(backdrop.budgetWarnings().length, 1);
+  } finally {
+    console.warn = origWarn;
+    backdrop.dispose();
+  }
+});
