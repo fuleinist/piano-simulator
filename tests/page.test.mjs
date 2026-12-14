@@ -335,20 +335,16 @@ test('the key effects have a button per effect, a colour, and a key to cycle', (
 
 test('the effect shaders leave the instancing attributes to the renderer', () => {
   const fx = read('src/fx.js');
-  // The point sprites and the instanced glow each own a vertex shader. Neither
-  // may redeclare instanceMatrix or instanceColor: the renderer declares those
-  // on an InstancedMesh, and a second declaration fails shader compile.
-  for (const name of ['VERT', 'GLOW_VERT']) {
-    const start = fx.indexOf(`const ${name} = `);
-    assert.ok(start >= 0, `src/fx.js has no ${name} vertex shader`);
-    const open = fx.indexOf('`', start);
-    const close = fx.indexOf('`;', open + 1);
-    const vert = fx.slice(open + 1, close);
-    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceColor\b/,
-      `${name} redeclares instanceColor, which the renderer owns`);
-    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceMatrix\b/,
-      `${name} redeclares instanceMatrix, which the renderer owns`);
-  }
+  // The instanced sprites and the instanced glow use TSL node materials instead
+  // of raw GLSL ShaderMaterials, and neither may attach or read custom
+  // instanceMatrix or instanceColor attributes that the renderer owns.
+  assert.doesNotMatch(fx, /\bShaderMaterial\b/, 'src/fx.js must not use GLSL ShaderMaterial');
+  assert.match(fx, /\bSpriteNodeMaterial\b/, 'src/fx.js must use SpriteNodeMaterial for particles');
+  assert.match(fx, /\bMeshBasicNodeMaterial\b/, 'src/fx.js must use MeshBasicNodeMaterial for glows');
+  assert.doesNotMatch(fx, /setAttribute\(\s*['"]instance(?:Color|Matrix)['"]/,
+    'src/fx.js must not overwrite instanceColor or instanceMatrix on geometry');
+  assert.doesNotMatch(fx, /attribute\(\s*['"]instance(?:Color|Matrix)['"]/,
+    'src/fx.js must not declare custom attribute() nodes for instanceColor or instanceMatrix');
 });
 
 test('the speed knob trips at 1.00x in the middle of its travel', () => {
