@@ -43,10 +43,12 @@ import {
   pow,
   reflect,
   screenCoordinate,
+  screenUV,
   select,
   setCurrentStack,
   sin,
   smoothstep,
+  sqrt,
   stack,
   step,
   texture,
@@ -104,6 +106,23 @@ const ACES_OUT = mat3(
   1.60475, -0.53108, -0.07367,
   -0.10208, 1.10813, -0.00605,
   -0.00327, -0.07276, 1.07602,
+);
+
+// Exact inverses of ACES_OUT and ACES_IN (row-major arguments -> column-major
+// storage), used by the composite quad so WebGPURenderer's full-screen
+// _renderOutput (ACESFilmicToneMapping + sRGB) round-trips the plate's already
+// tone-mapped, sRGB-encoded pixels back to the exact display colour finish()
+// produced.
+const ACES_OUT_INV = mat3(
+  0.643038, 0.311187, 0.045775,
+  0.059269, 0.931436, 0.009295,
+  0.005962, 0.063929, 0.930118,
+);
+
+const ACES_IN_INV = mat3(
+  1.764741, -0.675778, -0.088963,
+  -0.147028, 1.160252, -0.013224,
+  -0.036337, -0.162436, 1.198773,
 );
 
 // Stand-in for the key strip when no MIDI bus is present: one dark byte, so
@@ -254,6 +273,35 @@ const toSRGB = Fn(([c]) => {
   name: 'toSRGB',
   type: 'vec3',
   inputs: [{ name: 'c', type: 'vec3' }],
+});
+
+const fromSRGB = Fn(([cIn]) => {
+  const c = clamp(cIn, 0.0, 1.0);
+  const hi = pow(c.add(0.055).div(1.055), vec3(2.4));
+  const lo = c.div(12.92);
+  return select(lessThanEqual(c, vec3(0.04045)), lo, hi);
+}).setLayout({
+  name: 'fromSRGB',
+  type: 'vec3',
+  inputs: [{ name: 'cIn', type: 'vec3' }],
+});
+
+// Exact analytic inverse of Three.js's ACESFilmicToneMapping RRT+ODT fit.
+const invToneFit = Fn(([lin, exposure]) => {
+  const y = min(ACES_OUT_INV.mul(lin), vec3(0.999));
+  const a = vec3(1.0).sub(y.mul(0.983729));
+  const b = vec3(0.0245786).sub(y.mul(0.4329510));
+  const c = vec3(0.000090537).add(y.mul(0.238081)).negate();
+  const disc = max(b.mul(b).sub(a.mul(c).mul(4.0)), vec3(0.0));
+  const v = b.negate().add(sqrt(disc)).div(a.mul(2.0));
+  return max(ACES_IN_INV.mul(v).mul(float(0.6).div(max(exposure, 1e-4))), vec3(0.0));
+}).setLayout({
+  name: 'invToneFit',
+  type: 'vec3',
+  inputs: [
+    { name: 'lin', type: 'vec3' },
+    { name: 'exposure', type: 'float' },
+  ],
 });
 
 // The output every scene goes through: tone, transfer, fog in display space,
@@ -940,6 +988,9 @@ export function createCompositeMaterial(uniforms = null, { current = null, previ
   const uThemeMix = uniforms && uniforms.uThemeMix && uniforms.uThemeMix.isNode
     ? uniforms.uThemeMix
     : uniform(1, 'float').setName('uThemeMix');
+  const uExposure = uniforms && uniforms.uExposure && uniforms.uExposure.isNode
+    ? uniforms.uExposure
+    : uniform(1.06, 'float').setName('uExposure');
 
   // WebGPURenderer normalises RenderTargetTexture sampling to top-down UV
   // coordinates (v = 0 at top, v = 1 at bottom) on both WebGPU and WebGL2
@@ -963,10 +1014,43 @@ export function createCompositeMaterial(uniforms = null, { current = null, previ
     const cur = texture(uCur, vUv);
     const prevRgb = prev.rgb.div(max(prev.a, 1e-4));
     const curRgb = cur.rgb.div(max(cur.a, 1e-4));
-    return vec4(mix(prevRgb, curRgb, uThemeMix), mix(prev.a, cur.a, uThemeMix));
+    // Each plate shader already applied toneFit + toSRGB + display-space fog,
+    // and cross-fades in display space. Under WebGPURenderer the main stage
+    // pass runs ACESFilmicToneMapping + sRGB over the whole frameBufferTarget
+    // (ignoring material.toneMapped = false), so pre-invert that transfer here
+    // so the final canvas matches the plate target's display colour 1:1.
+    const displayRgb = mix(prevRgb, curRgb, uThemeMix);
+    const linearRgb = invToneFit(fromSRGB(displayRgb), uExposure);
+    return vec4(linearRgb, mix(prev.a, cur.a, uThemeMix));
   })();
   material.userData.uniforms = { uCur, uPrev, uThemeMix };
   return material;
+}
+
+/**
+ * Build a tone-map-neutral `scene.backgroundNode` for WebGPURenderer.
+ *
+ * WebGLBackground sets `toneMapped = false` for SRGBColorSpace 2D textures and
+ * Color clears, whereas WebGPURenderer runs ACESFilmicToneMapping over the
+ * entire frameBufferTarget (including `scene.background`). Pre-inverting the
+ * ACES fit here restores exact 1:1 WebGL sky/background colours.
+ *
+ * For a Texture source, returns `{ node, textureNode }` so the caller can swap
+ * `textureNode.value` in place without shader recompilation.
+ */
+export function createBackgroundNode(source, uniforms = null) {
+  const uExposure = uniforms && uniforms.uExposure && uniforms.uExposure.isNode
+    ? uniforms.uExposure
+    : uniform(1.06, 'float').setName('uExposure');
+
+  if (source && source.isTexture) {
+    const textureNode = texture(source, screenUV.flipY());
+    const node = vec4(invToneFit(textureNode.rgb, uExposure), 1.0);
+    return { node, textureNode };
+  }
+  const colorUniform = uniform(source).setName('uBgColor');
+  const node = vec4(invToneFit(colorUniform, uExposure), 1.0);
+  return { node, colorUniform };
 }
 
 /**

@@ -6,7 +6,7 @@ import {
   PLATE_Y, cameraFar, plateSize, WIND, cloudDrift, starsSpinRate, skyShare, SKY_HORIZON,
 } from './backdroppolicy.js';
 import {
-  SCENE_IDS, createUniforms, createSceneMaterial, createCompositeMaterial,
+  SCENE_IDS, createUniforms, createSceneMaterial, createCompositeMaterial, createBackgroundNode,
 } from './backdropnodes.js';
 
 // The backdrop: a procedural scene drawn on a plate far under the piano.
@@ -406,13 +406,17 @@ export class Backdrop {
     this.homeEnvironment = scene.environment;
     this.backgrounds = {};
     this.environments = {};
+    let firstSky = null;
     for (const [name, b] of Object.entries(BACKDROPS)) {
       if (name === 'off') continue;
       this.backgrounds[name] = b.background.stars
         ? starMapTexture(b.background)
         : gradientTexture(b.background);
+      if (!firstSky) firstSky = this.backgrounds[name];
       this.environments[name] = environmentMap(this.pmrem, b);
     }
+    this._offBg = createBackgroundNode(new THREE.Color(BACKDROPS.off.background.top), this.uniforms);
+    this._skyBg = firstSky ? createBackgroundNode(firstSky, this.uniforms) : null;
 
     this._apply('off');
     this._fill(this.targets[1], OFF_GROUND);
@@ -495,9 +499,14 @@ export class Backdrop {
 
     if (id === 'off') {
       this.scene.background = new THREE.Color(b.background.top);
+      this.scene.backgroundNode = this._offBg.node;
       this.scene.environment = this.homeEnvironment;
     } else {
       this.scene.background = this.backgrounds[id];
+      if (this._skyBg) {
+        this._skyBg.textureNode.value = this.backgrounds[id];
+        this.scene.backgroundNode = this._skyBg.node;
+      }
       this.scene.environment = this.environments[id];
     }
 
