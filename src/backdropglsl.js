@@ -443,6 +443,215 @@ void main() {
 }
 `;
 
+/**
+ * An oil-paint flow-field seen from above. Painterly strokes follow a curl
+ * noise field whose turbulence rises with uEnergy, while the palette shifts
+ * from warm burnt sienna to cool Prussian indigo with uPitchBalance. Dark,
+ * subdued mid-tones keep the keybed, hands and note bars clear.
+ */
+export const IMPASTO_FRAG = /* glsl */ `
+precision highp float;
+${COMMON}
+void main() {
+  vec2 p = vWorld.xz * 0.11;
+  float t = uTime * 0.055;
+  float energy = clamp(uEnergy, 0.0, 1.0);
+  float balance = clamp(uPitchBalance, 0.0, 1.0);
+
+  // Curl of a slowly drifting potential field; energy boosts stroke curl gain.
+  vec2 pt = p + vec2(t, t * 0.62);
+  float eps = 0.08;
+  float n0 = fbm(pt);
+  float nx = fbm(pt + vec2(eps, 0.0));
+  float ny = fbm(pt + vec2(0.0, eps));
+  vec2 curl = vec2(ny - n0, -(nx - n0)) / eps;
+
+  float curlGain = 0.45 + 0.85 * energy;
+  vec2 flowP = p + curl * curlGain * 0.52;
+  vec2 dir = normalize(curl + vec2(1e-4, 0.0));
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  // Anisotropic brush-stroke coordinates aligned with the local curl flow.
+  vec2 strokeUv = vec2(dot(flowP, dir) * 0.72 - t * 1.1, dot(flowP, perp) * 3.6);
+  float stroke = fbm(strokeUv + curl * 0.22);
+  float bristle = fbm(strokeUv * vec2(1.4, 3.1) + 4.1);
+
+  // Thick oil impasto relief lit by the gallery key light.
+  vec2 grad = vec2(nx - n0, ny - n0) / eps;
+  vec3 N = normalize(vec3(-grad.x * 0.24 - (bristle - 0.5) * 0.42, 1.0, -grad.y * 0.24));
+  vec3 V = normalize(cameraPosition - vWorld);
+  vec3 H = normalize(uSunDir + V);
+  float spec = pow(max(dot(N, H), 0.0), 20.0) * (0.14 + 0.10 * energy);
+
+  // Colour temperature shifts from warm ochre (bass) to cool indigo (treble).
+  float cool = smoothstep(0.15, 0.85, balance);
+  vec3 darkBase = mix(vec3(0.032, 0.024, 0.022), vec3(0.020, 0.025, 0.042), cool);
+  vec3 midPigment = mix(vec3(0.145, 0.072, 0.038), vec3(0.045, 0.082, 0.145), cool);
+  vec3 highlightPigment = mix(vec3(0.24, 0.135, 0.068), vec3(0.085, 0.155, 0.235), cool);
+
+  float load = smoothstep(0.25, 0.75, stroke);
+  float ridge = smoothstep(0.42, 0.84, bristle);
+  vec3 col = mix(darkBase, midPigment, load);
+  col = mix(col, highlightPigment, ridge * 0.65);
+  col += uSunColor * spec * (0.45 + 0.55 * ridge);
+
+  // Subdue the area directly under the keybed and bars for readability.
+  float keyZone = exp(-pow(vWorld.x / 32.0, 2.0) - pow((vWorld.z + 5.0) / 14.0, 2.0));
+  col *= 1.0 - 0.18 * keyZone;
+
+  gl_FragColor = finish(col);
+}
+`;
+
+/**
+ * A night sky of stylised swirling vortices, keeping the Milky Way darkness
+ * of the stars scene so falling note bars stay readable. Vortices expand with
+ * uSustain (damper pedal) and pulse softly where uKeyTexture reports a strike.
+ */
+export const SWIRL_FRAG = /* glsl */ `
+precision highp float;
+${COMMON}
+void main() {
+  vec2 p = vWorld.xz * 0.075;
+  float t = uTime;
+  float sustain = clamp(uSustain, 0.0, 1.0);
+
+  vec3 col = vec3(0.002, 0.004, 0.012);
+
+  // Deep Milky Way dust band and nebula backdrop.
+  float band = exp(-pow(dot(p, vec2(-0.55, 0.83)), 2.0) / 2.2);
+  float dust = fbm(p * 1.1 + vec2(t * 0.015, -t * 0.01));
+  float nebula = fbm(p * 0.45 + vec2(4.2, 1.8) - t * 0.01);
+  col += mix(vec3(0.05, 0.09, 0.22), vec3(0.18, 0.13, 0.16), band) * band * (1.0 - 0.65 * dust) * 0.35;
+  col += vec3(0.04, 0.03, 0.10) * nebula * 0.24;
+
+  // Primary vortex lattice (bounded inside each cell so edges never clip).
+  vec2 c1 = floor(p);
+  vec2 f1 = fract(p) - 0.5;
+  vec2 j1 = (vec2(hash12(c1 + 1.3), hash12(c1 + 7.9)) - 0.5) * 0.20;
+  vec2 d1 = f1 - j1;
+  float r1 = length(d1);
+  float maxR1 = (0.24 + 0.12 * sustain) * (0.78 + 0.22 * hash12(c1 + 3.1));
+  float dir1 = hash12(c1 + 5.7) > 0.5 ? 1.0 : -1.0;
+  float a1 = atan(d1.y, d1.x);
+  float sp1 = sin(3.0 * a1 + dir1 * (11.5 * r1 / max(maxR1, 0.05) - t * 0.9) + hash12(c1 + 9.2) * 6.283);
+  float mask1 = smoothstep(maxR1, 0.02, r1) * smoothstep(0.01, 0.06, r1);
+  float rib1 = smoothstep(-0.15, 0.78, sp1) * mask1 * (0.55 + 0.45 * dust);
+
+  // Secondary offset vortex lattice for overlapping eddies.
+  vec2 p2 = p * 0.58 + vec2(0.37, 0.61);
+  vec2 c2 = floor(p2);
+  vec2 f2 = fract(p2) - 0.5;
+  vec2 j2 = (vec2(hash12(c2 + 11.1), hash12(c2 + 4.3)) - 0.5) * 0.18;
+  vec2 d2 = f2 - j2;
+  float r2 = length(d2);
+  float maxR2 = (0.25 + 0.12 * sustain) * (0.78 + 0.22 * hash12(c2 + 2.9));
+  float dir2 = hash12(c2 + 8.4) > 0.5 ? 1.0 : -1.0;
+  float a2 = atan(d2.y, d2.x);
+  float sp2 = sin(2.0 * a2 + dir2 * (9.5 * r2 / max(maxR2, 0.05) - t * 0.65) + hash12(c2 + 6.1) * 6.283);
+  float mask2 = smoothstep(maxR2, 0.02, r2) * smoothstep(0.01, 0.06, r2);
+  float rib2 = smoothstep(-0.15, 0.78, sp2) * mask2 * (0.55 + 0.45 * nebula);
+
+  float swirlEnergy = clamp(rib1 + rib2 * 0.85, 0.0, 1.0);
+  vec3 swirlCol = mix(vec3(0.07, 0.14, 0.34), vec3(0.16, 0.26, 0.50), swirlEnergy);
+  col += swirlCol * swirlEnergy * (0.38 + 0.24 * sustain);
+
+  // Struck-key pulse from uKeyTexture, bounded near the keyboard band.
+  float keyX = keyGlow(vWorld.x);
+  float inBoard = step(X_MIN, vWorld.x) * step(vWorld.x, X_MIN + BOARD_W);
+  float keyV = clamp(texture2D(uKeyTexture, vec2(keyX, 0.5)).r, 0.0, 1.0) * inBoard;
+  float keyBand = exp(-pow(vWorld.z / 16.0, 2.0));
+  col += mix(vec3(0.24, 0.46, 0.88), vec3(0.75, 0.62, 0.42), 0.35 * band) * keyV * keyBand * (0.14 + 0.22 * swirlEnergy);
+
+  // Pinpoint starfield in the dark spaces between swirl ribbons.
+  vec2 sp = vWorld.xz * 0.32;
+  vec2 sc = floor(sp);
+  vec2 sf = fract(sp);
+  float sh = hash12(sc + 19.7);
+  if (sh > 0.86) {
+    vec2 sj = (vec2(hash12(sc + 23.1), hash12(sc + 29.3)) - 0.5) * 0.42;
+    float sd = length(sf - 0.5 - sj);
+    float sr = 0.025 + 0.06 * pow(hash12(sc + 31.7), 6.0);
+    float star = smoothstep(sr, 0.0, sd) * (1.0 - 0.65 * swirlEnergy);
+    col += vec3(0.72, 0.84, 1.0) * star * (0.45 + 0.45 * hash12(sc + 37.9));
+  }
+
+  gl_FragColor = finish(col);
+}
+`;
+
+/**
+ * A dark concert void with subtle volumetric light pillars standing over the
+ * active keys from uKeyTexture and faint stage-floor reflections. Near-black
+ * floor rising into a mid-grey horizon haze.
+ */
+export const STAGE_FRAG = /* glsl */ `
+precision highp float;
+${COMMON}
+void main() {
+  vec2 xz = vWorld.xz;
+  float energy = clamp(uEnergy, 0.0, 1.0);
+
+  // Near-black brushed concert stage floor.
+  float grain = fbm(vec2(xz.x * 0.35, xz.y * 0.08));
+  float air = fbm(vec2(xz.x * 0.14, xz.y * 0.14 - uTime * 0.05));
+  vec3 col = vec3(0.007, 0.008, 0.012) * (0.75 + 0.5 * grain);
+  // Subtle stage haze breath when the piano sounds.
+  col += vec3(0.010, 0.012, 0.018) * energy * air;
+
+  // Faint stage-floor reflection streaks aligned to each active key.
+  vec3 V = normalize(vWorld - cameraPosition);
+  float fresnel = pow(clamp(1.0 - max(dot(vec3(0.0, 1.0, 0.0), -V), 0.0), 0.0, 1.0), 1.8);
+  float kx = keyGlow(xz.x);
+  float inBoard = step(X_MIN, xz.x) * step(xz.x, X_MIN + BOARD_W);
+  float keyHere = clamp(texture2D(uKeyTexture, vec2(kx, 0.5)).r, 0.0, 1.0) * inBoard;
+  vec3 beamCol = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), kx);
+  float reflFade = exp(-abs(xz.y + 2.0) * 0.085);
+  col += beamCol * keyHere * reflFade * (0.45 + 0.55 * grain) * (0.045 + 0.075 * fresnel);
+
+  // Volumetric light pillars standing over active keys behind the keybed.
+  vec3 C = cameraPosition;
+  vec3 D = vWorld - C;
+  float s0 = 0.0;
+  float s1 = 1.0;
+  if (abs(D.z) > 1e-4) {
+    float za = (-5.0 - C.z) / D.z;
+    float zb = (0.5 - C.z) / D.z;
+    s0 = max(s0, min(za, zb));
+    s1 = min(s1, max(za, zb));
+  } else if (C.z < -5.0 || C.z > 0.5) {
+    s0 = 1.0;
+    s1 = 0.0;
+  }
+  if (D.y < -1e-4) {
+    s0 = max(s0, (20.0 - C.y) / D.y);
+  } else if (C.y > 20.0) {
+    s0 = 1.0;
+    s1 = 0.0;
+  }
+
+  vec3 pillar = vec3(0.0);
+  if (s1 > s0) {
+    float ds = (s1 - s0) / 6.0;
+    float stepLen = length(D) * ds;
+    for (int i = 0; i < 6; i++) {
+      float s = s0 + (float(i) + 0.5) * ds;
+      vec3 P = C + D * s;
+      float px = keyGlow(P.x);
+      float pIn = step(X_MIN, P.x) * step(P.x, X_MIN + BOARD_W);
+      float pv = clamp(texture2D(uKeyTexture, vec2(px, 0.5)).r, 0.0, 1.0) * pIn;
+      float zMask = exp(-pow((P.z + 2.0) * 0.55, 2.0));
+      float yFade = smoothstep(-8.5, -3.0, P.y) * (1.0 - smoothstep(4.0, 20.0, P.y));
+      vec3 pCol = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), px);
+      pillar += pCol * pv * zMask * yFade * stepLen;
+    }
+    col += pillar * (0.72 + 0.56 * air) * 0.032;
+  }
+
+  gl_FragColor = finish(col);
+}
+`;
+
 /** A full-screen quad at the far plane. It shows the backdrop target, blended over the previous scene during a cross-fade, and lets the stage's sky show where the plate is not. */
 export const QUAD_VERT = /* glsl */ `
 varying vec2 vUv;
@@ -462,13 +671,13 @@ export const QUAD_FRAG = /* glsl */ `
 precision highp float;
 uniform sampler2D uCur;
 uniform sampler2D uPrev;
-uniform float uFade;
+uniform float uThemeMix;
 varying vec2 vUv;
 void main() {
   vec4 prev = texture2D(uPrev, vUv);
   vec4 cur = texture2D(uCur, vUv);
   vec3 prevRgb = prev.rgb / max(prev.a, 1e-4);
   vec3 curRgb = cur.rgb / max(cur.a, 1e-4);
-  gl_FragColor = vec4(mix(prevRgb, curRgb, uFade), mix(prev.a, cur.a, uFade));
+  gl_FragColor = vec4(mix(prevRgb, curRgb, uThemeMix), mix(prev.a, cur.a, uThemeMix));
 }
 `;
