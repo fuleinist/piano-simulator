@@ -5,7 +5,8 @@ import {
   PLATE_Y, cameraFar, plateSize, WIND, cloudDrift, starsSpinRate, skyShare, SKY_HORIZON,
 } from './backdroppolicy.js';
 import {
-  PLANE_VERT, COMMON, OFF_FRAG, CLOUDS_FRAG, OCEAN_FRAG, STARS_FRAG, DUNES_FRAG, QUAD_VERT, QUAD_FRAG,
+  PLANE_VERT, COMMON, OFF_FRAG, CLOUDS_FRAG, OCEAN_FRAG, STARS_FRAG, DUNES_FRAG,
+  IMPASTO_FRAG, SWIRL_FRAG, STAGE_FRAG, QUAD_VERT, QUAD_FRAG,
 } from './backdropglsl.js';
 
 // The backdrop: a procedural scene drawn on a plate far under the piano.
@@ -37,7 +38,16 @@ const WINDOW = 60;
 
 // The plate under the piano: its height and its side, from the policy.
 const PLANE = plateSize(cameraFar());
-const FRAGMENTS = { off: OFF_FRAG, clouds: CLOUDS_FRAG, ocean: OCEAN_FRAG, stars: STARS_FRAG, dunes: DUNES_FRAG };
+const FRAGMENTS = {
+  off: OFF_FRAG,
+  clouds: CLOUDS_FRAG,
+  ocean: OCEAN_FRAG,
+  stars: STARS_FRAG,
+  dunes: DUNES_FRAG,
+  impasto: IMPASTO_FRAG,
+  swirl: SWIRL_FRAG,
+  stage: STAGE_FRAG,
+};
 
 /** An sRGB hex as the 0..1 floats the shaders blend in display space. */
 function displayRGB(hex) {
@@ -399,7 +409,7 @@ export class Backdrop {
         uniforms: {
           uCur: { value: this.targets[0].texture },
           uPrev: { value: this.targets[1].texture },
-          uFade: { value: 1 },
+          uThemeMix: { value: 1 },
         },
         // Transparent, so the alpha the target carries lets the stage's sky
         // show above the horizon. The quad still tests depth, so the piano
@@ -439,6 +449,22 @@ export class Backdrop {
 
     this._apply('off');
     this._fill(this.targets[1], OFF_GROUND);
+    this._precompile();
+  }
+
+  /** Compile every backdrop shader once at startup so set() never stalls. */
+  _precompile() {
+    const prevMaterial = this.plane.material;
+    const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.targets[0]);
+    for (const material of Object.values(this.materials)) {
+      this.plane.material = material;
+      this.renderer.compile(this.planeScene, this.camera);
+    }
+    this.renderer.setRenderTarget(prevTarget);
+    this.plane.material = prevMaterial;
+    this.renderer.compile(this.quad, this.camera, this.scene);
+    this.renderer.compile(this.shadow, this.camera, this.scene);
   }
 
   /** The pixel size of the targets at the current tier. */
@@ -518,7 +544,7 @@ export class Backdrop {
     this.prevId = this.id;
     this.id = id;
     this.fade = 0;
-    quad.uFade.value = 0;
+    quad.uThemeMix.value = 0;
 
     this._apply(id);
     this.plane.material = this.materials[id];
@@ -563,7 +589,7 @@ export class Backdrop {
     // The cross-fade. At its end, "off" hands back to the lit floor.
     if (this.fade < 1) {
       this.fade = Math.min(1, this.fade + dt / FADE_S);
-      this.quad.material.uniforms.uFade.value = ease(this.fade);
+      this.quad.material.uniforms.uThemeMix.value = ease(this.fade);
       if (this.fade >= 1 && this.id === 'off') {
         this.floor.visible = true;
         this.quad.visible = false;
@@ -597,6 +623,11 @@ export class Backdrop {
       this._slowFor = 0;
       this._fastFor = 0;
     }
+  }
+
+  /** The number of shader programs compiled on the renderer so far. */
+  programs() {
+    return this.renderer.info.programs.length;
   }
 
   /** The state a test reads. */

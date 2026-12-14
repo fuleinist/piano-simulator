@@ -9,15 +9,24 @@ import {
 } from '../src/backdroppolicy.js';
 import * as GLSL from '../src/backdropglsl.js';
 
-const SCENES = ['clouds', 'ocean', 'stars', 'dunes'];
-const SHADERS = { off: GLSL.OFF_FRAG, clouds: GLSL.CLOUDS_FRAG, ocean: GLSL.OCEAN_FRAG, stars: GLSL.STARS_FRAG, dunes: GLSL.DUNES_FRAG };
+const SCENES = ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
+const SHADERS = {
+  off: GLSL.OFF_FRAG,
+  clouds: GLSL.CLOUDS_FRAG,
+  ocean: GLSL.OCEAN_FRAG,
+  stars: GLSL.STARS_FRAG,
+  dunes: GLSL.DUNES_FRAG,
+  impasto: GLSL.IMPASTO_FRAG,
+  swirl: GLSL.SWIRL_FRAG,
+  stage: GLSL.STAGE_FRAG,
+};
 
-test('the backdrop cycle runs off, clouds, ocean, stars, dunes and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars', 'dunes']);
+test('the backdrop cycle runs off, clouds, ocean, stars, dunes, impasto, swirl, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
   let id = 'off';
   const walk = [];
-  for (let i = 0; i < 5; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'stars', 'dunes', 'off']);
+  for (let i = 0; i < 8; i++) { id = nextBackdrop(id); walk.push(id); }
+  assert.deepEqual(walk, ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
@@ -151,14 +160,15 @@ test('every scene shader ends in the same fog and dither, and reads the tier uni
     assert.ok(src.includes('varying vec3 vWorld'), `${name} is placed in the world`);
   }
   assert.ok(GLSL.CLOUDS_FRAG.includes('if (uMarch > 0)'), 'the clouds march toward the sun');
-  for (const name of ['ocean', 'stars', 'dunes']) {
+  for (const name of ['ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']) {
     assert.ok(!SHADERS[name].includes('if (uMarch'), `only the clouds march, not the ${name}`);
   }
   // The stage applies its tone fit in the shader, because the offscreen pass has none.
   assert.ok(GLSL.COMMON.includes('0.59719'), 'the ACES input matrix');
   // The quad cross-fades, and keeps the target's alpha so the sky shows above the plate.
-  assert.ok(GLSL.QUAD_FRAG.includes('uPrev') && GLSL.QUAD_FRAG.includes('uFade'), 'the quad cross-fades');
-  assert.ok(GLSL.QUAD_FRAG.includes('mix(prev.a, cur.a, uFade)'), 'the quad keeps the target alpha');
+  assert.ok(GLSL.QUAD_FRAG.includes('uPrev') && GLSL.QUAD_FRAG.includes('uThemeMix'), 'the quad cross-fades');
+  assert.ok(GLSL.QUAD_FRAG.includes('mix(prev.a, cur.a, uThemeMix)'), 'the quad keeps the target alpha');
+  assert.ok(!GLSL.QUAD_FRAG.includes('uFade'), 'uFade is replaced by uThemeMix');
   // No shader samples a texture except the one MIDI key strip the bus feeds:
   // the scenes are procedural, nothing else is loaded.
   for (const src of Object.values(SHADERS)) {
@@ -240,6 +250,34 @@ test('every scene answers the MIDI bus, and only the key strip is sampled', () =
     assert.equal((src.match(/float keyGlow\(/g) || []).length, 1, `${name} carries the one keyGlow`);
     assert.equal((src.match(/sampler2D/g) || []).length, 1, `${name} declares one sampler`);
   }
+});
+
+test('the three fable presets read their MIDI uniforms and stay within the fbm and loop budget', () => {
+  const midiExpected = {
+    impasto: ['uEnergy', 'uPitchBalance'],
+    swirl: ['uSustain', 'uKeyTexture'],
+    stage: ['uKeyTexture'],
+  };
+  for (const [name, uniforms] of Object.entries(midiExpected)) {
+    const src = SHADERS[name];
+    const body = src.slice(src.indexOf('void main()'));
+    for (const u of uniforms) {
+      assert.ok(body.includes(u), `${name} reads ${u}`);
+    }
+    const fbmCount = (body.match(/fbm\(/g) || []).length;
+    const loopCount = (body.match(/\b(?:for|while)\s*\(/g) || []).length;
+    assert.ok(fbmCount <= 6, `${name} uses ${fbmCount} fbm calls (max 6)`);
+    assert.ok(loopCount <= 1, `${name} uses ${loopCount} loops (max 1)`);
+  }
+});
+
+test('backdrop.js uses uThemeMix, precompiles every shader once, and exposes programs()', () => {
+  const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
+  assert.ok(source.includes('uThemeMix'), 'backdrop.js drives uThemeMix');
+  assert.ok(!source.includes('uFade'), 'backdrop.js no longer references uFade');
+  assert.ok(source.includes('_precompile()'), 'backdrop.js precompiles at construction');
+  assert.ok(source.includes('this.renderer.compile('), 'backdrop.js compiles materials via renderer.compile');
+  assert.match(source, /programs\(\)\s*\{\s*return this\.renderer\.info\.programs\.length;/, 'programs() returns renderer.info.programs.length');
 });
 
 test('dispose releases what the backdrop created, and is safe twice', () => {

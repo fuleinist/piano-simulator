@@ -235,8 +235,8 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
   color: var(--muted); margin: 0 0 9px; font-weight: 600; }
 .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
 .preset-grid .btn.small:last-child { grid-column: span 2; }
-/* The backdrop row: five scenes in two lines of three, so each label fits. */
-.backdrop-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+/* The backdrop grid: eight options in four rows of two, so each label fits. */
+.backdrop-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .backdrop-grid .btn.small { padding: 6px 4px; font-size: 12px; }
 /* The key FX row: four effects on one line. The colour sits under it. */
 .fx-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
@@ -337,7 +337,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
      The button opens it, the scrim behind it closes it, and the sheet scrolls
      when the sections are taller than the window. */
   #panelBtn { display: grid; }
-  /* The sheet is as wide as the phone, so the backdrop row still fits in one line. */
+  /* The sheet is as wide as the phone, so eight backdrop buttons fit in two rows of four. */
+  .backdrop-grid { grid-template-columns: repeat(4, 1fr); }
   .backdrop-grid .btn.small { min-height: 44px; }
   /* The panel is a sheet here, so the paper may use the full width. */
   #score { left: 12px; right: 12px; border-radius: 10px; }

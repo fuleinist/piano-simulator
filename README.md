@@ -123,11 +123,15 @@ The default view looks straight down at the keyboard at 90°, so key widths and 
 A drag, a wheel zoom, or a pan holds the view that you reach. A preset button resets the pan, the tilt, and the zoom. A manual change also releases the follow until you pick a preset again. OrbitControls handles the drag, the wheel zoom, and the right-drag pan. Two circle arrows beside the zoom buttons turn the view angle about the vertical axis. They keep the distance and the target, so the picture turns and does not shift. The speed knob sets the tempo from 0.10x to 2.00x, and it holds 1.00x at the centre of its travel. The tempo changes when the drag ends: a change drops the notes that are already on the audio clock, so one change per pointer move made the music stutter. A seek slider moves to any point. A loop toggle repeats the piece.
 
 ### Backdrop scenes
-The stage can sit over one of four procedural scenes: a cloud deck at golden hour, waves rolling onto a beach, the Milky Way, and a sand desert in the late afternoon. Each scene is drawn on a plate deep under the piano, 2000 units across and 8.5 units down, through the same camera, so it turns and zooms with the view. From every camera position the plate runs past the far clip and its far edge dissolves into the fog before the sky begins, so the ground reads as endless. The scene also recolours the fog, the lights, and the reflections, so the piano belongs in the picture: a low sun ahead and to the right at golden hour over the clouds, blue hour over the water with a silver path toward a rose dusk horizon, moonlight under the stars, and a low sun from the left over the dunes. The sky textures carry a glow at the sun or moon for each scene, and the environment map aligns the reflections with it.
+The stage can sit over one of seven procedural scenes: a cloud deck at golden hour, waves rolling onto a beach, the Milky Way, a sand desert in the late afternoon, an oil-paint flow-field (`Impasto`), swirling night-sky vortices (`Swirl`), and a dark concert void with light pillars over active keys (`Stage`). Each scene is drawn on a plate deep under the piano, 2000 units across and 8.5 units down, through the same camera, so it turns and zooms with the view. From every camera position the plate runs past the far clip and its far edge dissolves into the fog before the sky begins, so the ground reads as endless. The scene also recolours the fog, the lights, and the reflections, so the piano belongs in the picture: a low sun ahead and to the right at golden hour over the clouds, blue hour over the water with a silver path toward a rose dusk horizon, moonlight under the stars, a low sun from the left over the dunes, warm-to-cool gallery lighting over Impasto, nocturnal moonlight under Swirl, and crisp stage lighting over Stage. The sky textures carry a glow at the sun or moon for each scene, and the environment map aligns the reflections with it.
 
 | Clouds | Ocean | Stars | Dunes |
 |---|---|---|---|
 | ![Cloud deck at golden hour](docs/screenshots/backdrop-clouds.png) | ![Waves on a beach](docs/screenshots/backdrop-ocean.png) | ![Milky Way](docs/screenshots/backdrop-stars.png) | ![Sand dunes](docs/screenshots/backdrop-dunes.png) |
+
+| Impasto | Swirl | Stage |
+|---|---|---|
+| ![Oil-paint flow-field](docs/screenshots/backdrop-impasto.png) | ![Night-sky vortices](docs/screenshots/backdrop-swirl.png) | ![Concert void with light pillars](docs/screenshots/backdrop-stage.png) |
 
 The scenes move. The clouds drift with the wind and their shapes evolve as they go, the stars turn once every six minutes, and the dunes blow sand along the wind. The motion costs no extra noise samples: the shaders read the same fields at a position that moves with the clock.
 
@@ -135,7 +139,7 @@ The scenes move. The clouds drift with the wind and their shapes evolve as they 
 |---|---|---|
 | ![Clouds drifting](docs/screenshots/backdrop-clouds.gif) | ![Stars turning](docs/screenshots/backdrop-stars.gif) | ![Sand blowing](docs/screenshots/backdrop-dunes.gif) |
 
-The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. Press B to cycle through the five. A change cross-fades over 0.6 seconds. Each scene is procedural, so nothing is downloaded and the scenes are the same size on every device.
+The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. Press B to cycle through the eight. A change cross-fades over 0.6 seconds. Each scene is procedural, so nothing is downloaded and the scenes are the same size on every device. Every scene shader is precompiled at startup so switching themes mid-playback never stalls.
 
 The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and no light march. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
 
@@ -277,7 +281,7 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Pedal lane | Show or hide the pedal lanes. Press P to toggle them. |
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | View buttons | Switch between top, perform, front, side, and close views. |
-| Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, stars, or dunes. Press B to cycle through them. |
+| Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, stars, dunes, impasto, swirl, or stage. Press B to cycle through them. |
 | Key FX buttons | Pick the effect on a struck key: off, fire, smoke, or sparkle. Press F to cycle through them. |
 | FX colour | Set the main colour of the current effect. |
 | Mouse drag | Rotate the camera. |
