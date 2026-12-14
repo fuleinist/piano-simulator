@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   FX_ORDER, FX_NAMES, FX_COLOURS, FX_PARAMS, MAX_POINTS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
-  nextFx, normaliseHex, strikePoint, fxPoint, lightPeak, burstFor, FxSettings,
+  nextFx, normaliseHex, strikePoint, fxPoint, lightPeak, emitBurst, burstFor, FxSettings,
 } from '../src/fxpolicy.js';
 import { KeyFx } from '../src/fx.js';
 import { keyX, keyTopY, keyStrikeZ, keyFxZ } from '../src/layout.js';
@@ -155,6 +155,27 @@ test('the strike light follows the effect and the velocity', () => {
   }
 });
 
+test('emitBurst replays burstFor with the same seed and reuses scratch objects', () => {
+  for (const effect of EFFECTS) {
+    const expected = burstFor(effect, 60, 0.85, 7);
+    const points = [];
+    const glows = [];
+    const pointRefs = new Set();
+    const glowRefs = new Set();
+    emitBurst(
+      effect, 60, 0.85, 7,
+      (p) => { pointRefs.add(p); points.push({ ...p }); },
+      (g) => { glowRefs.add(g); glows.push({ ...g }); },
+    );
+    assert.deepEqual({ points, glows }, expected, `${effect} emitBurst disagrees with burstFor`);
+    assert.equal(pointRefs.size, 1, `${effect} emitBurst allocated more than one point descriptor`);
+    assert.equal(glowRefs.size, 1, `${effect} emitBurst allocated more than one glow descriptor`);
+  }
+  let called = 0;
+  emitBurst('off', 60, 1, 1, () => called++, () => called++);
+  assert.equal(called, 0, 'off must emit no particles');
+});
+
 // --- The draw pools, with a real scene -------------------------------------
 
 const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
@@ -163,7 +184,50 @@ const step = (fx, seconds) => {
   for (let t = 0; t < seconds; t += 1 / 60) fx.update(1 / 60, camera);
 };
 
-test('a strike draws particles above its key and lights the pool', () => {
+// JS reference implementation of src/fx.js VERT shader maths so tests can
+// verify that the written birth attributes produce the exact visual curves.
+function evalVert(attrs, slot, uTime, uMainColor) {
+  const i3 = slot * 3;
+  const i4 = slot * 4;
+  const pos = attrs.position.array;
+  const vd = attrs.aVelDrag.array;
+  const tl = attrs.aTimeLife.array;
+  const sh = attrs.aShape.array;
+  const tc = attrs.aToneCurve.array;
+  const wn = attrs.aWander.array;
+
+  const spawnTime = tl[i4];
+  const life = tl[i4 + 1];
+  const delay = tl[i4 + 2];
+  const baseAlpha = tl[i4 + 3];
+  const age = uTime - spawnTime - delay;
+  if (age < 0 || age >= life) return { dead: true, age };
+
+  const t = age / life;
+  const drag = vd[i4 + 3];
+  const disp = drag > 1e-6 ? (1 - Math.exp(-drag * age)) / drag : age;
+  const sway = wn[i4] !== 0
+    ? wn[i4] * Math.sin(2 * Math.PI * wn[i4 + 1] * age + wn[i4 + 2])
+    : 0;
+  const x = pos[i3] + vd[i4] * disp + sway;
+  const y = pos[i3 + 1] + vd[i4 + 1] * disp;
+  const z = pos[i3 + 2] + vd[i4 + 2] * disp;
+  const size = sh[i4] * (1 + (sh[i4 + 1] - 1) * t);
+  const angle = sh[i4 + 2] + sh[i4 + 3] * age;
+  const ar = tc[i4 + 2];
+  let alpha = t < ar ? t / ar : 1 - (t - ar) / (1 - ar);
+  alpha *= baseAlpha;
+  if (tc[i4 + 3] > 0) {
+    alpha *= 0.3 + 0.7 * Math.abs(Math.sin(Math.PI * tc[i4 + 3] * age + wn[i4 + 3]));
+  }
+  const tone = tc[i4] + (tc[i4 + 1] - tc[i4]) * t;
+  const r = uMainColor.r + (1 - uMainColor.r) * tone;
+  const g = uMainColor.g + (1 - uMainColor.g) * tone;
+  const b = uMainColor.b + (1 - uMainColor.b) * tone;
+  return { dead: false, age, t, disp, sway, x, y, z, size, angle, alpha, tone, r, g, b };
+}
+
+test('a strike writes birth attributes above its key and lights the pool', () => {
   const scene = new THREE.Scene();
   const fx = new KeyFx(scene);
   assert.equal(scene.children.filter((o) => o.isPointLight).length, LIGHT_COUNT);
@@ -176,10 +240,22 @@ test('a strike draws particles above its key and lights the pool', () => {
   fx.setEffect('fire');
   assert.equal(fx.state().visible, true);
   assert.equal(fx.colour, FX_COLOURS.fire);
+
+  // Advance the clock before bursting so spawnTime matches a non-zero uTime.
+  step(fx, 0.25);
+  const u = fx.points.material.uniforms;
+  assert.ok(u.uTime && u.uTime.value > 0, 'uTime uniform must exist and advance');
+  assert.ok(u.uMainColor && u.uMainColor.value.isColor, 'uMainColor uniform must exist');
+  assert.equal(u.uMainColor.value.getHexString(), FX_COLOURS.fire.slice(1));
+  const spawnClock = u.uTime.value;
+
   fx.burst(60, 0.9);
+  const spawned = fx.state().points;
+  assert.ok(spawned > 0, 'fire draws no points');
   step(fx, 0.1);
+  assert.ok(u.uTime.value > spawnClock, 'uTime must advance on update');
   const s = fx.state();
-  assert.ok(s.points > 0, 'fire draws no points');
+  assert.ok(s.points > 0, 'fire points died too early');
   assert.equal(s.glows, 1, 'fire pools one glow on the key top');
   const lit = fx.lights.filter((l) => l.intensity > 0);
   assert.equal(lit.length, 1, 'a strike lights one light');
@@ -188,30 +264,101 @@ test('a strike draws particles above its key and lights the pool', () => {
   assert.equal(lit[0].position.z, keyStrikeZ(60));
   assert.equal(lit[0].color.getHexString(), FX_COLOURS.fire.slice(1), 'the light takes the main colour');
 
-  // Every point sits over its key and above the key top.
+  // All six write-once birth attributes exist and drawRange covers the ring.
   const geo = fx.points.geometry;
+  assert.equal(geo.drawRange.count, MAX_POINTS, 'drawRange must cover the full ring cap');
+  const expectedSizes = { position: 3, aVelDrag: 4, aTimeLife: 4, aShape: 4, aToneCurve: 4, aWander: 4 };
+  for (const [name, itemSize] of Object.entries(expectedSizes)) {
+    const attr = geo.attributes[name];
+    assert.ok(attr, `missing birth attribute ${name}`);
+    assert.equal(attr.itemSize, itemSize);
+    assert.equal(attr.count, MAX_POINTS);
+    assert.equal(attr.usage, THREE.DynamicDrawUsage);
+    assert.ok(attr.updateRanges.length >= 1, `${name} must record a partial update range`);
+    assert.equal(attr.updateRanges[0].start, 0);
+    assert.equal(attr.updateRanges[0].count, spawned * itemSize);
+  }
+
+  // Every written birth slot sits over its key, stamps spawnClock, and carries a valid life.
   const pos = geo.attributes.position.array;
-  assert.equal(geo.drawRange.count, s.points);
-  for (let i = 0; i < geo.drawRange.count; i++) {
-    assert.ok(Math.abs(pos[i * 3] - keyX(60)) < 0.6, `point ${i} is off the key`);
-    assert.ok(pos[i * 3 + 1] > keyTopY(60), `point ${i} is inside the key`);
+  const tl = geo.attributes.aTimeLife.array;
+  const vd = geo.attributes.aVelDrag.array;
+  const [minLife, maxLife] = FX_PARAMS.fire.life;
+  for (let i = 0; i < spawned; i++) {
+    assert.ok(Math.abs(pos[i * 3] - keyX(60)) <= 0.2, `point ${i} birth x is off the key`);
+    assert.ok(pos[i * 3 + 1] > keyTopY(60), `point ${i} birth y is inside the key`);
+    assert.ok(Math.abs(pos[i * 3 + 2] - keyFxZ()) <= 0.2, `point ${i} birth z is off the top edge`);
+    assert.ok(Math.abs(tl[i * 4] - spawnClock) < 1e-6, `point ${i} spawnTime disagrees with clock`);
+    assert.ok(tl[i * 4 + 1] >= minLife - 1e-6 && tl[i * 4 + 1] <= maxLife + 1e-6, `point ${i} life out of range`);
+    assert.equal(tl[i * 4 + 2], 0, `point ${i} delay should be 0`);
+    assert.ok(Math.abs(tl[i * 4 + 3] - FX_PARAMS.fire.alpha) < 1e-6);
+    assert.ok(vd[i * 4 + 1] > 0, `point ${i} must rise`);
+    assert.ok(Math.abs(vd[i * 4 + 3] - FX_PARAMS.fire.drag) < 1e-6);
   }
 });
 
-test('a point sprite grows over its life and its alpha rises then falls', () => {
+test('VERT analytic maths match growth, drag, alpha rise-then-fall, cooling, wander and blink', () => {
   const fx = new KeyFx(new THREE.Scene());
   fx.setEffect('fire');
   fx.burst(60, 1);
-  step(fx, 0.02);
-  const geo = fx.points.geometry;
-  const size0 = geo.attributes.size.array[0];
-  const alpha0 = geo.attributes.aColor.array[3];
-  step(fx, 0.1);
-  const size1 = geo.attributes.size.array[0];
-  const alpha1 = geo.attributes.aColor.array[3];
-  assert.ok(size1 > size0, 'a sprite grows as it rises');
-  assert.ok(alpha1 > alpha0, 'the alpha curve rises to its peak first');
-  // Fire lives at most 0.9 s; by 1.2 s the pool is empty and the alpha is gone.
+  const attrs = fx.points.geometry.attributes;
+  const uMain = fx.points.material.uniforms.uMainColor.value;
+  const spawnTime = attrs.aTimeLife.array[0];
+  const life = attrs.aTimeLife.array[1];
+  const drag = attrs.aVelDrag.array[3];
+  const vy = attrs.aVelDrag.array[1];
+  const yBirth = attrs.position.array[1];
+  const ar = attrs.aToneCurve.array[2];
+
+  // Discarded before birth and at/after death.
+  assert.equal(evalVert(attrs, 0, spawnTime - 0.01, uMain).dead, true);
+  assert.equal(evalVert(attrs, 0, spawnTime + life, uMain).dead, true);
+
+  // Sample during rise (before alphaRise), near peak, and during fall (after alphaRise).
+  const early = evalVert(attrs, 0, spawnTime + life * ar * 0.25, uMain);
+  const peak = evalVert(attrs, 0, spawnTime + life * ar, uMain);
+  const late = evalVert(attrs, 0, spawnTime + life * 0.85, uMain);
+  assert.equal(early.dead, false);
+  assert.equal(peak.dead, false);
+  assert.equal(late.dead, false);
+
+  // Analytic drag integral: disp = (1 - exp(-drag * age)) / drag.
+  const expectedDisp = (1 - Math.exp(-drag * peak.age)) / drag;
+  assert.ok(Math.abs(peak.disp - expectedDisp) < 1e-9);
+  assert.ok(Math.abs(peak.y - (yBirth + vy * expectedDisp)) < 1e-9);
+  assert.ok(peak.y > early.y && late.y > peak.y, 'a sprite rises over its life');
+
+  // Growth and alpha spline: grows monotonically, alpha rises to peak then falls.
+  assert.ok(peak.size > early.size && late.size > peak.size, 'a sprite grows as it rises');
+  assert.ok(peak.alpha > early.alpha, 'alpha rises to its peak first');
+  assert.ok(late.alpha < peak.alpha, 'alpha falls after alphaRise');
+
+  // Fire cools toward uMainColor (tone decreases toward 0).
+  assert.ok(late.tone < early.tone, 'fire cools toward the main colour');
+
+  // Zero-drag analytic limit: disp === age.
+  attrs.aVelDrag.array[3] = 0;
+  const zeroDrag = evalVert(attrs, 0, spawnTime + 0.1, uMain);
+  assert.ok(Math.abs(zeroDrag.disp - 0.1) < 1e-9, 'drag == 0 must reduce to disp == age');
+
+  // Sparkle adds sideways wander on x only and modulates alpha with blink.
+  fx.setEffect('sparkle');
+  fx.burst(60, 1);
+  const sAttrs = fx.points.geometry.attributes;
+  const sMain = fx.points.material.uniforms.uMainColor.value;
+  const sp = evalVert(sAttrs, 0, sAttrs.aTimeLife.array[0] + 0.3, sMain);
+  assert.equal(sp.dead, false);
+  assert.ok(sAttrs.aWander.array[0] > 0, 'sparkle carries wanderAmp');
+  assert.ok(sAttrs.aToneCurve.array[3] > 0, 'sparkle carries blinkFreq');
+  const noBlinkAlpha = (sp.t < sAttrs.aToneCurve.array[2]
+    ? sp.t / sAttrs.aToneCurve.array[2]
+    : 1 - (sp.t - sAttrs.aToneCurve.array[2]) / (1 - sAttrs.aToneCurve.array[2])) * sAttrs.aTimeLife.array[3];
+  assert.ok(sp.alpha <= noBlinkAlpha + 1e-9 && sp.alpha >= noBlinkAlpha * 0.3 - 1e-9,
+    'sparkle blink must stay in [0.3, 1.0] of the envelope');
+
+  // Fire lives at most 0.9 s; by 1.2 s the pool is empty.
+  fx.setEffect('fire');
+  fx.burst(60, 1);
   step(fx, 1.2);
   assert.equal(fx.state().points, 0, 'a sprite outlives its lifetime');
 });
@@ -246,7 +393,7 @@ test('a glow lies flat on the key, spreads over its neighbours, and fades', () =
   assert.equal(fx.points.material.depthTest, false);
   step(fx, 2);
   assert.equal(fx.state().glows, 0, 'a glow outlives its lifetime');
-  assert.equal(fx._glowFree.length, MAX_GLOWS, 'the glow pool lost a slot');
+  assert.equal(fx._glow.freeCount, MAX_GLOWS, 'the glow pool lost a slot');
 });
 
 test('every particle dies on time and the pool takes the next strike', () => {
@@ -254,42 +401,90 @@ test('every particle dies on time and the pool takes the next strike', () => {
   for (const effect of EFFECTS) {
     fx.setEffect(effect);
     for (let k = 0; k < 12; k++) fx.burst(48 + k, 1);
-    step(fx, 0.1);
-    assert.ok(fx.state().points > 0 && fx.state().points <= MAX_POINTS);
+    const total = fx.state().points;
+    assert.ok(total > 0 && total <= MAX_POINTS);
+
+    // Inspect each written slot's end time (spawnTime + delay + life) and step
+    // to a midpoint where some slots have expired and others are still live.
+    const tl = fx.points.geometry.attributes.aTimeLife.array;
+    const ends = [];
+    for (let i = 0; i < total; i++) ends.push(tl[i * 4] + tl[i * 4 + 2] + tl[i * 4 + 1]);
+    const minEnd = Math.min(...ends);
+    const maxEnd = Math.max(...ends);
+    assert.ok(maxEnd > minEnd, `${effect} particles must span a range of lifetimes`);
+
+    const midTarget = (minEnd + maxEnd) * 0.5;
+    while (fx.points.material.uniforms.uTime.value < midTarget) fx.update(1 / 60, camera);
+    const now = fx.points.material.uniforms.uTime.value;
+    const expectedLive = ends.filter((end) => end > now).length;
+    assert.ok(expectedLive > 0 && expectedLive < total, `${effect} midpoint should be partially expired`);
+    assert.equal(fx.state().points, expectedLive,
+      `${effect} live count must drop for expired slots and keep live slots`);
+
     step(fx, 3);
     const s = fx.state();
     assert.equal(s.points, 0, `${effect} points outlive their lifetime`);
     assert.equal(s.glows, 0, `${effect} glows outlive their lifetime`);
     assert.deepEqual(s.lights, s.lights.map(() => 0), `${effect} lights never fade`);
     // The pool is whole again: every slot is free for the next strike.
-    assert.equal(fx.systems[effect].pool.freeCount, MAX_POINTS, `${effect} lost part of its point pool`);
-    assert.equal(fx._glowFree.length, MAX_GLOWS, `${effect} lost part of its glow pool`);
+    assert.equal(fx.systems[effect].ring.freeCount, MAX_POINTS, `${effect} lost part of its point pool`);
+    assert.equal(fx._glow.freeCount, MAX_GLOWS, `${effect} lost part of its glow pool`);
   }
 });
 
-test('a burst that outgrows the pool draws fewer particles and never throws', () => {
+test('ring buffer wraps around when bursts exceed MAX_POINTS and caps live count', () => {
   const fx = new KeyFx(new THREE.Scene());
   fx.setEffect('fire');
-  for (let k = 0; k < 200; k++) fx.burst(21 + (k % 88), 1);
+  const ring = fx.systems.fire.ring;
+  let totalSpawned = 0;
+  for (let k = 0; k < 40; k++) {
+    const midi = 21 + (k % 88);
+    const seed = fx._seed;
+    totalSpawned += burstFor('fire', midi, 1, seed).points.length;
+    fx.burst(midi, 1);
+  }
+  assert.ok(totalSpawned > MAX_POINTS, 'test must overflow the ring buffer');
+  assert.equal(ring.cursor, totalSpawned % MAX_POINTS, 'ring cursor must wrap modulo MAX_POINTS');
+  assert.equal(fx.state().points, MAX_POINTS, 'live point count must cap at MAX_POINTS');
   step(fx, 0.05);
-  assert.equal(fx.state().points, MAX_POINTS, 'the pool fills to its size');
+  assert.equal(fx.state().points, MAX_POINTS, 'live points stay capped at MAX_POINTS while fresh');
   assert.ok(fx.state().glows <= MAX_GLOWS);
+
+  // Verify partial upload splits into two ranges when a single burst wraps across MAX_POINTS.
+  const aTimeLife = fx.points.geometry.attributes.aTimeLife;
+  aTimeLife.clearUpdateRanges();
+  ring.cursor = MAX_POINTS - 3;
+  fx.burst(60, 1);
+  assert.equal(aTimeLife.updateRanges.length, 2, 'a wrapping burst must emit two update ranges');
+  assert.equal(aTimeLife.updateRanges[0].start, (MAX_POINTS - 3) * 4);
+  assert.equal(aTimeLife.updateRanges[0].count, 3 * 4);
+  assert.equal(aTimeLife.updateRanges[1].start, 0);
+  assert.ok(aTimeLife.updateRanges[1].count > 0);
+
+  step(fx, 2);
+  assert.equal(fx.state().points, 0, 'wrapped slots must still expire cleanly');
+  assert.equal(ring.freeCount, MAX_POINTS);
+  assert.equal(fx._glow.freeCount, MAX_GLOWS);
 });
 
-test('a colour change reaches the particles and the light', () => {
+test('a colour change reaches uMainColor, the shaded particles, and the light', () => {
   const fx = new KeyFx(new THREE.Scene());
   fx.setEffect('sparkle');
   assert.equal(fx.setColour('#00ffaa'), true);
   assert.equal(fx.colour, '#00ffaa');
+  const uMain = fx.points.material.uniforms.uMainColor.value;
+  assert.equal(uMain.getHexString(), '00ffaa', 'uMainColor must follow setColour');
   fx.burst(72, 1);
   const light = fx.lights.find((l) => l.intensity > 0);
   assert.equal(light.color.getHexString(), '00ffaa');
   step(fx, 0.2);
-  const col = fx.points.geometry.attributes.aColor.array;
+  const sample = evalVert(fx.points.geometry.attributes, 0, fx.points.material.uniforms.uTime.value, uMain);
+  assert.equal(sample.dead, false);
   // A sparkle stays near the main colour with a little white in it.
-  assert.ok(col[1] > col[0] && col[1] > col[2], 'the point colour is not the chosen green');
+  assert.ok(sample.g > sample.r && sample.g > sample.b, 'the point colour is not the chosen green');
   assert.equal(fx.setColour('not a colour'), false);
   assert.equal(fx.colour, '#00ffaa', 'a bad colour changes nothing');
+  assert.equal(uMain.getHexString(), '00ffaa', 'a bad colour must not change uMainColor');
 });
 
 test('the point size tracks the camera and the drawing buffer', () => {
@@ -306,6 +501,7 @@ test('the point size tracks the camera and the drawing buffer', () => {
   const expected = 1080 * 0.5 * camera.projectionMatrix.elements[5];
   assert.ok(Math.abs(u.pointMultiplier.value - expected) < 1e-6, 'the multiplier must use the real camera');
   assert.equal(u.maxPoint.value, 512, 'the point size must respect the hardware cap');
+  assert.ok(u.uTime.value > 0, 'uTime must advance on update');
   // A taller buffer scales the sprite up, so it keeps its world size.
   renderer.getDrawingBufferSize = (v) => v.set(1920, 2160);
   fx.update(1 / 60, camera, renderer);
@@ -320,7 +516,10 @@ test('switching effects clears the pool of the effect left behind', () => {
   assert.ok(fx.state().points > 0);
   fx.setEffect('smoke');
   assert.equal(fx.state().points, 0, 'a switch must not carry fire into smoke');
-  assert.equal(fx.systems.fire.pool.freeCount, MAX_POINTS, 'the fire pool must be whole again');
+  assert.equal(fx.systems.fire.ring.freeCount, MAX_POINTS, 'the fire pool must be whole again');
+  assert.equal(fx.systems.fire.ring.cursor, 0, 'the fire ring cursor must reset on clear');
+  assert.equal(fx.systems.fire.geometry.attributes.aTimeLife.array[1], 0,
+    'clearing a ring must zero life so the shader clips every slot');
   assert.equal(fx.points, fx.systems.smoke.points, 'the active system follows the effect');
 });
 
@@ -339,4 +538,56 @@ test('off hides every particle and darkens every light', () => {
   assert.equal(fx.state().glows, 0, 'off must keep no glow from the last effect');
   fx.setEffect('nope');
   assert.equal(fx.effect, 'off');
+});
+
+test('burst(), setEffect() and update() avoid hot-path object/array helper allocations', () => {
+  const fx = new KeyFx(new THREE.Scene());
+  fx.setEffect('fire');
+
+  const counts = {
+    assign: 0, values: 0, keys: 0, entries: 0,
+    from: 0, map: 0, filter: 0, slice: 0,
+  };
+  const orig = {
+    assign: Object.assign,
+    values: Object.values,
+    keys: Object.keys,
+    entries: Object.entries,
+    from: Array.from,
+    map: Array.prototype.map,
+    filter: Array.prototype.filter,
+    slice: Array.prototype.slice,
+  };
+
+  Object.assign = (...a) => { counts.assign++; return orig.assign(...a); };
+  Object.values = (...a) => { counts.values++; return orig.values(...a); };
+  Object.keys = (...a) => { counts.keys++; return orig.keys(...a); };
+  Object.entries = (...a) => { counts.entries++; return orig.entries(...a); };
+  Array.from = (...a) => { counts.from++; return orig.from(...a); };
+  Array.prototype.map = function map(...a) { counts.map++; return orig.map.apply(this, a); };
+  Array.prototype.filter = function filter(...a) { counts.filter++; return orig.filter.apply(this, a); };
+  Array.prototype.slice = function slice(...a) { counts.slice++; return orig.slice.apply(this, a); };
+
+  try {
+    for (let i = 0; i < 30; i++) fx.burst(48 + (i % 24), 0.8);
+    for (let i = 0; i < 10; i++) fx.update(1 / 60, camera);
+    fx.setEffect('smoke');
+    for (let i = 0; i < 10; i++) fx.burst(60 + (i % 12), 0.9);
+    fx.setEffect('sparkle');
+    fx.setEffect('off');
+  } finally {
+    Object.assign = orig.assign;
+    Object.values = orig.values;
+    Object.keys = orig.keys;
+    Object.entries = orig.entries;
+    Array.from = orig.from;
+    Array.prototype.map = orig.map;
+    Array.prototype.filter = orig.filter;
+    Array.prototype.slice = orig.slice;
+  }
+
+  assert.deepEqual(counts, {
+    assign: 0, values: 0, keys: 0, entries: 0,
+    from: 0, map: 0, filter: 0, slice: 0,
+  }, `unexpected hot-path helper allocations: ${JSON.stringify(counts)}`);
 });
