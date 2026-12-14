@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import { MidiBusState } from '../src/midibuspolicy.js';
 import { MidiBus } from '../src/midibus.js';
-import { createUniforms } from '../src/backdropnodes.js';
+import { createUniforms } from '../src/backdropcommon.js';
 import { BOARD_W, X_MIN } from '../src/layout.js';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
@@ -225,13 +225,13 @@ test('backdrop.js builds TSL uniforms from the bus or falls back to a 1x1 textur
   assert.match(backdrop, /bindUniforms\(this\.uniforms\)/);
 });
 
-test('backdropnodes.js declares the bus uniforms and matches the keyboard span', () => {
+test('backdropcommon.js declares the bus uniforms and matches the keyboard span', () => {
   const u = createUniforms();
   for (const name of ['uEnergy', 'uPitchBalance', 'uSustain', 'uKeyTexture']) {
     assert.ok(u[name] && u[name].isNode, `${name} is a TSL node`);
   }
-  const nodes = read('src/backdropnodes.js');
-  assert.ok(nodes.includes(`const BOARD_W = ${BOARD_W}.0;`), 'the board width matches layout.js');
-  assert.ok(nodes.includes(`const X_MIN = ${X_MIN}.0;`), 'the keyboard origin matches layout.js');
-  assert.match(nodes, /const keyGlow = Fn\(/, 'keyGlow is defined in backdropnodes.js');
+  const common = read('src/backdropcommon.js');
+  assert.ok(common.includes(`const BOARD_W = ${BOARD_W}.0;`), 'the board width matches layout.js');
+  assert.ok(common.includes(`const X_MIN = ${X_MIN}.0;`), 'the keyboard origin matches layout.js');
+  assert.match(common, /const keyGlow = Fn\(/, 'keyGlow is defined in backdropcommon.js');
 });
