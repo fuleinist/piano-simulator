@@ -320,3 +320,116 @@ export function meanMs(samples) {
   if (!samples.length) return 0;
   return samples.reduce((a, b) => a + b, 0) / samples.length;
 }
+
+/**
+ * Hard per-world resource ceiling across every backdrop (including future 3D
+ * worlds). Every world's measured budget and its declared entry in
+ * WORLD_BUDGETS must sit at or below these limits.
+ */
+export const MAX_BUDGET = Object.freeze({
+  /** Maximum renderable scene objects (meshes, points, sprites, lines) in a world group. */
+  objects: 40,
+  /** Maximum total triangle count across all mesh geometries in a world group. */
+  triangles: 120000,
+  /** Maximum particle count (points vertices or sprites) in a world group. */
+  particles: 4096,
+});
+
+/**
+ * Per-world resource budgets (`{ objects, triangles, particles }`).
+ * Current plate worlds build a single 2-triangle quad with no particles; each
+ * entry stays well under MAX_BUDGET so future 3D worlds have room to grow
+ * within the hard ceiling.
+ */
+export const WORLD_BUDGETS = Object.freeze({
+  off: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the ground plate. */
+    triangles: 2,
+    /** No particles on the off plate. */
+    particles: 0,
+  }),
+  clouds: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the cloud deck plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  ocean: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the ocean plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  stars: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the starfield plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  dunes: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the dunes plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  impasto: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the impasto plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  swirl: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the swirl plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+  stage: Object.freeze({
+    /** Plate quad mesh. */
+    objects: 1,
+    /** Two triangles forming the stage plate. */
+    triangles: 2,
+    /** No particles on the plate world. */
+    particles: 0,
+  }),
+});
+
+/** Return the declared `{ objects, triangles, particles }` budget for `id`, or null if unknown. */
+export function budgetFor(id) {
+  const b = WORLD_BUDGETS[id];
+  return b ? { objects: b.objects, triangles: b.triangles, particles: b.particles } : null;
+}
+
+/** Return true iff `measured` is non-negative, finite, and fits both `WORLD_BUDGETS[id]` and `MAX_BUDGET`. */
+export function fitsBudget(id, measured) {
+  const limit = WORLD_BUDGETS[id];
+  if (!limit || !measured) return false;
+  const objects = measured.objects;
+  const triangles = measured.triangles;
+  const particles = measured.particles;
+  if (
+    !Number.isFinite(objects) || !Number.isFinite(triangles) || !Number.isFinite(particles) ||
+    objects < 0 || triangles < 0 || particles < 0
+  ) {
+    return false;
+  }
+  return (
+    objects <= Math.min(limit.objects, MAX_BUDGET.objects) &&
+    triangles <= Math.min(limit.triangles, MAX_BUDGET.triangles) &&
+    particles <= Math.min(limit.particles, MAX_BUDGET.particles)
+  );
+}

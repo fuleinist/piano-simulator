@@ -6,8 +6,17 @@ import {
   nextBackdrop, initialTier, nextTier, targetSize, dueThisFrame, timeScale, meanMs,
   FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, PLATE_DROP, cameraFar, plateSize,
   WIND, CLOUD_DRIFT, CLOUD_SCALE, cloudDrift, STARS_PERIOD_S, starsSpinRate, SKY_HORIZON, skyShare,
+  MAX_BUDGET, WORLD_BUDGETS, budgetFor, fitsBudget,
 } from '../src/backdroppolicy.js';
-import { sceneCost } from '../src/backdropnodes.js';
+import { worldFor } from '../src/backdrops/index.js';
+
+function worldCost(id) {
+  const W = worldFor(id);
+  const w = new W({ id, scene: null, camera: null, renderer: null, uniforms: null, policy: null });
+  const c = w.cost();
+  w.dispose();
+  return c;
+}
 
 const SCENES = ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
 
@@ -152,9 +161,9 @@ test('the cloud deck drifts with the wind and its shapes evolve as it moves', ()
   assert.ok(Math.abs(Math.hypot(...WIND) - 1) < 1e-3, 'the wind is a unit vector');
   assert.ok(WIND[0] > 0 && WIND[1] > 0, 'the wind blows toward the far keys');
   // Every cloud field is read at the moved position, so the drift costs no extra samples.
-  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
-  assert.ok(nodes.includes('uWind') && nodes.includes('uDrift'), 'backdropnodes.js reads uWind and uDrift');
-  assert.equal(sceneCost('clouds').fbm, 6, 'the same six fbm calls as before the drift');
+  const cloudsSrc = readFileSync(new URL('../src/backdrops/clouds.js', import.meta.url), 'utf8');
+  assert.ok(cloudsSrc.includes('uWind') && cloudsSrc.includes('uDrift'), 'clouds.js reads uWind and uDrift');
+  assert.equal(worldCost('clouds').fbm, 6, 'the same six fbm calls as before the drift');
 });
 
 test('the night sky turns once in STARS_PERIOD_S seconds', () => {
@@ -162,21 +171,38 @@ test('the night sky turns once in STARS_PERIOD_S seconds', () => {
   assert.ok(Math.abs(starsSpinRate() - (2 * Math.PI) / 360) < 1e-15);
   // One degree a second: a full turn in six minutes.
   assert.ok(Math.abs(starsSpinRate() * 180 / Math.PI - 1) < 1e-12);
-  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
-  assert.ok(nodes.includes('uSpin'), 'backdropnodes.js reads uSpin');
+  const starsSrc = readFileSync(new URL('../src/backdrops/stars.js', import.meta.url), 'utf8');
+  assert.ok(starsSrc.includes('uSpin'), 'stars.js reads uSpin');
 });
 
 test('the dunes blow sand along the wind and fade their ripples with distance', () => {
-  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
-  assert.ok(nodes.includes('uWind'), 'the dunes read the wind');
-  assert.ok(nodes.includes('fwidth('), 'the ripples fade with the pixel footprint');
+  const dunesSrc = readFileSync(new URL('../src/backdrops/dunes.js', import.meta.url), 'utf8');
+  assert.ok(dunesSrc.includes('uWind'), 'the dunes read the wind');
+  assert.ok(dunesSrc.includes('fwidth('), 'the ripples fade with the pixel footprint');
   // One fbm and three value noises in the scene's own body: cheaper than the clouds' march.
-  const cost = sceneCost('dunes');
+  const cost = worldCost('dunes');
   assert.equal(cost.fbm, 1);
   assert.equal(cost.vnoise, 3);
 });
 
-test('backdrop.js uses node materials, uThemeMix, async compile(), and renderer-agnostic programs()', () => {
+test('3D world budgets sit under MAX_BUDGET and reject over-budget or unknown worlds', () => {
+  assert.deepEqual(MAX_BUDGET, { objects: 40, triangles: 120000, particles: 4096 });
+  for (const id of BACKDROP_ORDER) {
+    const b = budgetFor(id);
+    assert.ok(b, `budgetFor(${id}) returns a budget`);
+    assert.ok(b.objects <= MAX_BUDGET.objects);
+    assert.ok(b.triangles <= MAX_BUDGET.triangles);
+    assert.ok(b.particles <= MAX_BUDGET.particles);
+    assert.equal(fitsBudget(id, b), true);
+    assert.equal(fitsBudget(id, { objects: b.objects + 1, triangles: b.triangles, particles: b.particles }), false);
+  }
+  assert.equal(budgetFor('unknown'), null);
+  assert.equal(fitsBudget('unknown', { objects: 1, triangles: 2, particles: 0 }), false);
+  assert.equal(fitsBudget('clouds', { objects: -1, triangles: 0, particles: 0 }), false);
+  assert.equal(Object.keys(WORLD_BUDGETS).length, BACKDROP_ORDER.length);
+});
+
+test('backdrop.js is a world orchestrator using node materials, uThemeMix, async compile(), and renderer-agnostic programs()', () => {
   const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
   assert.ok(source.includes('uThemeMix'), 'backdrop.js drives uThemeMix');
   assert.ok(!source.includes('uFade'), 'backdrop.js no longer references uFade');
@@ -184,33 +210,28 @@ test('backdrop.js uses node materials, uThemeMix, async compile(), and renderer-
   assert.ok(!source.includes('backdropglsl'), 'backdrop.js no longer imports backdropglsl.js');
   assert.ok(!source.includes('WebGLRenderTarget'), 'backdrop.js uses THREE.RenderTarget instead of WebGLRenderTarget');
   assert.ok(source.includes('new RenderTarget('), 'backdrop.js allocates RenderTarget from three/webgpu');
-  assert.ok(source.includes('createSceneMaterial('), 'backdrop.js builds scenes via createSceneMaterial');
+  assert.ok(source.includes('worldRegistry'), 'backdrop.js builds worlds from the world registry');
   assert.ok(source.includes('createCompositeMaterial('), 'backdrop.js builds the composite quad via createCompositeMaterial');
   assert.ok(source.includes('async compile()'), 'backdrop.js compiles asynchronously via compile()');
   assert.ok(source.includes('this.renderer.compileAsync('), 'backdrop.js compiles materials via renderer.compileAsync');
   assert.ok(!source.includes('renderer.info.programs'), 'WebGPURenderer does not expose renderer.info.programs');
   assert.match(
     source,
-    /programs\(\)\s*\{\s*return\s*\{\s*count:\s*Object\.keys\(this\.materials\)\.length,\s*compiled:\s*this\._compiled\s*\};/,
-    'programs() returns built material count and compiled flag',
+    /programs\(\)\s*\{\s*return\s*\{\s*count:\s*this\._registry\.ids\.length,\s*compiled:\s*this\._compiled\s*\};/,
+    'programs() returns registered world count and compiled flag',
   );
 });
 
 test('dispose releases what the backdrop created, and is safe twice', () => {
-  // The constructor needs the DOM (window.matchMedia) and a live WebGL
-  // renderer, so it cannot run headlessly here. The dispose body is asserted
-  // as source instead: it must release the materials, the geometries, the
-  // targets, the pmrem and the fallback key texture, behind a guard that
-  // makes a second call a no-op, and it must not touch what the stage owns.
   const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
   const start = source.indexOf('dispose() {');
   assert.ok(start >= 0, 'the class has a dispose');
   const end = source.indexOf('\n  }', start);
   const body = source.slice(start, end);
   assert.ok(body.includes('this._disposed'), 'a guard makes the second call a no-op');
-  assert.ok(body.includes('this.materials'), 'dispose walks the scene materials');
-  assert.ok(body.includes('material.dispose()'), 'each material is released');
-  assert.ok(body.includes('this.plane.geometry.dispose()'), 'the plane geometry is released');
+  assert.ok(body.includes('this._outgoing'), 'dispose unmounts and frees the outgoing world');
+  assert.ok(body.includes('this._current'), 'dispose unmounts and frees the current world');
+  assert.ok(body.includes('this._unmountWorld('), 'each live world is unmounted and disposed');
   assert.ok(body.includes('this.quad.geometry.dispose()'), 'the quad geometry is released');
   assert.ok(body.includes('this.quad.material.dispose()'), 'the quad material is released');
   assert.ok(body.includes('this.shadow.geometry.dispose()'), 'the shadow geometry is released');
