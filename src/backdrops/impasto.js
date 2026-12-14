@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
   Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
-  length, max, mix, negate, normalize, positionLocal, positionView,
+  fwidth, length, max, mix, negate, normalize, positionLocal, positionView,
   positionWorld, pow, screenCoordinate, sin, smoothstep, varying, vec2, vec3,
   vec4,
 } from 'three/tsl';
@@ -16,28 +16,29 @@ import {
 
 // 3D oil-paint gallery built inside the plate's own frame (+X across the
 // keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises an
-// inverted dark gallery backdrop dome with graded horizon haze into
-// BACKDROPS.impasto.fog and a depth-staggered stack of 3 to 5 sculpted
-// non-rectangular impasto paint slabs with vertex-stage brush relief driven by
-// uEnergy, domain-warped FBM heavy-brush shading, real camera parallax, and
-// uKeyTexture warming above sounding keys.
+// inverted dark gallery dome with graded horizon haze into BACKDROPS.impasto.fog
+// and 7 depth-staggered non-rectangular sculpted paint slabs: 5 horizontal/gently
+// tilted slabs below the piano plus 2 smaller-scale steeper slabs stacked above
+// the horizon line so the upper frame always carries crisp brush-ridge texture.
 
 const SKY_RADIUS = 560;
 
-/** Five depth-staggered organic paint slabs (back-to-front so parallax reads across presets). */
+/** Seven depth-staggered organic paint slabs (5 lower/mid + 2 upper above-horizon slabs). */
 const SLAB_SPECS = Object.freeze([
-  { id: 'ground', cx: 0, cy: 36, cz: -24.0, rx: 380, ry: 380, rot: 0.14, tiltY: 0.0, relief: 1.65, seed: 1.3, depth: 0.0, warm: 0.0, isGround: 1, order: 1 },
-  { id: 'deep-indigo', cx: -28, cy: 48, cz: -16.5, rx: 132, ry: 96, rot: 0.28, tiltY: 0.08, relief: 2.35, seed: 4.7, depth: 0.25, warm: -0.35, isGround: 0, order: 2 },
-  { id: 'mid-ochre', cx: 30, cy: 26, cz: -11.0, rx: 102, ry: 78, rot: -0.36, tiltY: 0.05, relief: 2.60, seed: 8.9, depth: 0.52, warm: 0.38, isGround: 0, order: 3 },
-  { id: 'near-umber', cx: -20, cy: 6, cz: -5.8, rx: 74, ry: 56, rot: 0.54, tiltY: 0.02, relief: 2.85, seed: 13.4, depth: 0.78, warm: -0.12, isGround: 0, order: 4 },
-  { id: 'crest-sienna', cx: 14, cy: -5, cz: -1.6, rx: 52, ry: 39, rot: -0.44, tiltY: 0.0, relief: 3.10, seed: 18.2, depth: 1.0, warm: 0.28, isGround: 0, order: 5 },
+  { id: 'ground', cx: 0, cy: 36, cz: -24.0, rx: 380, ry: 380, rot: 0.14, pitch: 0.0, yaw: 0.0, relief: 1.95, freq: 0.15, seed: 1.3, depth: 0.0, warm: 0.0, isGround: 1, order: 1 },
+  { id: 'deep-indigo', cx: -28, cy: 48, cz: -16.5, rx: 132, ry: 96, rot: 0.28, pitch: 0.08, yaw: 0.0, relief: 2.65, freq: 0.17, seed: 4.7, depth: 0.25, warm: -0.35, isGround: 0, order: 2 },
+  { id: 'mid-ochre', cx: 30, cy: 26, cz: -11.0, rx: 102, ry: 78, rot: -0.36, pitch: 0.05, yaw: 0.0, relief: 2.95, freq: 0.18, seed: 8.9, depth: 0.52, warm: 0.38, isGround: 0, order: 3 },
+  { id: 'near-umber', cx: -20, cy: 6, cz: -5.8, rx: 74, ry: 56, rot: 0.54, pitch: 0.02, yaw: 0.0, relief: 3.35, freq: 0.20, seed: 13.4, depth: 0.78, warm: -0.14, isGround: 0, order: 4 },
+  { id: 'crest-sienna', cx: 12, cy: -5, cz: -1.8, rx: 56, ry: 42, rot: -0.44, pitch: 0.0, yaw: 0.0, relief: 3.85, freq: 0.22, seed: 18.2, depth: 1.0, warm: 0.30, isGround: 0, order: 5 },
+  { id: 'upper-indigo', cx: 44, cy: 174, cz: 34.0, rx: 112, ry: 44, rot: -0.22, pitch: 1.32, yaw: -0.14, relief: 2.85, freq: 0.21, seed: 23.7, depth: 0.42, warm: -0.28, isGround: 0, order: 6 },
+  { id: 'upper-ochre', cx: -42, cy: 136, cz: 31.0, rx: 98, ry: 38, rot: 0.31, pitch: 1.26, yaw: 0.16, relief: 3.20, freq: 0.23, seed: 29.4, depth: 0.68, warm: 0.34, isGround: 0, order: 7 },
 ]);
 
-/** Tier table: tier 2 drops to 3 slabs and halves radial/angular mesh segments. */
+/** Tier table: tier 2 drops to 4 slabs (keeping 1 upper slab) and halves radial/angular segments. */
 const IMPASTO_TIERS = Object.freeze([
-  { slabs: [0, 1, 2, 3, 4], radialSegs: 44, angularSegs: 88 },
-  { slabs: [0, 1, 2, 4], radialSegs: 32, angularSegs: 64 },
-  { slabs: [0, 2, 4], radialSegs: 22, angularSegs: 44 },
+  { slabs: [0, 1, 2, 3, 4, 5, 6], radialSegs: 36, angularSegs: 72 },
+  { slabs: [0, 1, 2, 4, 6], radialSegs: 28, angularSegs: 56 },
+  { slabs: [0, 2, 4, 6], radialSegs: 18, angularSegs: 36 },
 ]);
 
 /** Deterministic per-slab multi-harmonic lobed radius so no rectangle edge ever appears. */
@@ -52,25 +53,38 @@ function slabOutlineRadius(theta, seed, isGround) {
 }
 
 /**
- * Build one organic non-rectangular paint slab geometry in plate-frame coordinates,
- * storing per-vertex radial/slab metadata so all slabs share one compiled node material.
+ * Build one organic non-rectangular paint slab geometry in plate-frame coordinates.
+ * Stores slab-local plane coordinates (aSlabUv) and slab basis (aSlabNorm) so both
+ * horizontal lower slabs and steeply pitched upper slabs displace and shade identically.
  */
 function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
   const ringVerts = angularSegs + 1;
   const vertCount = 1 + radialSegs * ringVerts;
   const positions = new Float32Array(vertCount * 3);
   const slabMeta = new Float32Array(vertCount * 4); // rNorm, seed, depthFactor, isGround
-  const slabStyle = new Float32Array(vertCount * 4); // reliefScale, warmBias, rotAngle, 0
+  const slabStyle = new Float32Array(vertCount * 4); // reliefScale, warmBias, rotAngle, freq
+  const slabUv = new Float32Array(vertCount * 4); // localX, localY, pitch, yaw
   const indices = [];
 
   const cR = Math.cos(spec.rot);
   const sR = Math.sin(spec.rot);
-  const setVert = (idx, lx, ly, rNorm, baseZ) => {
+  const cP = Math.cos(spec.pitch);
+  const sP = Math.sin(spec.pitch);
+  const cY = Math.cos(spec.yaw);
+  const sY = Math.sin(spec.yaw);
+
+  // Orthonormal slab frame in plate coordinates:
+  // pitch tilts +Y up toward +Z (so upper slabs face toward -Y / the stage camera).
+  const uAxis = [cY, sY, 0];
+  const vAxis = [-sY * cP, cY * cP, sP];
+  const nAxis = [sY * sP, -cY * sP, cP];
+
+  const setVert = (idx, lx, ly, rNorm, baseLift) => {
     const rx = lx * cR - ly * sR;
     const ry = lx * sR + ly * cR;
-    const px = spec.cx + rx;
-    const py = spec.cy + ry;
-    const pz = spec.cz + baseZ + ry * spec.tiltY;
+    const px = spec.cx + uAxis[0] * rx + vAxis[0] * ry + nAxis[0] * baseLift;
+    const py = spec.cy + uAxis[1] * rx + vAxis[1] * ry + nAxis[1] * baseLift;
+    const pz = spec.cz + uAxis[2] * rx + vAxis[2] * ry + nAxis[2] * baseLift;
     const o3 = idx * 3;
     positions[o3] = px;
     positions[o3 + 1] = py;
@@ -83,19 +97,21 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
     slabStyle[o4] = spec.relief;
     slabStyle[o4 + 1] = spec.warm;
     slabStyle[o4 + 2] = spec.rot;
-    slabStyle[o4 + 3] = 0;
+    slabStyle[o4 + 3] = spec.freq;
+    slabUv[o4] = lx;
+    slabUv[o4 + 1] = ly;
+    slabUv[o4 + 2] = spec.pitch;
+    slabUv[o4 + 3] = spec.yaw;
   };
 
-  // Sculpted central mound thickness (flat on the deep ground slab).
   const centerLift = spec.isGround ? 0.0 : spec.relief * 0.55;
   setVert(0, 0, 0, 0, centerLift);
 
   let cursor = 1;
   for (let r = 1; r <= radialSegs; r++) {
     const t = r / radialSegs;
-    // Concentrate rings near the piano on the large ground slab for crisp relief.
-    const radialStretch = spec.isGround ? (t * 0.24 + t * t * t * 0.76) : Math.pow(t, 1.08);
-    const dome = spec.isGround ? 0.0 : Math.pow(Math.max(0, 1 - t * t), 0.75) * spec.relief * 0.55;
+    const radialStretch = spec.isGround ? (t * 0.24 + t * t * t * 0.76) : Math.pow(t, 1.06);
+    const dome = spec.isGround ? 0.0 : Math.pow(Math.max(0, 1 - t * t), 0.72) * spec.relief * 0.55;
     for (let a = 0; a <= angularSegs; a++) {
       const theta = (a / angularSegs) * Math.PI * 2;
       const lobe = slabOutlineRadius(theta, spec.seed, spec.isGround);
@@ -125,21 +141,24 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('aSlabMeta', new THREE.BufferAttribute(slabMeta, 4));
   geo.setAttribute('aSlabStyle', new THREE.BufferAttribute(slabStyle, 4));
+  geo.setAttribute('aSlabUv', new THREE.BufferAttribute(slabUv, 4));
   geo.setIndex(indices);
   return geo;
 }
 
-/** Evaluate directional heavy-brush impasto relief height in plate XY for the vertex stage. */
-function evalBrushRelief(pXY, seed, rotA, t) {
-  const c = cos(rotA);
-  const s = sin(rotA);
-  const rx = pXY.x.mul(c).sub(pXY.y.mul(s));
-  const ry = pXY.x.mul(s).add(pXY.y.mul(c));
-
-  const flow = sin(rx.mul(0.055).add(seed)).mul(1.25).add(cos(ry.mul(0.072).sub(seed.mul(0.7))).mul(0.95));
-  const strokeA = sin(rx.mul(0.11).add(ry.mul(0.24)).add(flow).sub(t.mul(0.22)));
-  const strokeB = cos(rx.mul(0.19).sub(ry.mul(0.14)).sub(flow.mul(0.65)).add(seed.mul(1.3)).add(t.mul(0.16)));
-  const ridge = strokeA.mul(0.58).add(strokeB.mul(0.42));
+/**
+ * Evaluate sharp ridged impasto brush relief in slab-local XY: crested palette-knife
+ * stroke ridges with deep recessed grooves that survive at low viewing angles.
+ */
+function evalBrushRelief(localXY, seed, t) {
+  const flow = sin(localXY.x.mul(0.068).add(seed)).mul(1.45)
+    .add(cos(localXY.y.mul(0.092).sub(seed.mul(0.7))).mul(1.15));
+  // Sharp crested stroke waves (1 - |sin|) create tangible paint ridges + recessed troughs.
+  const p1 = localXY.x.mul(0.14).add(localXY.y.mul(0.32)).add(flow).sub(t.mul(0.20));
+  const p2 = localXY.x.mul(0.26).sub(localXY.y.mul(0.19)).sub(flow.mul(0.75)).add(seed.mul(1.3)).add(t.mul(0.14));
+  const crest1 = float(1.0).sub(abs(sin(p1)));
+  const crest2 = float(1.0).sub(abs(cos(p2)));
+  const ridge = crest1.mul(crest1).mul(0.68).add(crest2.mul(crest2).mul(0.42)).sub(0.45);
   return ridge;
 }
 
@@ -160,13 +179,11 @@ function buildImpastoSky(_ctx, u) {
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  // Soft warm gallery sconce glow along uSunDir.
   const sunDot = max(dot(dir, sunDir), 0.0);
   const glow = pow(sunDot, 4.5).mul(0.24).add(pow(sunDot, 16.0).mul(0.20));
   skyLin.addAssign(vec3(...glowLin).mul(glow).mul(smoothstep(-0.08, 0.16, dir.y)));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  // Wide graded haze bell around dir.y = 0 blends seamlessly into BACKDROPS.impasto.fog.
   const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.92)
     .add(float(1.0).sub(smoothstep(0.0, 0.20, elev)).mul(0.08));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
@@ -174,55 +191,72 @@ function buildImpastoSky(_ctx, u) {
   return vec4(col.add(dither), 1.0);
 }
 
-/** Vertex stage: sculpted impasto relief driven by uEnergy, distance flattening, and derived normal. */
-function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle) {
+/** Vertex stage: sculpted palette-knife ridge relief along slab normal + exact derived world normal. */
+function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
   const pos = positionLocal;
   const aMeta = attribute('aSlabMeta', 'vec4');
   const aStyle = attribute('aSlabStyle', 'vec4');
+  const aUv = attribute('aSlabUv', 'vec4'); // localX, localY, pitch, yaw
 
   const rNorm = aMeta.x;
   const seed = aMeta.y;
   const isGround = aMeta.w;
   const reliefScale = aStyle.x;
-  const rotA = aStyle.z;
+  const pitch = aUv.z;
+  const yaw = aUv.w;
 
   const t = u.uTime;
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
 
   const worldBase = vec3(pos.x, float(PLATE_Y).add(pos.z), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const distFlat = float(1.0).sub(smoothstep(78.0, 245.0, camDist));
-  const edgeTaper = mix(float(1.0).sub(smoothstep(0.66, 0.98, rNorm)), float(1.0), isGround);
-  const amp = reliefScale.mul(float(0.62).add(energy.mul(0.88))).mul(distFlat).mul(edgeTaper);
+  const isUpper = smoothstep(0.5, 1.0, pitch);
+  // Keep strong relief at front preset distance (near slabs + upper gallery slabs).
+  const distFlat = mix(float(1.0).sub(smoothstep(105.0, 270.0, camDist)), float(0.88), isUpper);
+  const edgeTaper = mix(float(1.0).sub(smoothstep(0.68, 0.98, rNorm)), float(1.0), isGround);
+  const amp = reliefScale.mul(float(0.72).add(energy.mul(0.85))).mul(distFlat).mul(edgeTaper);
 
-  const eps = 0.45;
-  const h0 = evalBrushRelief(pos.xy, seed, rotA, t).mul(amp);
-  const hx = evalBrushRelief(pos.xy.add(vec2(eps, 0.0)), seed, rotA, t).mul(amp);
-  const hy = evalBrushRelief(pos.xy.add(vec2(0.0, eps)), seed, rotA, t).mul(amp);
+  const eps = 0.35;
+  const h0 = evalBrushRelief(aUv.xy, seed, t).mul(amp);
+  const hx = evalBrushRelief(aUv.xy.add(vec2(eps, 0.0)), seed, t).mul(amp);
+  const hy = evalBrushRelief(aUv.xy.add(vec2(0.0, eps)), seed, t).mul(amp);
 
   const dhdx = hx.sub(h0).div(eps);
   const dhdy = hy.sub(h0).div(eps);
-  // Plate (x, y, z) -> World (x, PLATE_Y + z, -y) => N = normalize(-dhdx, 1, +dhdy).
-  const normalW = normalize(vec3(dhdx.negate(), 1.0, dhdy));
+
+  const cP = cos(pitch);
+  const sP = sin(pitch);
+  const cY = cos(yaw);
+  const sY = sin(yaw);
+  const uAxis = vec3(cY, sY, 0.0);
+  const vAxis = vec3(sY.negate().mul(cP), cY.mul(cP), sP);
+  const nAxis = vec3(sY.mul(sP), cY.negate().mul(sP), cP);
+
+  // Tangent-space normal in plate frame -> world frame (x, z, -y).
+  const nPlate = normalize(nAxis.sub(uAxis.mul(dhdx)).sub(vAxis.mul(dhdy)));
+  const normalW = normalize(vec3(nPlate.x, nPlate.z, nPlate.y.negate()));
 
   if (vNormal) vNormal.assign(normalW);
   if (vMeta) vMeta.assign(vec4(rNorm, seed, aMeta.z, isGround));
-  if (vStyle) vStyle.assign(vec4(aStyle.y, rotA, camDist, h0));
+  if (vStyle) vStyle.assign(vec4(aStyle.y, aStyle.w, camDist, h0));
+  if (vUv) vUv.assign(vec4(aUv.x, aUv.y, isUpper, aStyle.z));
 
-  return vec3(pos.x, pos.y, pos.z.add(h0));
+  return pos.add(nAxis.mul(h0));
 }
 
 /**
- * Fragment stage: domain-warped FBM heavy-brush pigment, uEnergy relief contrast,
- * uPitchBalance warm-ochre/cool-indigo palette, uKeyTexture warming above sounding
- * keys, ragged organic paint silhouettes, and graded haze into BACKDROPS.impasto.fog.
+ * Fragment stage: crisp domain-warped FBM oil-paint marbling (3 fbm calls),
+ * high-frequency anisotropic brush grooves, sharp ridge specular catchlights,
+ * recessed dark troughs, uPitchBalance ochre/indigo shift, uKeyTexture warming,
+ * and ragged palette-knife silhouettes.
  */
 function buildImpastoFragment(
   ctx,
   u,
   vNormal = vec3(0, 1, 0),
   vMeta = vec4(0.3, 1.3, 0.5, 0.0),
-  vStyle = vec4(0.0, 0.0, 50.0, 0.0),
+  vStyle = vec4(0.0, 0.18, 50.0, 0.0),
+  vUv = vec4(0.0, 0.0, 0.0, 0.0),
 ) {
   const fogDepth = negate(positionView.z);
   const viewDist = max(vStyle.z, fogDepth);
@@ -231,88 +265,98 @@ function buildImpastoFragment(
   const depthFactor = vMeta.z;
   const isGround = vMeta.w;
   const warmBias = vStyle.x;
-  const rotA = vStyle.y;
+  const freq = vStyle.y;
   const reliefH = vStyle.w;
+  const isUpper = vUv.z;
 
   const t = u.uTime.mul(0.055);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.impasto.fog));
 
-  // Rotate slab-local world XZ by per-slab brush angle so no motif repeats across slabs.
-  const cA = cos(rotA);
-  const sA = sin(rotA);
-  const xz = positionWorld.xz;
-  const pRot = vec2(xz.x.mul(cA).sub(xz.y.mul(sA)), xz.x.mul(sA).add(xz.y.mul(cA)));
-  const p = pRot.mul(0.088).add(vec2(seed.mul(2.1), seed.mul(1.37)));
-
-  // Domain-warped FBM (3 fbm calls): primary swirl warp -> warped paint body -> bristle ridges.
+  // Sample domain-warped curl-flow oil paint in slab-local coordinates (crisp on upper & lower slabs).
+  const p = vUv.xy.mul(freq).add(vec2(seed.mul(2.1), seed.mul(1.37)));
   const drift = vec2(t, t.mul(0.62));
   const w1 = ctx.fbm(p.add(drift));
-  const warpGain = float(0.62).add(energy.mul(0.55));
-  const warped = p.add(vec2(w1.sub(0.5).mul(warpGain), w1.sub(0.5).mul(warpGain.negate().mul(0.78))));
-  const stroke = ctx.fbm(warped.mul(vec2(0.85, 1.65)).add(vec2(3.7, 1.9)).sub(vec2(t.mul(0.8), 0.0)));
-  const bristle = ctx.fbm(warped.mul(vec2(1.45, 3.60)).add(vec2(stroke.mul(0.85), w1.mul(0.55))));
+  const warpGain = float(0.82).add(energy.mul(0.62));
+  const warped = p.add(vec2(w1.sub(0.5).mul(warpGain), w1.sub(0.5).mul(warpGain.negate().mul(0.84))));
+  const stroke = ctx.fbm(warped.mul(vec2(0.95, 1.95)).add(vec2(3.7, 1.9)).sub(vec2(t.mul(0.7), 0.0)));
+  const bristle = ctx.fbm(warped.mul(vec2(1.85, 4.40)).add(vec2(stroke.mul(1.15), w1.mul(0.75))));
 
-  // Combine geometric 3D vertex normal with high-frequency brush bristle perturbation.
-  const nearDetail = float(1.0).sub(smoothstep(28.0, 175.0, viewDist));
-  const ridgeBump = bristle.sub(0.5).mul(float(0.45).add(energy.mul(0.35))).mul(nearDetail);
-  const N = normalize(normalize(vNormal).add(vec3(ridgeBump.negate(), 0.0, stroke.sub(0.5).mul(0.26).mul(nearDetail))));
+  // Crisp micro-grooves along stroke flow (anti-aliased via fwidth so grooves stay sharp, never noisy).
+  const groovePhase = warped.y.mul(12.5).add(stroke.mul(7.8)).add(bristle.mul(4.2));
+  const grooveAA = float(1.0).sub(smoothstep(1.4, 3.6, fwidth(groovePhase)));
+  const grooveWave = sin(groovePhase);
+  const grooveCrest = smoothstep(-0.15, 0.85, grooveWave).mul(grooveAA);
+  const grooveSlope = cos(groovePhase).mul(grooveAA);
+
+  const nearDetail = mix(float(1.0).sub(smoothstep(40.0, 210.0, viewDist)), float(0.82), isUpper);
+  const ridgeSharp = bristle.sub(0.48).mul(float(0.95).add(energy.mul(0.45))).add(grooveSlope.mul(0.42)).mul(nearDetail);
+  const N = normalize(normalize(vNormal).add(vec3(ridgeSharp.negate(), 0.0, stroke.sub(0.5).mul(0.55).mul(nearDetail))));
   const V = normalize(cameraPosition.sub(positionWorld));
   const H = normalize(u.uSunDir.add(V));
   const ndl = max(dot(N, u.uSunDir), 0.0);
-  const spec = pow(max(dot(N, H), 0.0), 18.0).mul(float(0.14).add(energy.mul(0.16))).mul(nearDetail.mul(0.65).add(0.35));
 
-  // BACKDROPS.impasto palette: subdued dark burnt-sienna/ochre (bass) to Prussian indigo (treble).
-  const cool = clamp(smoothstep(0.15, 0.85, balance).sub(warmBias.mul(0.35)), 0.0, 1.0);
-  const darkBase = mix(vec3(0.032, 0.024, 0.022), vec3(0.020, 0.025, 0.042), cool);
-  const midPigment = mix(vec3(0.155, 0.078, 0.040), vec3(0.048, 0.088, 0.155), cool);
-  const highPigment = mix(vec3(0.255, 0.142, 0.072), vec3(0.092, 0.162, 0.248), cool);
+  // Sharp specular highlight edges along thick brush ridges + broader oil-varnish sheen.
+  const sharpSpec = pow(max(dot(N, H), 0.0), 28.0).mul(float(0.48).add(energy.mul(0.32)));
+  const broadSpec = pow(max(dot(N, H), 0.0), 7.0).mul(0.11);
+  const spec = sharpSpec.add(broadSpec).mul(nearDetail.mul(0.75).add(0.25));
 
-  const load = smoothstep(0.22, 0.78, stroke);
-  const ridge = smoothstep(0.38, 0.84, bristle.add(clamp(reliefH.mul(0.10), -0.15, 0.20)));
-  const col = mix(darkBase, midPigment, load).toVar();
-  col.assign(mix(col, highPigment, ridge.mul(0.62).mul(ndl.mul(0.55).add(0.45))));
-  col.addAssign(u.uSunColor.mul(spec).mul(ridge.mul(0.60).add(0.40)));
+  // Crisp oil-paint value contrast: deep grooves -> rich mid-pigment -> thick lit impasto peaks.
+  const cool = clamp(smoothstep(0.15, 0.85, balance).sub(warmBias.mul(0.38)), 0.0, 1.0);
+  const grooveDark = mix(vec3(0.016, 0.013, 0.015), vec3(0.012, 0.016, 0.028), cool);
+  const midPigment = mix(vec3(0.165, 0.082, 0.044), vec3(0.052, 0.092, 0.162), cool);
+  const highPigment = mix(vec3(0.320, 0.180, 0.095), vec3(0.125, 0.195, 0.285), cool);
 
-  // Depth-tier aerial separation: deeper slabs sit slightly cooler/mistier behind nearer slabs.
-  const layerMist = float(1.0).sub(depthFactor).mul(0.22);
+  const load = smoothstep(0.26, 0.74, stroke);
+  const ridgeMask = smoothstep(0.36, 0.78, bristle.add(grooveCrest.mul(0.22)).add(clamp(reliefH.mul(0.12), -0.18, 0.22)));
+  const grooveAO = float(0.62).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.38));
+
+  const col = mix(grooveDark, midPigment, load).mul(grooveAO).toVar();
+  col.assign(mix(col, highPigment, ridgeMask.mul(0.74).mul(ndl.mul(0.60).add(0.40))));
+  col.addAssign(u.uSunColor.mul(spec).mul(ridgeMask.mul(0.72).add(0.28)));
+
+  // Subtle depth-tier aerial separation (lighter on upper slabs so they stay crisp above horizon).
+  const layerMist = float(1.0).sub(depthFactor).mul(mix(float(0.16), float(0.08), isUpper));
   col.assign(mix(col, fogLin, layerMist));
 
-  // Subdue directly under the keyboard slightly for note readability, while MIDI key hits warm slabs.
+  // Slightly subdue directly beneath the keyboard while warming slabs above sounding keys.
   const kx = positionWorld.x.div(32.0);
   const kz = positionWorld.z.add(5.0).div(15.0);
   const keyZone = exp(kx.mul(kx).negate().sub(kz.mul(kz)));
-  col.mulAssign(float(1.0).sub(keyZone.mul(0.14)));
+  col.mulAssign(float(1.0).sub(keyZone.mul(0.12)));
 
   const keyX = keyGlow(positionWorld.x);
   const inBoard = smoothstep(X_MIN - 4.0, X_MIN + 2.0, positionWorld.x)
     .mul(smoothstep(X_MIN + BOARD_W + 4.0, X_MIN + BOARD_W - 2.0, positionWorld.x));
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0).mul(inBoard);
-  const keyReach = exp(positionWorld.z.add(8.0).div(28.0).mul(positionWorld.z.add(8.0).div(28.0)).negate());
-  col.addAssign(vec3(0.38, 0.20, 0.08).mul(keyV).mul(keyReach).mul(float(0.55).add(depthFactor.mul(0.55))).mul(float(0.50).add(energy.mul(0.50))));
+  const keyReach = exp(positionWorld.z.add(8.0).div(34.0).mul(positionWorld.z.add(8.0).div(34.0)).negate());
+  col.addAssign(vec3(0.42, 0.22, 0.09).mul(keyV).mul(keyReach).mul(float(0.55).add(depthFactor.mul(0.55))).mul(float(0.50).add(energy.mul(0.50))));
 
-  // Graded horizon haze into BACKDROPS.impasto.fog so no slab edge or horizon seam ever shows.
-  const horizonHaze = clamp(
-    smoothstep(74.0, 245.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.0).mul(0.58)),
+  // Graded horizon haze into BACKDROPS.impasto.fog (kept soft on upper slabs so top half stays textured).
+  const lowerHaze = clamp(
+    smoothstep(86.0, 265.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.5).mul(0.52)),
     0.0,
     1.0,
   );
-  col.assign(mix(col, fogLin, horizonHaze.mul(0.86)));
+  const upperHaze = smoothstep(210.0, 320.0, viewDist).mul(0.45);
+  col.assign(mix(col, fogLin, mix(lowerHaze.mul(0.84), upperHaze, isUpper)));
 
   const fin = ctx.finish(col);
-  // Ragged palette-knife silhouette dissolution on elevated slabs; solid ground slab below.
-  const raggedRadius = rNorm.add(stroke.sub(0.5).mul(0.28)).add(bristle.sub(0.5).mul(0.12));
-  const slabAlpha = smoothstep(0.98, 0.64, raggedRadius).mul(float(1.0).sub(smoothstep(180.0, 270.0, viewDist)));
+  // Ragged palette-knife silhouette dissolution on elevated & upper slabs; solid ground below.
+  const raggedRadius = rNorm.add(stroke.sub(0.5).mul(0.28)).add(bristle.sub(0.5).mul(0.14));
+  const distAlpha = mix(float(1.0).sub(smoothstep(190.0, 280.0, viewDist)), float(1.0), isUpper);
+  const slabAlpha = smoothstep(0.98, 0.62, raggedRadius).mul(distAlpha);
   const alpha = mix(clamp(slabAlpha, 0.0, 1.0), float(1.0), isGround);
   return vec4(fin.rgb, alpha);
 }
 
-/** Shared node material for elevated translucent-edge paint slabs or solid ground slab. */
+/** Shared node material for elevated/upper paint slabs or solid ground slab. */
 function createSlabMaterial(u, transparent) {
   const vNormal = varying(vec3(0, 1, 0), 'vImpastoNormal');
   const vMeta = varying(vec4(0.3, 1.3, 0.5, 0.0), 'vImpastoMeta');
-  const vStyle = varying(vec4(0.0, 0.0, 50.0, 0.0), 'vImpastoStyle');
+  const vStyle = varying(vec4(0.0, 0.18, 50.0, 0.0), 'vImpastoStyle');
+  const vUv = varying(vec4(0.0, 0.0, 0.0, 0.0), 'vImpastoUv');
   const mat = new MeshBasicNodeMaterial({
     transparent,
     depthWrite: !transparent,
@@ -321,8 +365,8 @@ function createSlabMaterial(u, transparent) {
     toneMapped: false,
     lights: false,
   });
-  mat.positionNode = Fn(() => buildImpastoVertex(createContext(u, false), u, vNormal, vMeta, vStyle))();
-  mat.colorNode = Fn(() => buildImpastoFragment(createContext(u, false), u, vNormal, vMeta, vStyle))();
+  mat.positionNode = Fn(() => buildImpastoVertex(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
+  mat.colorNode = Fn(() => buildImpastoFragment(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
   return mat;
 }
 
@@ -386,7 +430,7 @@ export class ImpastoWorld extends World {
   usage() {
     return measureBuilders([
       buildImpastoSky,
-      (ctx, u) => buildImpastoVertex(ctx, u, null, null, null),
+      (ctx, u) => buildImpastoVertex(ctx, u, null, null, null, null),
       buildImpastoFragment,
     ], this.uniforms);
   }

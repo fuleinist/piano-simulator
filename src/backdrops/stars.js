@@ -14,12 +14,9 @@ import {
   measureBuilders,
 } from './base.js';
 
-// 3D cosmos built inside the plate's own frame (+X across the keyboard, +Y
-// toward the horizon = world -Z, +Z up = world +Y). Comprises an inverted night
-// sky dome with graded horizon haze into BACKDROPS.stars.fog, 3 large soft
-// nebula billboards positioned inside the visible front/perform/top arcs behind
-// the shells, a rich tilted Milky Way instanced ribbon of low-frequency FBM
-// billboards, and 3 concentric star shells rotating at `starsSpinRate` (uSpin).
+// 3D cosmos in plate frame (+X across keys, +Y horizon = world -Z, +Z up = world +Y):
+// sky dome with warm horizon dust & anchored sheet-panel glow, 3 warm nebula billboards,
+// tilted Milky Way instanced ribbon, and 3 rotating star shells (uSpin).
 
 const SKY_RADIUS = 560;
 const GALACTIC_TILT = 0.6; // matches shader's 0.6 rad galactic plane tilt
@@ -31,14 +28,11 @@ const SHELL_SPECS = Object.freeze([
   { id: 'far', count: 4000, rMin: 350, rMax: 440, sMin: 1.25, sMax: 2.35, bMin: 0.42, bMax: 1.15, order: 3 },
 ]);
 
-/**
- * Three large soft nebula billboards placed behind all star shells within the
- * visible front/perform/top elevation arcs (front sees dir.y in [-0.53, +0.23]).
- */
+/** Three large soft warm nebula billboards behind all star shells within front/perform/top arcs. */
 const NEBULA_SPECS = Object.freeze([
-  { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 460, sy: 240, roll: 0.56, col: [0.54, 0.44, 0.50], alpha: 0.56, seed: 3.1 },
-  { id: 'upper-sapphire', dir: [-0.26, 0.95, 0.16], dist: 495, sx: 400, sy: 210, roll: -0.48, col: [0.24, 0.34, 0.62], alpha: 0.42, seed: 11.7 },
-  { id: 'lower-band', dir: [0.05, 0.92, -0.39], dist: 465, sx: 640, sy: 290, roll: 0.36, col: [0.44, 0.34, 0.31], alpha: 0.36, seed: 19.4 },
+  { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 470, sy: 245, roll: 0.56, col: [0.76, 0.55, 0.40], alpha: 0.50, seed: 3.1 },
+  { id: 'upper-warm', dir: [-0.26, 0.95, 0.15], dist: 495, sx: 410, sy: 215, roll: -0.44, col: [0.64, 0.49, 0.40], alpha: 0.38, seed: 11.7 },
+  { id: 'lower-band', dir: [0.05, 0.92, -0.39], dist: 465, sx: 640, sy: 290, roll: 0.36, col: [0.58, 0.43, 0.33], alpha: 0.42, seed: 19.4 },
 ]);
 
 /** Tier table: tier 2 drops the far star shell and all nebula billboards. */
@@ -80,13 +74,21 @@ function buildStarSky(ctx, u) {
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  // Soft silver-blue moonlight halo along uSunDir + low upper-left moon disc glow matching policy.
+  // Bright warm-ivory celestial glow anchored at the original sheet-panel position (x=0.18, y=0.85 -> pixel ~291,132).
   const moonDot = max(dot(dir, sunDir), 0.0);
-  const moonHalo = pow(moonDot, 12.0).mul(0.32).add(pow(moonDot, 90.0).mul(0.65));
-  const moonLowDir = normalize(vec3(-0.34, 0.16, -0.92));
-  const lowMoonDot = max(dot(dir, moonLowDir), 0.0);
-  const lowMoonGlow = pow(lowMoonDot, 36.0).mul(0.36).add(pow(lowMoonDot, 420.0).mul(1.6));
-  skyLin.addAssign(vec3(...glowLin).mul(moonHalo.add(lowMoonGlow)).mul(smoothstep(0.01, 0.10, dir.y)));
+  const moonHalo = pow(moonDot, 10.0).mul(0.24).add(pow(moonDot, 64.0).mul(0.35));
+  const anchorDir = normalize(vec3(-0.435, 0.068, -0.898));
+  const anchorDot = max(dot(dir, anchorDir), 0.0);
+  const anchorHalo = pow(anchorDot, 18.0).mul(0.42).add(pow(anchorDot, 110.0).mul(1.65));
+  const anchorCore = smoothstep(0.9993, 0.9999, anchorDot).mul(14.0).add(pow(anchorDot, 620.0).mul(6.5));
+  const warmGlowTint = mix(vec3(...glowLin), vec3(1.0, 0.90, 0.76), 0.45);
+  skyLin.addAssign(warmGlowTint.mul(moonHalo.add(anchorHalo)).mul(smoothstep(-0.02, 0.07, dir.y)));
+  skyLin.addAssign(vec3(1.0, 0.97, 0.92).mul(anchorCore));
+
+  // Warm golden-amber cosmic dust ribbon hugging the horizon band (matching old stars horizon warmth).
+  const dustAz = smoothstep(-0.95, -0.25, dir.x).mul(smoothstep(0.65, -0.20, dir.x)).mul(smoothstep(-0.1, 0.3, dir.z.negate()));
+  const warmHorizonDust = exp(dir.y.add(0.035).mul(dir.y.add(0.035)).negate().mul(160.0)).mul(dustAz.mul(0.70).add(0.30));
+  skyLin.addAssign(vec3(0.42, 0.25, 0.13).mul(warmHorizonDust).mul(0.48));
 
   // MIDI: faint cool-silver bloom above the sounding keys along the horizon band.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -100,8 +102,8 @@ function buildStarSky(ctx, u) {
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   // Smooth graded haze band centered at dir.y = 0 keeps the horizon seamless into BACKDROPS.stars.fog.
-  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(48.0));
-  const col = mix(skySrgb, u.uFogColor, hazeBell.mul(0.92));
+  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(62.0));
+  const col = mix(skySrgb, u.uFogColor, hazeBell.mul(0.84));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
@@ -148,9 +150,9 @@ function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0
 
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const glow = mix(vec3(0.22, 0.36, 0.74), vec3(0.98, 0.74, 0.54), coreFactor);
+  const glow = mix(vec3(0.46, 0.36, 0.38), vec3(1.12, 0.78, 0.48), coreFactor);
   const density = env.mul(float(1.0).sub(dust.mul(0.68)));
-  const mwLin = glow.mul(density).mul(float(0.65).add(sustain.mul(0.22)).add(energy.mul(0.14)));
+  const mwLin = glow.mul(density).mul(float(0.62).add(sustain.mul(0.22)).add(energy.mul(0.14)));
   const cBase = toSRGB(toneFit(mwLin, u.uExposure));
   const alpha = clamp(density.mul(opacity).mul(horizonFade), 0.0, 1.0);
   return vec4(cBase, alpha);
@@ -439,11 +441,5 @@ export class StarsWorld extends World {
   update(_dt, _ctx) {}
   usage() { return measureBuilders([buildStarSky, buildNebulaFragment, buildMilkyWayFragment, buildStarFragment], this.uniforms); }
   cost() { return this.usage().cost; }
-
-  dispose() {
-    this._tierMeshes.length = 0;
-    this._starMaterial = null;
-    this._builtTier = -1;
-    super.dispose();
-  }
+  dispose() { this._tierMeshes.length = 0; this._starMaterial = null; this._builtTier = -1; super.dispose(); }
 }
