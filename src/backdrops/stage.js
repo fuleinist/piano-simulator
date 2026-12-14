@@ -15,26 +15,25 @@ import {
   measureBuilders,
 } from './base.js';
 
-// 3D dark concert stage in plate frame (+X across keys, +Y horizon = world -Z,
-// +Z up = world +Y): dark room dome fading into BACKDROPS.stage.fog, brushed
-// floor receiving exact spotlight cone intersection pools, overhead truss rig
-// with 6 dark lamp housings and emissive lenses, 6 instanced additive volume
-// beam cones clipped into the floor, and low drifting floor haze puffs.
+// 3D lit concert stage in plate frame (+X keys, +Y horizon = world -Z, +Z up = world +Y):
+// dark hall dome + acoustic back/side walls, reflective floor with 6 discrete
+// elliptical pools, slim overhead truss, 6 lamps + emissive lenses, 6 Fresnel-rimmed
+// additive beam cones clipped into the floor, and drifting low floor haze.
 
 const SKY_RADIUS = 560;
-const LAMP_Y = 30.0;
-const LAMP_Z = 25.0;
-const BEAM_TOP_R = 0.74;
-const BEAM_BOT_R = 7.4;
+const LAMP_Y = 32.0;
+const LAMP_Z = 26.8;
+const BEAM_TOP_R = 0.62;
+const BEAM_BOT_R = 2.65;
 
-/** Six overhead spotlights angled down and slightly outward onto the stage floor. */
+/** Six overhead spotlights angled down and slightly outward into 6 separated floor pools. */
 const LAMP_SPECS = Object.freeze([
-  { lx: -22.5, ly: LAMP_Y, lz: LAMP_Z, ax: -26.2, ay: 4.5, keyU: 0.08, colMix: 0.08 },
-  { lx: -13.5, ly: LAMP_Y, lz: LAMP_Z, ax: -15.6, ay: 1.5, keyU: 0.25, colMix: 0.25 },
-  { lx: -4.5, ly: LAMP_Y, lz: LAMP_Z, ax: -5.2, ay: -1.5, keyU: 0.42, colMix: 0.42 },
-  { lx: 4.5, ly: LAMP_Y, lz: LAMP_Z, ax: 5.2, ay: -1.5, keyU: 0.58, colMix: 0.58 },
-  { lx: 13.5, ly: LAMP_Y, lz: LAMP_Z, ax: 15.6, ay: 1.5, keyU: 0.75, colMix: 0.75 },
-  { lx: 22.5, ly: LAMP_Y, lz: LAMP_Z, ax: 26.2, ay: 4.5, keyU: 0.92, colMix: 0.92 },
+  { lx: -16.5, ly: LAMP_Y, lz: LAMP_Z, ax: -20.0, ay: -5.5, keyU: 0.08, colMix: 0.08 },
+  { lx: -9.9, ly: LAMP_Y, lz: LAMP_Z, ax: -12.0, ay: -5.5, keyU: 0.25, colMix: 0.25 },
+  { lx: -3.3, ly: LAMP_Y, lz: LAMP_Z, ax: -4.0, ay: -5.5, keyU: 0.42, colMix: 0.42 },
+  { lx: 3.3, ly: LAMP_Y, lz: LAMP_Z, ax: 4.0, ay: -5.5, keyU: 0.58, colMix: 0.58 },
+  { lx: 9.9, ly: LAMP_Y, lz: LAMP_Z, ax: 12.0, ay: -5.5, keyU: 0.75, colMix: 0.75 },
+  { lx: 16.5, ly: LAMP_Y, lz: LAMP_Z, ax: 20.0, ay: -5.5, keyU: 0.92, colMix: 0.92 },
 ]);
 
 /** Tier table: tier 2 halves floor segments & haze puffs and drops outer 2 spotlights. */
@@ -49,58 +48,63 @@ function makeRng(seed) {
   return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
 }
 
-/** Non-uniformly graded stage floor plane dense near the piano and extending past fog distance. */
 function createFloorGeometry(segments, halfExtent) {
   const geo = new THREE.PlaneGeometry(2, 2, segments, segments);
   const pos = geo.attributes.position;
-  const near = 65;
-  const far = Math.max(100, halfExtent - near);
+  const near = 65; const far = Math.max(100, halfExtent - near);
   for (let i = 0; i < pos.count; i++) {
-    const u = pos.getX(i);
-    const v = pos.getY(i);
-    const au = Math.abs(u);
-    const av = Math.abs(v);
+    const u = pos.getX(i); const v = pos.getY(i);
+    const au = Math.abs(u); const av = Math.abs(v);
     pos.setXY(i, Math.sign(u) * (au * near + au * au * au * far), Math.sign(v) * (av * near + av * av * av * far));
   }
   pos.needsUpdate = true;
   return geo;
 }
 
-/** Dark concert room dome matching BACKDROPS.stage.background with smooth haze into uFogColor. */
+/** Enclosed dark concert hall dome matching BACKDROPS.stage palette with zero void-black pixels. */
 function buildStageSky(_ctx, u) {
   const bg = BACKDROPS.stage.background;
   const dir = normalize(positionWorld.sub(cameraPosition));
   const elev = clamp(dir.y, 0.0, 1.0);
-  const lo = mix(vec3(...hexToSceneLinear(bg.bottom)), vec3(...hexToSceneLinear(bg.mid)), smoothstep(0.0, 0.22, elev));
-  const skyLin = mix(lo, vec3(...hexToSceneLinear(bg.top)), smoothstep(0.08, 0.56, elev)).toVar();
+  // Subtle ceiling ambient floor keeps upper concert hall dark slate (luma ~14-20), never pure black.
+  const ceilLin = max(vec3(...hexToSceneLinear(bg.top)), vec3(0.012, 0.014, 0.020));
+  const midLin = vec3(...hexToSceneLinear(bg.mid));
+  const botLin = vec3(...hexToSceneLinear(bg.bottom));
+  const lo = mix(botLin, midLin, smoothstep(0.0, 0.24, elev));
+  const skyLin = mix(lo, ceilLin, smoothstep(0.10, 0.62, elev)).toVar();
+
+  // Subtle vertical acoustic hall ribs & soft upper bounce light from the stage rig.
+  const wallRib = sin(dir.x.mul(36.0)).mul(0.5).add(0.5).mul(smoothstep(0.35, 0.02, abs(dir.y))).mul(0.004);
   const hz = exp(dir.y.sub(0.04).mul(dir.y.sub(0.04)).negate().mul(26.0));
-  skyLin.addAssign(vec3(...hexToSceneLinear(bg.glow.color)).mul(hz).mul(0.24));
+  skyLin.addAssign(vec3(...hexToSceneLinear(bg.glow.color)).mul(hz.mul(0.20).add(wallRib)));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.92).add(float(1.0).sub(smoothstep(0.0, 0.18, elev)).mul(0.08));
+  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.88).add(float(1.0).sub(smoothstep(0.0, 0.18, elev)).mul(0.10));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
 
-/** Dark brushed concert floor receiving exact geometric spotlight cone pools & horizon fog. */
+/** Dark brushed concert floor with 6 distinct elliptical spotlight pools, dark gaps, and room fill. */
 function buildStageFloor(ctx, u) {
   const xz = positionWorld.xz;
   const fogDepth = negate(positionView.z);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
   const V = normalize(cameraPosition.sub(positionWorld));
-  const fresnel = pow(clamp(float(1.0).sub(max(V.y, 0.0)), 0.0, 1.0), 2.2);
+  const fresnel = pow(clamp(float(1.0).sub(max(V.y, 0.0)), 0.0, 1.0), 2.0);
 
-  // Near-black brushed concert stage floor (1 fbm call).
+  // Dark brushed concert floor (luma ~16-24 so perform/top/side/close stay dark yet never pure black).
   const grain = ctx.fbm(vec2(xz.x.mul(0.32), xz.y.mul(0.075)));
-  const col = vec3(0.0055, 0.0062, 0.0095).mul(grain.mul(0.45).add(0.76)).toVar();
+  const stageWash = exp(dot(xz, xz).negate().div(3200.0)).mul(0.014);
+  const col = vec3(0.017, 0.019, 0.026).add(vec3(0.010, 0.011, 0.016).mul(stageWash.mul(40.0)))
+    .mul(grain.mul(0.35).add(0.82)).toVar();
 
   const kx = keyGlow(xz.x);
   const inBoard = step(X_MIN, xz.x).mul(step(xz.x, X_MIN + BOARD_W));
   const keyHere = clamp(ctx.sampleKey(vec2(kx, 0.5)).r, 0.0, 1.0).mul(inBoard);
 
-  // Exact floor-plane (plate z = 0) elliptical intersection pools for all 6 overhead beams.
+  // Exact floor-plane (plate z = 0) elliptical intersection pools for all 6 narrow beam cones.
   const pPlate = vec3(xz.x, xz.y.negate(), 0.0);
   const poolSum = vec3(0.0).toVar();
   const warmTint = vec3(0.95, 0.80, 0.62);
@@ -114,49 +118,63 @@ function buildStageFloor(ctx, u) {
     const axis = vec3(dx / len, dy / len, dz / len);
     const v = pPlate.sub(vec3(s.lx, s.ly, s.lz));
     const proj = dot(v, axis);
-    const rCone = mix(float(BEAM_TOP_R), float(BEAM_BOT_R), clamp(proj.div(len), 0.0, 1.2));
+    const rCone = mix(float(BEAM_TOP_R), float(BEAM_BOT_R), clamp(proj.div(len), 0.0, 1.15));
     const rad = length(v.sub(axis.mul(proj))).div(max(rCone, 0.1));
 
-    const colWeight = exp(xz.x.sub(s.ax).mul(xz.x.sub(s.ax)).negate().div(42.0)).mul(keyHere);
-    const spot = exp(rad.mul(rad).negate().mul(float(1.85).add(colWeight.mul(1.65)))).mul(smoothstep(1.38, 0.25, rad));
-    poolSum.addAssign(mix(warmTint, coolTint, s.colMix).mul(spot).mul(float(0.068).add(energy.mul(0.065)).add(colWeight.mul(0.24))));
+    // Crisp bounded ellipse per lamp with clear dark gaps between neighbours (rBot=2.65 vs 8.0 spacing).
+    const colWeight = exp(xz.x.sub(s.ax).mul(xz.x.sub(s.ax)).negate().div(14.0)).mul(keyHere);
+    const tight = float(2.35).add(colWeight.mul(1.8));
+    const spot = exp(rad.mul(rad).negate().mul(tight)).mul(smoothstep(1.16, 0.18, rad));
+    poolSum.addAssign(mix(warmTint, coolTint, s.colMix).mul(spot).mul(float(0.185).add(energy.mul(0.11)).add(colWeight.mul(0.28))));
   }
 
-  col.addAssign(poolSum.mul(grain.mul(0.35).add(0.80)).mul(fresnel.mul(0.55).add(0.65)));
+  col.addAssign(poolSum.mul(grain.mul(0.28).add(0.86)).mul(fresnel.mul(0.32).add(0.82)));
 
-  // Subtle anisotropic floor reflection streaks aligned to active keys.
-  const reflFade = exp(abs(xz.y.add(2.0)).mul(-0.075));
-  col.addAssign(mix(warmTint, coolTint, kx).mul(keyHere).mul(reflFade).mul(grain.mul(0.5).add(0.5)).mul(fresnel.mul(0.09).add(0.045)));
+  // Subtle floor reflection streaks aligned to active keys.
+  const reflFade = exp(abs(xz.y.add(5.0)).mul(-0.075));
+  col.addAssign(mix(warmTint, coolTint, kx).mul(keyHere).mul(reflFade).mul(grain.mul(0.45).add(0.55)).mul(fresnel.mul(0.10).add(0.05)));
 
   // Soft horizon fog dissolution into BACKDROPS.stage.fog (no straight floor edge at any preset).
-  const horizonHaze = clamp(smoothstep(62.0, 235.0, fogDepth).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.8).mul(0.58)), 0.0, 1.0);
+  const horizonHaze = clamp(smoothstep(65.0, 235.0, fogDepth).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.8).mul(0.55)), 0.0, 1.0);
   col.assign(mix(col, fogLin, horizonHaze.mul(0.88)));
   return ctx.finish(col);
 }
 
-/** Dark matte rigging material for overhead truss bars and spotlight housings. */
-function buildRigFragment(_ctx, u) {
-  const V = normalize(cameraPosition.sub(positionWorld));
+/** Subtle dark concert-hall back & side walls fading softly into room fog so corners stay enclosed. */
+function buildWallFragment(_ctx, u) {
   const fogDepth = negate(positionView.z);
-  const rim = pow(clamp(float(1.0).sub(abs(V.y)), 0.0, 1.0), 2.0).mul(0.012);
-  const rigCol = vec3(0.008, 0.009, 0.014).add(vec3(0.025, 0.028, 0.040).mul(rim));
-  const haze = smoothstep(55.0, 190.0, fogDepth).mul(0.32);
-  return vec4(toSRGB(toneFit(mix(rigCol, vec3(...hexToSceneLinear(BACKDROPS.stage.fog)), haze), u.uExposure)), 1.0);
+  const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
+  const rib = sin(positionWorld.x.mul(0.95).add(positionWorld.z.mul(0.95))).mul(0.5).add(0.5);
+  const heightGrad = smoothstep(-8.5, 42.0, positionWorld.y);
+  const baseWall = mix(vec3(0.022, 0.024, 0.032), vec3(0.012, 0.014, 0.021), heightGrad).add(vec3(0.004, 0.005, 0.007).mul(rib));
+  const haze = smoothstep(55.0, 175.0, fogDepth).mul(0.62);
+  return vec4(toSRGB(toneFit(mix(baseWall, fogLin, haze), u.uExposure)), 1.0);
 }
 
-/** Small emissive spotlight lens faces glowing gently at the mouth of each housing. */
+/** Dimmed low-contrast overhead rigging so truss & lamp heads stay quiet behind the sheet panel. */
+function buildRigFragment(_ctx, u) {
+  const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
+  // Soft atmospheric veil keeps the truss low-contrast behind the translucent sheet music.
+  const rigCol = mix(vec3(0.018, 0.020, 0.028), fogLin.mul(0.62), 0.58);
+  return vec4(toSRGB(toneFit(rigCol, u.uExposure)), 1.0);
+}
+
+/** Small emissive spotlight lenses glowing cleanly at the mouth of each overhead lamp head. */
 function buildLensFragment(ctx, u, vUvNode = uv(), vColMixNode = float(0.5)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
-  const disc = smoothstep(1.0, 0.15, r2);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vColMixNode);
-  const lensLin = mix(tint.mul(0.95), vec3(1.55, 1.48, 1.42), smoothstep(0.55, 0.0, r2).mul(0.75))
-    .mul(float(0.85).add(energy.mul(0.85)));
+  const lensLin = mix(tint.mul(1.15), vec3(1.85, 1.78, 1.72), smoothstep(0.55, 0.0, r2).mul(0.75))
+    .mul(float(0.95).add(energy.mul(0.75)));
   return vec4(toSRGB(toneFit(lensLin, u.uExposure)), 1.0);
 }
 
-/** Additive volumetric beam cone fragment shader: narrows & brightens on uKeyTexture, lifts on uEnergy. */
+/**
+ * Discrete volumetric beam cones: soft luminous core + Fresnel-shaped defined rim edge
+ * where the cone turns away from the camera, bright peak near lens (>= 2.5x haze),
+ * decaying smoothly into the floor pool, narrowing & brightening on uKeyTexture.
+ */
 function buildBeamFragment(ctx, u, vNormal = vec3(0, 0, 1), vBeamData = vec4(0.5, 0.5, 0.5, 0.0)) {
   const along = clamp(vBeamData.x, 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -165,44 +183,58 @@ function buildBeamFragment(ctx, u, vNormal = vec3(0, 0, 1), vBeamData = vec4(0.5
   const N = normalize(vNormal);
   const V = normalize(cameraPosition.sub(positionWorld));
   const facing = clamp(abs(dot(N, V)), 0.0, 1.0);
-  // Active keys in this beam's column narrow the luminous core and brighten the shaft.
-  const edgeSoft = pow(facing, float(1.75).add(keyV.mul(3.4)));
-  const lensFade = smoothstep(0.0, 0.05, along);
-  const heightFalloff = exp(along.negate().mul(1.55)).mul(0.82).add(0.18);
-  const floorTouch = smoothstep(1.04, 0.90, along);
+
+  // Soft interior shaft core + Fresnel-shaped bright cone rim defining each discrete light shaft.
+  const core = pow(facing, float(1.45).add(keyV.mul(3.0))).mul(0.68);
+  const rim = pow(float(1.0).sub(facing), 2.1).mul(smoothstep(0.02, 0.24, facing)).mul(0.92);
+  const profile = core.add(rim).mul(smoothstep(0.0, 0.10, facing));
+
+  const lensFade = smoothstep(0.0, 0.035, along);
+  // Strong brightness peak right below the lens decaying gently down to the floor pool.
+  const lensPeak = exp(along.negate().mul(4.5)).mul(1.35);
+  const shaftFalloff = exp(along.negate().mul(1.25)).mul(0.62).add(0.22);
+  const floorTouch = smoothstep(1.04, 0.93, along);
 
   const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vBeamData.z);
-  const intensity = edgeSoft.mul(lensFade).mul(heightFalloff).mul(floorTouch)
-    .mul(float(0.076).add(energy.mul(0.082)).add(keyV.mul(0.22)));
-  const alpha = clamp(edgeSoft.mul(lensFade).mul(floorTouch).mul(float(0.44).add(energy.mul(0.26)).add(keyV.mul(0.38))), 0.0, 1.0);
+  const intensity = profile.mul(lensFade).mul(lensPeak.add(shaftFalloff)).mul(floorTouch)
+    .mul(float(0.26).add(energy.mul(0.18)).add(keyV.mul(0.42)));
+  const alpha = clamp(profile.mul(lensFade).mul(floorTouch).mul(float(0.62).add(energy.mul(0.20)).add(keyV.mul(0.24))), 0.0, 1.0);
   return vec4(toSRGB(toneFit(tint.mul(intensity), u.uExposure)), alpha);
 }
 
 /** Low drifting stage-floor haze billboard fragment shader (1 fbm call). */
 function buildHazeFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0, 1.0, 0.5)) {
   const p = vUvNode.sub(0.5).mul(2.0);
-  const disc = pow(clamp(float(1.0).sub(dot(p, p)), 0.0, 1.0), 1.75);
+  const disc = pow(clamp(float(1.0).sub(dot(p, p)), 0.0, 1.0), 1.8);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const wisp = smoothstep(0.22, 0.82, ctx.fbm(vUvNode.mul(2.1).add(vec2(vMetaNode.x, vMetaNode.x.mul(0.63)))));
+  const wisp = smoothstep(0.24, 0.82, ctx.fbm(vUvNode.mul(2.1).add(vec2(vMetaNode.x, vMetaNode.x.mul(0.63)))));
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
   const beamTint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vMetaNode.w);
-  const hazeLin = mix(fogLin.mul(0.16), beamTint.mul(0.085), float(0.25).add(energy.mul(0.40))).mul(float(0.65).add(energy.mul(0.75)));
+  const hazeLin = mix(fogLin.mul(0.18), beamTint.mul(0.095), float(0.28).add(energy.mul(0.38))).mul(float(0.62).add(energy.mul(0.75)));
   const fin = ctx.finish(hazeLin);
-  const alpha = clamp(disc.mul(wisp).mul(vMetaNode.y).mul(vMetaNode.z).mul(float(0.14).add(energy.mul(0.16))), 0.0, 1.0);
+  const alpha = clamp(disc.mul(wisp).mul(vMetaNode.y).mul(vMetaNode.z).mul(float(0.11).add(energy.mul(0.14))), 0.0, 1.0);
   return vec4(fin.rgb, alpha);
 }
 
-/** Instanced overhead dark truss rig behind and above the piano. */
+function createWallsMesh(material) {
+  const panels = [[0, 108, 22, 220, 2.0, 56], [-96, 26, 22, 2.0, 175, 56], [96, 26, 22, 2.0, 175, 56]];
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, panels.length);
+  mesh.name = 'stage:walls'; mesh.renderOrder = 0; mesh.frustumCulled = false;
+  const m = new THREE.Matrix4(); const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3(); const scl = new THREE.Vector3();
+  for (let i = 0; i < panels.length; i++) {
+    const [x, y, z, sx, sy, sz] = panels[i];
+    mesh.setMatrixAt(i, m.compose(pos.set(x, y, z), q, scl.set(sx, sy, sz)));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
 function createTrussMesh(material) {
   const bars = [
-    [0, LAMP_Y, LAMP_Z + 1.4, 56, 0.45, 0.45],
-    [0, LAMP_Y, LAMP_Z + 2.8, 56, 0.45, 0.45],
-    [0, LAMP_Y + 1.4, LAMP_Z + 1.4, 56, 0.40, 0.40],
-    [0, LAMP_Y + 1.4, LAMP_Z + 2.8, 56, 0.40, 0.40],
-    [-25, LAMP_Y + 0.7, LAMP_Z + 2.1, 0.35, 1.8, 1.8],
-    [-8.5, LAMP_Y + 0.7, LAMP_Z + 2.1, 0.35, 1.8, 1.8],
-    [8.5, LAMP_Y + 0.7, LAMP_Z + 2.1, 0.35, 1.8, 1.8],
-    [25, LAMP_Y + 0.7, LAMP_Z + 2.1, 0.35, 1.8, 1.8],
+    [0, LAMP_Y, LAMP_Z + 1.2, 42, 0.24, 0.24], [0, LAMP_Y, LAMP_Z + 2.2, 42, 0.24, 0.24],
+    [0, LAMP_Y + 1.0, LAMP_Z + 1.7, 42, 0.22, 0.22], [-19, LAMP_Y + 0.5, LAMP_Z + 1.7, 0.22, 1.1, 1.2],
+    [0, LAMP_Y + 0.5, LAMP_Z + 1.7, 0.22, 1.1, 1.2], [19, LAMP_Y + 0.5, LAMP_Z + 1.7, 0.22, 1.1, 1.2],
   ];
   const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, bars.length);
   mesh.name = 'stage:truss'; mesh.renderOrder = 2; mesh.frustumCulled = false;
@@ -210,8 +242,7 @@ function createTrussMesh(material) {
   const pos = new THREE.Vector3(); const scl = new THREE.Vector3();
   for (let i = 0; i < bars.length; i++) {
     const [x, y, z, sx, sy, sz] = bars[i];
-    m.compose(pos.set(x, y, z), q, scl.set(sx, sy, sz));
-    mesh.setMatrixAt(i, m);
+    mesh.setMatrixAt(i, m.compose(pos.set(x, y, z), q, scl.set(sx, sy, sz)));
   }
   mesh.instanceMatrix.needsUpdate = true;
   return mesh;
@@ -220,8 +251,8 @@ function createTrussMesh(material) {
 /** Instanced dark lamp housings and emissive lenses oriented along each beam axis. */
 function createLampAndLensMeshes(lampIndices, rigMat, lensMat) {
   const count = lampIndices.length;
-  const lampGeo = new THREE.CylinderGeometry(0.68, 0.88, 2.2, 12, 1);
-  const lensGeo = new THREE.SphereGeometry(0.52, 10, 6);
+  const lampGeo = new THREE.CylinderGeometry(0.56, 0.72, 1.85, 12, 1);
+  const lensGeo = new THREE.SphereGeometry(0.48, 10, 6);
   const colMixArr = new Float32Array(count);
   const lamps = new THREE.InstancedMesh(lampGeo, rigMat, count);
   lamps.name = 'stage:lamps'; lamps.renderOrder = 2; lamps.frustumCulled = false;
@@ -235,9 +266,9 @@ function createLampAndLensMeshes(lampIndices, rigMat, lensMat) {
     const s = LAMP_SPECS[lampIndices[i]];
     dir.set(s.ax - s.lx, s.ay - s.ly, -s.lz).normalize();
     q.setFromUnitVectors(upY, dir);
-    lamps.setMatrixAt(i, m.compose(pos.set(s.lx - dir.x * 0.9, s.ly - dir.y * 0.9, s.lz - dir.z * 0.9), q, scl));
+    lamps.setMatrixAt(i, m.compose(pos.set(s.lx - dir.x * 0.85, s.ly - dir.y * 0.85, s.lz - dir.z * 0.85), q, scl));
     q.setFromUnitVectors(zAxis, dir);
-    lenses.setMatrixAt(i, m.compose(pos.set(s.lx + dir.x * 0.18, s.ly + dir.y * 0.18, s.lz + dir.z * 0.18), q, scl));
+    lenses.setMatrixAt(i, m.compose(pos.set(s.lx + dir.x * 0.14, s.ly + dir.y * 0.14, s.lz + dir.z * 0.14), q, scl));
     colMixArr[i] = s.colMix;
   }
   lamps.instanceMatrix.needsUpdate = true;
@@ -246,7 +277,6 @@ function createLampAndLensMeshes(lampIndices, rigMat, lensMat) {
   return { lamps, lenses };
 }
 
-/** Shared additive volumetric beam node material extending cones cleanly into the stage floor. */
 function createBeamMaterial(u) {
   const vNormal = varying(vec3(0, 0, 1), 'vBeamNormal');
   const vBeamData = varying(vec4(0.5, 0.5, 0.5, 0.0), 'vBeamData');
@@ -260,34 +290,27 @@ function createBeamMaterial(u) {
     const aMeta = attribute('aBeamMeta', 'vec4');
     const along = float(0.5).sub(positionLocal.y).mul(1.03);
     const axis = aTarget.xyz.sub(aOrigin.xyz);
-    const axisDir = normalize(axis);
-    const sideU = normalize(cross(axisDir, vec3(0.0, 1.0, 0.0)));
-    const sideV = normalize(cross(axisDir, sideU));
-    const rad = mix(aOrigin.w, aTarget.w, along);
+    const sideU = normalize(cross(normalize(axis), vec3(0.0, 1.0, 0.0)));
+    const sideV = normalize(cross(normalize(axis), sideU));
     const radialVec = sideU.mul(positionLocal.x).add(sideV.mul(positionLocal.z));
-    const platePos = aOrigin.xyz.add(axis.mul(along)).add(radialVec.mul(rad));
     const nPlate = normalize(radialVec);
     vNormal.assign(normalize(vec3(nPlate.x, nPlate.z, nPlate.y.negate())));
     vBeamData.assign(vec4(along, aMeta.x, aMeta.y, 0.0));
-    return platePos;
+    return aOrigin.xyz.add(axis.mul(along)).add(radialVec.mul(mix(aOrigin.w, aTarget.w, along)));
   })();
   mat.colorNode = Fn(() => buildBeamFragment(createContext(u, false), u, vNormal, vBeamData))();
   return mat;
 }
 
-/** Instanced open-ended volumetric beam cones aligned to every active lamp. */
 function createBeamsMesh(lampIndices, radialSegs, material) {
   const count = lampIndices.length;
   const geo = new THREE.CylinderGeometry(1, 1, 1, radialSegs, 1, true);
-  const origArr = new Float32Array(count * 4);
-  const targArr = new Float32Array(count * 4);
-  const metaArr = new Float32Array(count * 4);
+  const origArr = new Float32Array(count * 4); const targArr = new Float32Array(count * 4); const metaArr = new Float32Array(count * 4);
   const mesh = new THREE.InstancedMesh(geo, material, count);
   mesh.name = 'stage:beams'; mesh.renderOrder = 4; mesh.frustumCulled = false;
   const idMat = new THREE.Matrix4();
   for (let i = 0; i < count; i++) {
-    const s = LAMP_SPECS[lampIndices[i]];
-    const o = i * 4;
+    const s = LAMP_SPECS[lampIndices[i]]; const o = i * 4;
     origArr.set([s.lx, s.ly, s.lz, BEAM_TOP_R], o);
     targArr.set([s.ax, s.ay, 0.0, BEAM_BOT_R], o);
     metaArr.set([s.keyU, s.colMix, 0, 0], o);
@@ -300,29 +323,21 @@ function createBeamsMesh(lampIndices, radialSegs, material) {
   return mesh;
 }
 
-/** Low floor-haze billboard material drifting with WIND and lifting with uEnergy. */
 function createHazeMaterial(u) {
   const vUv = varying(uv(), 'vStageHazeUv');
   const vMeta = varying(vec4(0.5, 1.0, 1.0, 0.5), 'vStageHazeMeta');
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true, depthWrite: false, depthTest: true, fog: false, toneMapped: false, lights: false,
-  });
+  const mat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: true, fog: false, toneMapped: false, lights: false });
   mat.positionNode = Fn(() => {
-    const aPos = attribute('aHazePos', 'vec4');
-    const aMeta = attribute('aHazeMeta', 'vec4');
+    const aPos = attribute('aHazePos', 'vec4'); const aMeta = attribute('aHazeMeta', 'vec4');
     const energy = clamp(u.uEnergy, 0.0, 1.0);
-    const windW = normalize(u.uWind);
-    const windPlate = vec2(windW.x, windW.y.negate());
-    const span = aMeta.w;
-    const halfSpan = span.mul(0.5);
-    const drift = u.uTime.mul(aMeta.x);
+    const windW = normalize(u.uWind); const windPlate = vec2(windW.x, windW.y.negate());
+    const span = aMeta.w; const halfSpan = span.mul(0.5); const drift = u.uTime.mul(aMeta.x);
     const wx = mod(aPos.x.add(drift.mul(windPlate.x)).add(halfSpan), span).sub(halfSpan);
     const wy = mod(aPos.y.add(drift.mul(windPlate.y)).add(halfSpan), span).sub(halfSpan);
     const wrapFade = smoothstep(halfSpan, halfSpan.mul(0.72), abs(wx)).mul(smoothstep(halfSpan, halfSpan.mul(0.72), abs(wy)));
     const lift = aPos.z.add(energy.mul(2.4)).add(sin(u.uTime.mul(0.6).add(aMeta.y)).mul(0.45));
     const basis = billboardBasisPlate();
-    vUv.assign(uv());
-    vMeta.assign(vec4(aMeta.y, aMeta.z, wrapFade, clamp(wx.add(32.0).div(64.0), 0.0, 1.0)));
+    vUv.assign(uv()); vMeta.assign(vec4(aMeta.y, aMeta.z, wrapFade, clamp(wx.add(32.0).div(64.0), 0.0, 1.0)));
     return vec3(wx, wy, lift).add(basis.right.mul(positionLocal.x.mul(aPos.w))).add(basis.up.mul(positionLocal.y.mul(aPos.w.mul(0.48))));
   })();
   mat.colorNode = Fn(() => buildHazeFragment(createContext(u, false), u, vUv, vMeta))();
@@ -331,10 +346,8 @@ function createHazeMaterial(u) {
 
 function createHazeMesh(count, material) {
   const geo = new THREE.PlaneGeometry(1, 1);
-  const posArr = new Float32Array(count * 4);
-  const metaArr = new Float32Array(count * 4);
-  const rand = makeRng(5107);
-  const span = 140;
+  const posArr = new Float32Array(count * 4); const metaArr = new Float32Array(count * 4);
+  const rand = makeRng(5107); const span = 140;
   const mesh = new THREE.InstancedMesh(geo, material, count);
   mesh.name = 'stage:haze'; mesh.userData.isParticles = true; mesh.renderOrder = 3; mesh.frustumCulled = false;
   const idMat = new THREE.Matrix4();
@@ -358,7 +371,7 @@ export class StageWorld extends World {
 
   constructor(options = {}) {
     super(options);
-    this._floorMat = this._rigMat = this._lensMat = this._beamMat = this._hazeMat = null;
+    this._floorMat = this._wallMat = this._rigMat = this._lensMat = this._beamMat = this._hazeMat = null;
     this._floorMesh = null;
     this._tierMeshes = [];
     this._builtTier = -1;
@@ -370,18 +383,16 @@ export class StageWorld extends World {
     frame.add(createSkyDomeMesh('stage:sky', SKY_RADIUS, buildStageSky, this.uniforms));
     this._floorMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._floorMat.colorNode = Fn(() => buildStageFloor(createContext(this.uniforms, false), this.uniforms))();
+    this._wallMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
+    this._wallMat.colorNode = Fn(() => buildWallFragment(createContext(this.uniforms, false), this.uniforms))();
     this._rigMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._rigMat.colorNode = Fn(() => buildRigFragment(createContext(this.uniforms, false), this.uniforms))();
-
-    const vLensUv = varying(uv(), 'vStageLensUv');
-    const vLensMix = varying(float(0.5), 'vStageLensMix');
+    const vLensUv = varying(uv(), 'vStageLensUv'); const vLensMix = varying(float(0.5), 'vStageLensMix');
     this._lensMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._lensMat.positionNode = Fn(() => { vLensUv.assign(uv()); vLensMix.assign(attribute('aLensMix', 'float')); return positionLocal; })();
     this._lensMat.colorNode = Fn(() => buildLensFragment(createContext(this.uniforms, false), this.uniforms, vLensUv, vLensMix))();
-
-    this._beamMat = createBeamMaterial(this.uniforms);
-    this._hazeMat = createHazeMaterial(this.uniforms);
-    frame.add(createTrussMesh(this._rigMat));
+    this._beamMat = createBeamMaterial(this.uniforms); this._hazeMat = createHazeMaterial(this.uniforms);
+    frame.add(createWallsMesh(this._wallMat)); frame.add(createTrussMesh(this._rigMat));
     this._rebuildTierContent(this._tier);
   }
 
@@ -422,11 +433,11 @@ export class StageWorld extends World {
 
   /** Zero-allocation per-frame hook (GPU haze drift, beam narrowing & pools track uniforms directly). */
   update(_dt, _ctx) {}
-  usage() { return measureBuilders([buildStageSky, buildStageFloor, buildRigFragment, buildLensFragment, buildBeamFragment, buildHazeFragment], this.uniforms); }
+  usage() { return measureBuilders([buildStageSky, buildStageFloor, buildWallFragment, buildRigFragment, buildLensFragment, buildBeamFragment, buildHazeFragment], this.uniforms); }
   cost() { return this.usage().cost; }
   dispose() {
     this._floorMesh = null; this._tierMeshes.length = 0;
-    this._floorMat = this._rigMat = this._lensMat = this._beamMat = this._hazeMat = null;
+    this._floorMat = this._wallMat = this._rigMat = this._lensMat = this._beamMat = this._hazeMat = null;
     this._builtTier = -1;
     super.dispose();
   }
