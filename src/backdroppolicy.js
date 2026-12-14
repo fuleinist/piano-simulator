@@ -367,20 +367,20 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 0,
   }),
   stars: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the starfield plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
+    /** 3D cosmos: night sky dome, 3 star shells, Milky Way ribbon, and nebula billboards. */
+    objects: 20,
+    /** Upper bound across sky dome, star shells, Milky Way, and nebula billboards at tier 0. */
+    triangles: 40000,
+    /** No particle systems. */
     particles: 0,
   }),
   dunes: Object.freeze({
-    /** Plate quad mesh. */
-    objects: 1,
-    /** Two triangles forming the dunes plate. */
-    triangles: 2,
-    /** No particles on the plate world. */
-    particles: 0,
+    /** 3D desert: sky dome, sun disc, displaced heightfield terrain, and instanced dust motes. */
+    objects: 40,
+    /** Upper bound across sky dome, sun disc, heightfield terrain, and dust motes at tier 0. */
+    triangles: 120000,
+    /** Wind-blown dust motes near dune crests. */
+    particles: 1024,
   }),
   impasto: Object.freeze({
     /** Plate quad mesh. */

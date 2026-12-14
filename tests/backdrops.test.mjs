@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -151,8 +151,8 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('off'), { fbm: 0, vnoise: 0, loops: 0, textures: 0 });
   assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 3, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
+  assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 5, vnoise: 0, loops: 0, textures: 0 });
   assert.deepEqual(costOf('swirl'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 1, textures: 2 });
@@ -188,7 +188,8 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
         const measured = world.budget();
         assert.ok(measured.objects > 1, `${id} tier ${tier} has multiple 3D objects`);
         assert.ok(measured.triangles > 2, `${id} tier ${tier} has 3D geometry triangles`);
-        assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
+        if (id === 'dunes') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
+        else assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
         assert.equal(fitsBudget(id, measured), true, `${id} tier ${tier} measured budget fits policy`);
       }
     } else {
@@ -259,6 +260,38 @@ test('clouds and ocean setTier() change real geometry work and dispose swapped r
   assert.ok(w0 > w1 && w1 > w2, 'ocean wave count decreases across tiers');
   assert.ok(o0.triangles > o1.triangles && o1.triangles > o2.triangles, 'ocean water triangles decrease across tiers');
   ocean.dispose();
+
+  // Stars: tier 2 drops far star shell and nebula; budget matches instanced triangle arithmetic.
+  const stars = buildHeadlessWorld('stars', u);
+  const s0 = stars.budget();
+  let s0Manual = 0;
+  stars.group.traverse((o) => {
+    if (o.isInstancedMesh) s0Manual += (o.geometry.index.count / 3) * o.count;
+    else if (o.isMesh) s0Manual += o.geometry.index.count / 3;
+  });
+  assert.equal(s0.triangles, s0Manual, 'stars budget multiplies InstancedMesh by count');
+  stars.setTier(2);
+  const s2 = stars.budget();
+  const s2Names = [];
+  stars.group.traverse((o) => { if (o.name) s2Names.push(o.name); });
+  assert.ok(!s2Names.some((n) => n.includes(':far') || n.includes(':nebula:')), 'stars tier 2 drops far shell and nebula');
+  assert.ok(s2.triangles < s0.triangles && s2.objects < s0.objects, 'stars tier 2 drops geometry work');
+  stars.dispose();
+
+  // Dunes: tier 2 halves terrain segments (quarter tris) and dust mote count; budget matches instanced arithmetic.
+  const dunes = buildHeadlessWorld('dunes', u);
+  const d0 = dunes.budget();
+  let d0Manual = 0;
+  dunes.group.traverse((o) => {
+    if (o.isInstancedMesh) d0Manual += (o.geometry.index.count / 3) * o.count;
+    else if (o.isMesh) d0Manual += o.geometry.index.count / 3;
+  });
+  assert.equal(d0.triangles, d0Manual, 'dunes budget multiplies InstancedMesh by count');
+  dunes.setTier(2);
+  const d2 = dunes.budget();
+  assert.equal(d2.particles * 2, d0.particles, 'dunes tier 2 halves dust mote count');
+  assert.ok(d2.triangles < d0.triangles / 3, 'dunes tier 2 halves terrain segment count');
+  dunes.dispose();
 });
 
 test('dispose() empties the group and is safe to call twice without freeing shared textures', () => {
@@ -286,7 +319,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     clouds: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     ocean: ['uEnergy', 'uKeyTexture'],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
-    dunes: ['uEnergy', 'uSustain'],
+    dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance'],
     swirl: ['uSustain', 'uKeyTexture'],
     stage: ['uEnergy', 'uKeyTexture'],
