@@ -146,16 +146,127 @@ export function lightPeak(effect, velocity) {
   return p.light * (0.55 + 0.45 * unit(velocity));
 }
 
-/** A small deterministic random generator, so a seed replays a burst. */
-function rng(seed) {
-  let a = (Math.imul(seed | 0, 0x9e3779b1) ^ 0x85ebca6b) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** Module-level RNG state for zero-allocation burst emission. */
+let _rngState = 0;
+
+function nextRand() {
+  _rngState = (_rngState + 0x6d2b79f5) >>> 0;
+  let t = _rngState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function betweenRand(range) {
+  return range[0] + (range[1] - range[0]) * nextRand();
+}
+
+// Reused descriptor objects populated in place by emitBurst so hot-path
+// callers copy fields directly into typed arrays with zero allocations.
+const SCRATCH_POINT = {
+  kind: 'point',
+  x: 0,
+  y: 0,
+  z: 0,
+  vx: 0,
+  vy: 0,
+  vz: 0,
+  drag: 0,
+  life: 0,
+  delay: 0,
+  size: 0,
+  grow: 0,
+  angle: 0,
+  spin: 0,
+  tone0: 0,
+  tone1: 0,
+  alpha: 0,
+  alphaRise: 0,
+  wanderAmp: 0,
+  wanderFreq: 0,
+  wanderPhase: 0,
+  blinkFreq: 0,
+  blinkPhase: 0,
+};
+
+const SCRATCH_GLOW = {
+  kind: 'glow',
+  x: 0,
+  y: 0,
+  z: 0,
+  life: 0,
+  delay: 0,
+  r0: 0,
+  r1: 0,
+  alpha: 0,
+};
+
+/**
+ * Emit the particles of one strike into callbacks with zero JS allocations.
+ *
+ * The descriptors passed to `onPoint` and `onGlow` are reused module-level
+ * objects; callers must copy out any fields they need before returning.
+ */
+export function emitBurst(effect, midi, velocity = 0.8, seed = 1, onPoint = null, onGlow = null) {
+  const p = FX_PARAMS[effect];
+  if (!p) return;
+  const v = unit(velocity);
+  const atX = keyX(midi);
+  const atY = keyTopY(midi);
+  const atZ = keyFxZ();
+
+  if (onPoint) {
+    const prevState = _rngState;
+    const s = seed * 7919 + midi * 31 + 7;
+    _rngState = (Math.imul(s | 0, 0x9e3779b1) ^ 0x85ebca6b) >>> 0;
+    const count = Math.round(betweenRand(p.points) * (0.7 + 0.3 * v));
+    const pt = SCRATCH_POINT;
+    for (let i = 0; i < count; i++) {
+      const angle = nextRand() * Math.PI * 2;
+      const speed = p.spread * (0.3 + 0.7 * nextRand()) * (0.7 + 0.3 * v);
+      pt.kind = 'point';
+      pt.x = atX + (nextRand() - 0.5) * 0.3;
+      pt.y = atY + 0.06;
+      pt.z = atZ + (nextRand() - 0.5) * 0.2;
+      pt.vx = Math.cos(angle) * speed;
+      pt.vy = betweenRand(p.rise) * (0.7 + 0.3 * v);
+      pt.vz = Math.sin(angle) * speed;
+      pt.drag = p.drag;
+      pt.life = betweenRand(p.life);
+      pt.delay = 0;
+      pt.size = betweenRand(p.size) * (0.7 + 0.3 * v);
+      pt.grow = betweenRand(p.grow);
+      pt.angle = nextRand() * Math.PI * 2;
+      pt.spin = betweenRand(p.spin);
+      pt.tone0 = p.tone0;
+      pt.tone1 = p.tone1;
+      pt.alpha = p.alpha;
+      pt.alphaRise = p.alphaRise;
+      pt.wanderAmp = p.wander ? p.wander * (0.5 + nextRand()) : 0;
+      pt.wanderFreq = 1.5 + nextRand() * 2;
+      pt.wanderPhase = nextRand() * Math.PI * 2;
+      pt.blinkFreq = p.blink ? betweenRand(p.blink) : 0;
+      pt.blinkPhase = nextRand() * Math.PI * 2;
+      onPoint(pt);
+    }
+    _rngState = prevState;
+  }
+
+  // One soft pool of light on the key top. It spreads over the struck key and
+  // its neighbours, so the effect reads from straight above.
+  if (p.glow && onGlow) {
+    const gl = SCRATCH_GLOW;
+    gl.kind = 'glow';
+    gl.x = atX;
+    gl.y = atY + 0.02;
+    gl.z = atZ;
+    gl.life = p.glow.life;
+    gl.delay = 0;
+    gl.r0 = p.glow.r0;
+    gl.r1 = p.glow.r1 * (0.8 + 0.3 * v);
+    gl.alpha = p.glow.alpha * (0.7 + 0.3 * v);
+    onGlow(gl);
+  }
 }
 
 /**
@@ -173,61 +284,13 @@ function rng(seed) {
  * @returns {{points: object[], glows: object[]}}
  */
 export function burstFor(effect, midi, velocity = 0.8, seed = 1) {
-  const p = FX_PARAMS[effect];
-  if (!p) return { points: [], glows: [] };
-  const v = unit(velocity);
-  const r = rng(seed * 7919 + midi * 31 + 7);
-  const at = fxPoint(midi);
-  const between = ([a, b]) => a + (b - a) * r();
-  const count = Math.round(between(p.points) * (0.7 + 0.3 * v));
-
   const points = [];
-  for (let i = 0; i < count; i++) {
-    const angle = r() * Math.PI * 2;
-    const speed = p.spread * (0.3 + 0.7 * r()) * (0.7 + 0.3 * v);
-    points.push({
-      kind: 'point',
-      x: at.x + (r() - 0.5) * 0.3,
-      y: at.y + 0.06,
-      z: at.z + (r() - 0.5) * 0.2,
-      vx: Math.cos(angle) * speed,
-      vy: between(p.rise) * (0.7 + 0.3 * v),
-      vz: Math.sin(angle) * speed,
-      drag: p.drag,
-      life: between(p.life),
-      delay: 0,
-      size: between(p.size) * (0.7 + 0.3 * v),
-      grow: between(p.grow),
-      angle: r() * Math.PI * 2,
-      spin: between(p.spin),
-      tone0: p.tone0,
-      tone1: p.tone1,
-      alpha: p.alpha,
-      alphaRise: p.alphaRise,
-      wanderAmp: p.wander ? p.wander * (0.5 + r()) : 0,
-      wanderFreq: 1.5 + r() * 2,
-      wanderPhase: r() * Math.PI * 2,
-      blinkFreq: p.blink ? between(p.blink) : 0,
-      blinkPhase: r() * Math.PI * 2,
-    });
-  }
-
-  // One soft pool of light on the key top. It spreads over the struck key and
-  // its neighbours, so the effect reads from straight above.
   const glows = [];
-  if (p.glow) {
-    glows.push({
-      kind: 'glow',
-      x: at.x,
-      y: at.y + 0.02,
-      z: at.z,
-      life: p.glow.life,
-      delay: 0,
-      r0: p.glow.r0,
-      r1: p.glow.r1 * (0.8 + 0.3 * v),
-      alpha: p.glow.alpha * (0.7 + 0.3 * v),
-    });
-  }
+  emitBurst(
+    effect, midi, velocity, seed,
+    (pt) => points.push({ ...pt }),
+    (gl) => glows.push({ ...gl }),
+  );
   return { points, glows };
 }
 
