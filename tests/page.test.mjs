@@ -303,7 +303,10 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   // lets the stage's sky show above the horizon instead of a black band.
   assert.match(scene, /new THREE\.PerspectiveCamera\(45, 1, 0\.1, cameraFar\(\)\)/, 'the far plane no longer derives from the fog');
   assert.match(backdrop, /renderer\.setClearAlpha\(0\)/, 'the offscreen target must clear to nothing above the plate');
-  assert.match(backdrop, /transparent: true,\s*depthWrite: false/, 'the quad must let the sky show through its clear alpha');
+  assert.match(backdrop, /createCompositeMaterial\(/, 'the quad must use the TSL composite material');
+  assert.match(backdrop, /quadMaterial\.transparent = true;[\s\S]*?quadMaterial\.depthWrite = false;/, 'the quad must let the sky show through its clear alpha');
+  const backdropnodes = read('src/backdropnodes.js');
+  assert.match(backdropnodes, /transparent: true,\s*depthWrite: false/, 'the composite node material must keep transparent: true, depthWrite: false');
 });
 
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {
@@ -335,20 +338,16 @@ test('the key effects have a button per effect, a colour, and a key to cycle', (
 
 test('the effect shaders leave the instancing attributes to the renderer', () => {
   const fx = read('src/fx.js');
-  // The point sprites and the instanced glow each own a vertex shader. Neither
-  // may redeclare instanceMatrix or instanceColor: the renderer declares those
-  // on an InstancedMesh, and a second declaration fails shader compile.
-  for (const name of ['VERT', 'GLOW_VERT']) {
-    const start = fx.indexOf(`const ${name} = `);
-    assert.ok(start >= 0, `src/fx.js has no ${name} vertex shader`);
-    const open = fx.indexOf('`', start);
-    const close = fx.indexOf('`;', open + 1);
-    const vert = fx.slice(open + 1, close);
-    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceColor\b/,
-      `${name} redeclares instanceColor, which the renderer owns`);
-    assert.doesNotMatch(vert, /\battribute\b[^;]*\binstanceMatrix\b/,
-      `${name} redeclares instanceMatrix, which the renderer owns`);
-  }
+  // The instanced sprites and the instanced glow use TSL node materials instead
+  // of raw GLSL ShaderMaterials, and neither may attach or read custom
+  // instanceMatrix or instanceColor attributes that the renderer owns.
+  assert.doesNotMatch(fx, /\bShaderMaterial\b/, 'src/fx.js must not use GLSL ShaderMaterial');
+  assert.match(fx, /\bSpriteNodeMaterial\b/, 'src/fx.js must use SpriteNodeMaterial for particles');
+  assert.match(fx, /\bMeshBasicNodeMaterial\b/, 'src/fx.js must use MeshBasicNodeMaterial for glows');
+  assert.doesNotMatch(fx, /setAttribute\(\s*['"]instance(?:Color|Matrix)['"]/,
+    'src/fx.js must not overwrite instanceColor or instanceMatrix on geometry');
+  assert.doesNotMatch(fx, /attribute\(\s*['"]instance(?:Color|Matrix)['"]/,
+    'src/fx.js must not declare custom attribute() nodes for instanceColor or instanceMatrix');
 });
 
 test('the speed knob trips at 1.00x in the middle of its travel', () => {

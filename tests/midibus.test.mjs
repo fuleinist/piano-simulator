@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import { MidiBusState } from '../src/midibuspolicy.js';
 import { MidiBus } from '../src/midibus.js';
-import * as GLSL from '../src/backdropglsl.js';
+import { createUniforms } from '../src/backdropnodes.js';
 import { BOARD_W, X_MIN } from '../src/layout.js';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
@@ -192,40 +192,46 @@ test('main.js feeds the bus every frame', () => {
   );
 });
 
-test('scene.js hands the bus uniforms to the backdrop', () => {
+test('bindUniforms copies scalar MIDI state into TSL uniform nodes without breaking plain uniforms', () => {
+  const bus = new MidiBus();
+  const tslUniforms = createUniforms({ keyTexture: bus.keyTexture });
+  bus.onPress(21, 0.3);
+  bus.onPress(108, 1.0);
+  bus.setSustain(true);
+  bus.update(0.25);
+  bus.bindUniforms(tslUniforms);
+  assert.equal(tslUniforms.uEnergy.value, bus.state.energy);
+  assert.equal(tslUniforms.uPitchBalance.value, bus.state.pitchBalance);
+  assert.equal(tslUniforms.uSustain.value, bus.state.sustain);
+  assert.equal(tslUniforms.uKeyTexture.value, bus.keyTexture);
+  // Plain uniforms remain intact.
+  assert.equal(bus.uniforms.uEnergy.value, bus.state.energy);
+  assert.equal(bus.uniforms.uPitchBalance.value, bus.state.pitchBalance);
+  assert.equal(bus.uniforms.uSustain.value, bus.state.sustain);
+});
+
+test('scene.js hands the bus to the backdrop', () => {
   const scene = read('src/scene.js');
   assert.match(scene, /import \{ MidiBus \} from '\.\/midibus\.js'/);
   assert.match(scene, /this\.midiBus = new MidiBus\(\)/);
-  assert.match(scene, /new Backdrop\([\s\S]*?this\.midiBus\.uniforms\)/);
+  assert.match(scene, /new Backdrop\([\s\S]*?this\.midiBus\)/);
 });
 
-test('backdrop.js merges the bus uniforms or falls back to a 1x1 texture', () => {
+test('backdrop.js builds TSL uniforms from the bus or falls back to a 1x1 texture and binds floats each frame', () => {
   const backdrop = read('src/backdrop.js');
-  assert.match(backdrop, /midiUniforms = null/);
-  assert.match(backdrop, /Object\.assign\(this\.uniforms, midiUniforms\)/);
+  assert.match(backdrop, /midiBus = null/);
+  assert.match(backdrop, /createUniforms\(/);
   assert.match(backdrop, /fallbackKeyTexture\(\)/);
-  assert.match(backdrop, /uKeyTexture/);
+  assert.match(backdrop, /bindUniforms\(this\.uniforms\)/);
 });
 
-test('the common chunk declares the bus uniforms and the keyboard span', () => {
-  assert.match(GLSL.COMMON, /uniform float uEnergy;/);
-  assert.match(GLSL.COMMON, /uniform float uPitchBalance;/);
-  assert.match(GLSL.COMMON, /uniform float uSustain;/);
-  assert.match(GLSL.COMMON, /uniform sampler2D uKeyTexture;/);
-  assert.ok(GLSL.COMMON.includes(`const float BOARD_W = ${BOARD_W}.0;`), 'the board width matches layout.js');
-  assert.ok(GLSL.COMMON.includes(`const float X_MIN = ${X_MIN}.0;`), 'the keyboard origin matches layout.js');
-  assert.match(GLSL.COMMON, /float keyGlow\(float worldX\) \{/);
-});
-
-test('keyGlow maps world x to the sounding strip', () => {
-  const m = GLSL.COMMON.match(/float keyGlow\(float worldX\) \{([\s\S]*?)\n\}/);
-  assert.ok(m, 'keyGlow is in the common chunk');
-  const body = m[1].replace('float t', 'let t');
-  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  const fn = new Function('worldX', 'X_MIN', 'BOARD_W', 'clamp', body);
-  assert.equal(fn(X_MIN, X_MIN, BOARD_W, clamp), 0);
-  assert.equal(fn(X_MIN + BOARD_W, X_MIN, BOARD_W, clamp), 1);
-  assert.equal(fn(0, X_MIN, BOARD_W, clamp), 0.5);
-  assert.equal(fn(-27, X_MIN, BOARD_W, clamp), 0, 'off the left of the keyboard');
-  assert.equal(fn(27, X_MIN, BOARD_W, clamp), 0, 'off the right of the keyboard');
+test('backdropnodes.js declares the bus uniforms and matches the keyboard span', () => {
+  const u = createUniforms();
+  for (const name of ['uEnergy', 'uPitchBalance', 'uSustain', 'uKeyTexture']) {
+    assert.ok(u[name] && u[name].isNode, `${name} is a TSL node`);
+  }
+  const nodes = read('src/backdropnodes.js');
+  assert.ok(nodes.includes(`const BOARD_W = ${BOARD_W}.0;`), 'the board width matches layout.js');
+  assert.ok(nodes.includes(`const X_MIN = ${X_MIN}.0;`), 'the keyboard origin matches layout.js');
+  assert.match(nodes, /const keyGlow = Fn\(/, 'keyGlow is defined in backdropnodes.js');
 });

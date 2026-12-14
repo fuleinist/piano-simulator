@@ -1,5 +1,34 @@
 import * as THREE from 'three';
 import {
+  DataTexture,
+  LinearFilter,
+  MeshBasicNodeMaterial,
+  RGBAFormat,
+  SpriteNodeMaterial,
+  SRGBColorSpace,
+  UnsignedByteType,
+} from 'three/webgpu';
+import {
+  PI,
+  abs,
+  attribute,
+  clamp,
+  exp,
+  float,
+  length,
+  max,
+  pow,
+  select,
+  sin,
+  texture,
+  uniform,
+  uv,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
   FX_PARAMS, MAX_POINTS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
   LIGHT_DISTANCE, LIGHT_DECAY, LIGHT_MIN, FxSettings, emitBurst, lightPeak,
 } from './fxpolicy.js';
@@ -7,13 +36,13 @@ import { keyX, keyTopY, keyStrikeZ } from './layout.js';
 
 // The draw code for the key effects. src/fxpolicy.js describes a strike as a
 // stream of birth descriptors with no three.js, and this module writes them
-// once into per-effect ring buffers for the vertex shader to evaluate on GPU.
+// once into per-effect ring buffers for the TSL node shader to evaluate on GPU.
 //
-// The particles are textured point sprites after Bobby Roe's "Simple Particle
-// Effects" tutorial (https://github.com/bobbyroe/Simple-Particle-Effects, MIT):
-// one THREE.Points per effect, per-particle size, spin and colour curves, and
-// a fragment shader that rotates the sprite and tints it. His fire, smoke and
-// sparkle textures live in public/fx/.
+// The particles are textured instanced sprites after Bobby Roe's "Simple
+// Particle Effects" tutorial (https://github.com/bobbyroe/Simple-Particle-Effects,
+// MIT): one instanced sprite mesh per effect, per-particle size, spin and colour
+// curves, and a SpriteNodeMaterial that billboards, rotates and tints each quad.
+// His fire, smoke and sparkle textures live in public/fx/.
 //
 // The tutorial rebuilds its buffers every frame, sorts every particle by camera
 // distance, and allocates a Vector3 and a Color per particle per frame. This
@@ -21,12 +50,12 @@ import { keyX, keyTopY, keyStrikeZ } from './layout.js';
 // - Every buffer is allocated once at the pool cap and written once at spawn
 //   into a ring buffer; only the written slice uploads via addUpdateRange.
 // - Particle motion, growth, spin, blink and cooling are evaluated analytically
-//   in the vertex shader from uTime and uMainColor: update() is O(1) for points.
+//   on GPU from uTime and uMainColor: update() is O(1) for points.
 // - Burst emission and effect switching make zero JS object/array allocations.
 // - No per-frame sort. The sprites blend like paint at low alpha, where the
 //   composite order barely shows, and a sort would cost more than it saves.
-// - The point size comes from the real camera and drawing buffer, not the
-//   tutorial's fixed 30 degree field of view and window height.
+// - SpriteNodeMaterial sizeAttenuation projects each sprite's world size
+//   directly through the active camera on every preset and every resize.
 //
 // A flat soft glow still pools on the key top: from straight above a rising
 // point moves end-on and shows almost nothing, and the glow is what reads.
@@ -34,102 +63,26 @@ import { keyX, keyTopY, keyStrikeZ } from './layout.js';
 // carries the colour onto the keys and the hand above them.
 
 const WHITE = new THREE.Color(0xffffff);
+const TWO_PI = Math.PI * 2;
 
-const VERT = /* glsl */`
-  attribute vec4 aVelDrag;
-  attribute vec4 aTimeLife;
-  attribute vec4 aShape;
-  attribute vec4 aToneCurve;
-  attribute vec4 aWander;
-  uniform float uTime;
-  uniform vec3 uMainColor;
-  uniform float pointMultiplier;
-  uniform float maxPoint;
-  varying vec4 vColor;
-  varying vec2 vAngle;
-  const float PI = 3.141592653589793;
-  const float TWO_PI = 6.283185307179586;
-  void main() {
-    float spawnTime = aTimeLife.x;
-    float life = aTimeLife.y;
-    float delay = aTimeLife.z;
-    float baseAlpha = aTimeLife.w;
-    float age = uTime - spawnTime - delay;
-    if (age < 0.0 || age >= life) {
-      gl_PointSize = 0.0;
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      vColor = vec4(0.0);
-      vAngle = vec2(1.0, 0.0);
-      return;
-    }
-    float t = age / life;
-    float drag = aVelDrag.w;
-    float disp = drag > 1e-6 ? (1.0 - exp(-drag * age)) / drag : age;
-    float sway = aWander.x != 0.0
-      ? aWander.x * sin(TWO_PI * aWander.y * age + aWander.z)
-      : 0.0;
-    vec3 worldPos = position + aVelDrag.xyz * disp + vec3(sway, 0.0, 0.0);
-    vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
-    gl_Position = projectionMatrix * mvPosition;
-    float ptSize = aShape.x * (1.0 + (aShape.y - 1.0) * t);
-    // A point covers its size in world units at its depth. The multiplier comes
-    // from the camera's projection and the drawing buffer height, so the
-    // sprite keeps its world size on every preset and every resize.
-    gl_PointSize = clamp(ptSize * pointMultiplier / gl_Position.w, 0.0, maxPoint);
-    float ang = aShape.z + aShape.w * age;
-    vAngle = vec2(cos(ang), sin(ang));
-    float ar = aToneCurve.z;
-    float a = t < ar ? t / ar : 1.0 - (t - ar) / (1.0 - ar);
-    a *= baseAlpha;
-    if (aToneCurve.w > 0.0) {
-      a *= 0.3 + 0.7 * abs(sin(PI * aToneCurve.w * age + aWander.w));
-    }
-    float tone = aToneCurve.x + (aToneCurve.y - aToneCurve.x) * t;
-    vec3 col = uMainColor + (vec3(1.0) - uMainColor) * tone;
-    vColor = vec4(col, a);
-  }
-`;
+// Shared unit quad backing every effect's instanced sprite mesh. Its `position`
+// attribute holds the four billboard corners (-0.5..0.5) read by
+// SpriteNodeMaterial's view-space expansion, while each effect supplies its
+// own per-instance birth attributes (aPosition, aVelDrag, ...).
+const UNIT_QUAD = new THREE.PlaneGeometry(1, 1);
 
-const FRAG = /* glsl */`
-  uniform sampler2D diffuseTexture;
-  varying vec4 vColor;
-  varying vec2 vAngle;
-  void main() {
-    // Rotate the sprite around its centre by the particle's angle.
-    vec2 coords = (gl_PointCoord - 0.5) * mat2(vAngle.x, vAngle.y, -vAngle.y, vAngle.x) + 0.5;
-    gl_FragColor = texture2D(diffuseTexture, coords) * vColor;
-    #include <colorspace_fragment>
-  }
-`;
-
-// The glow is an instanced flat disc. The renderer owns instanceMatrix and
-// instanceColor: declaring either here fails the shader compile.
-const GLOW_VERT = /* glsl */`
-  attribute vec3 instanceTint;
-  attribute float instanceAlpha;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    vUv = uv;
-    vColor = instanceTint;
-    vAlpha = instanceAlpha;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-  }
-`;
-
-const GLOW_FRAG = /* glsl */`
-  uniform float uSoft;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying float vAlpha;
-  void main() {
-    float d = length(vUv - 0.5) * 2.0;
-    float a = pow(max(0.0, 1.0 - d), uSoft);
-    gl_FragColor = vec4(vColor, a * vAlpha);
-    #include <colorspace_fragment>
-  }
-`;
+// Stand-in 1x1 transparent sRGB texture bound until an effect's PNG finishes
+// loading, so WebGPU always sees a valid sampled texture with matching colour
+// space.
+function fallbackSpriteTexture() {
+  const tex = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+  tex.colorSpace = SRGBColorSpace;
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /** The glow pool: an instanced quad with per-instance tint and alpha. */
 function glowPool(scene, count) {
@@ -140,10 +93,14 @@ function glowPool(scene, count) {
   const alpha = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
   alpha.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('instanceAlpha', alpha);
-  const mesh = new THREE.InstancedMesh(geo, new THREE.ShaderMaterial({
-    vertexShader: GLOW_VERT,
-    fragmentShader: GLOW_FRAG,
-    uniforms: { uSoft: { value: 1.0 } },
+
+  const uSoft = uniform(1.0, 'float').setName('uSoft');
+  const vTint = varying(attribute('instanceTint', 'vec3'), 'vTint');
+  const vAlpha = varying(attribute('instanceAlpha', 'float'), 'vAlpha');
+  const d = length(uv().sub(0.5)).mul(2.0);
+  const falloff = pow(max(float(0.0), float(1.0).sub(d)), uSoft);
+
+  const material = new MeshBasicNodeMaterial({
     transparent: true,
     // The effect draws over the keys and the hands, so a finger over the
     // strike point never hides it. Additive blending would wash out to white
@@ -151,7 +108,15 @@ function glowPool(scene, count) {
     depthTest: false,
     depthWrite: false,
     blending: THREE.NormalBlending,
-  }), count);
+    fog: false,
+    toneMapped: false,
+    lights: false,
+  });
+  material.colorNode = vTint;
+  material.opacityNode = falloff.mul(vAlpha);
+  material.userData.uniforms = { uSoft };
+
+  const mesh = new THREE.InstancedMesh(geo, material, count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   // Read from instanceTint so callers still see the particle colour without
   // creating the renderer's instanceColor buffer.
@@ -184,7 +149,7 @@ class PointRing {
   constructor(geometry, cap) {
     this.geometry = geometry;
     this.cap = cap;
-    this.pos = geometry.attributes.position;
+    this.pos = geometry.attributes.aPosition;
     this.velDrag = geometry.attributes.aVelDrag;
     this.timeLife = geometry.attributes.aTimeLife;
     this.shape = geometry.attributes.aShape;
@@ -215,8 +180,8 @@ class PointRing {
     this._batchCount = 0;
     this.heapPos.fill(-1);
     this.endTime.fill(0);
-    // Zeroing aTimeLife sets life = 0 for every slot, so the vertex shader
-    // discards all slots (age < 0 || age >= 0) for any uTime.
+    // Zeroing aTimeLife sets life = 0 for every slot, so the shader collapses
+    // all slots to scale 0 (age < 0 || age >= 0) for any uTime.
     this.timeLife.array.fill(0);
     this.timeLife.clearUpdateRanges();
     this.timeLife.needsUpdate = true;
@@ -408,52 +373,114 @@ class GlowPool {
   }
 }
 
-/** One effect's point system: write-once birth buffers, a ring, and a texture. */
+/** One effect's instanced sprite system: write-once birth buffers, a ring, and a texture. */
 function pointSystem(scene, id) {
-  const geometry = new THREE.BufferGeometry();
-  const position = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 3), 3);
-  const aVelDrag = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
-  const aTimeLife = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
-  const aShape = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
-  const aToneCurve = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
-  const aWander = new THREE.BufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
-  for (const attr of [position, aVelDrag, aTimeLife, aShape, aToneCurve, aWander]) {
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.index = UNIT_QUAD.index;
+  geometry.setAttribute('position', UNIT_QUAD.attributes.position);
+  geometry.setAttribute('uv', UNIT_QUAD.attributes.uv);
+
+  const aPosition = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 3), 3);
+  const aVelDrag = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
+  const aTimeLife = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
+  const aShape = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
+  const aToneCurve = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
+  const aWander = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 4), 4);
+  for (const attr of [aPosition, aVelDrag, aTimeLife, aShape, aToneCurve, aWander]) {
     attr.setUsage(THREE.DynamicDrawUsage);
   }
-  geometry.setAttribute('position', position);
+  geometry.setAttribute('aPosition', aPosition);
   geometry.setAttribute('aVelDrag', aVelDrag);
   geometry.setAttribute('aTimeLife', aTimeLife);
   geometry.setAttribute('aShape', aShape);
   geometry.setAttribute('aToneCurve', aToneCurve);
   geometry.setAttribute('aWander', aWander);
-  // Dead particles clip themselves in the vertex shader, so the draw range
-  // stays at the full ring capacity.
-  geometry.setDrawRange(0, MAX_POINTS);
-  const material = new THREE.ShaderMaterial({
-    vertexShader: VERT,
-    fragmentShader: FRAG,
-    uniforms: {
-      diffuseTexture: { value: null },
-      pointMultiplier: { value: 600 },
-      maxPoint: { value: 512 },
-      uTime: { value: 0 },
-      uMainColor: { value: new THREE.Color() },
-    },
+  // Dead particles collapse to scale 0 in the vertex stage, so the instance
+  // count stays at the full ring capacity.
+  geometry.instanceCount = MAX_POINTS;
+
+  const uTime = uniform(0, 'float').setName('uTime');
+  const uMainColor = uniform(new THREE.Color()).setName('uMainColor');
+  const uMap = texture(fallbackSpriteTexture()).setName('uMap');
+  const uniforms = { uTime, uMainColor, uMap };
+
+  const posAttr = attribute('aPosition', 'vec3');
+  const velDrag = attribute('aVelDrag', 'vec4');
+  const timeLife = attribute('aTimeLife', 'vec4');
+  const shape = attribute('aShape', 'vec4');
+  const toneCurve = attribute('aToneCurve', 'vec4');
+  const wander = attribute('aWander', 'vec4');
+
+  const spawnTime = timeLife.x;
+  const life = timeLife.y;
+  const delay = timeLife.z;
+  const baseAlpha = timeLife.w;
+  const age = uTime.sub(spawnTime).sub(delay);
+  const alive = age.greaterThanEqual(0.0).and(age.lessThan(life));
+  const safeAge = max(age, 0.0);
+  const safeLife = max(life, 1e-6);
+  const t = clamp(safeAge.div(safeLife), 0.0, 1.0);
+
+  const drag = velDrag.w;
+  const safeDrag = max(drag, 1e-6);
+  const disp = select(
+    drag.greaterThan(1e-6),
+    float(1.0).sub(exp(safeDrag.negate().mul(safeAge))).div(safeDrag),
+    safeAge,
+  );
+  const sway = select(
+    wander.x.notEqual(0.0),
+    wander.x.mul(sin(float(TWO_PI).mul(wander.y).mul(safeAge).add(wander.z))),
+    float(0.0),
+  );
+  const worldPos = posAttr.add(velDrag.xyz.mul(disp)).add(vec3(sway, 0.0, 0.0));
+
+  // A sprite covers its size in world units at its depth via sizeAttenuation;
+  // dead slots collapse to 0 so the rasterizer discards both triangles.
+  const ptSize = select(alive, shape.x.mul(float(1.0).add(shape.y.sub(1.0).mul(t))), float(0.0));
+  const ang = shape.z.add(shape.w.mul(safeAge));
+
+  const ar = clamp(toneCurve.z, 1e-6, 1.0 - 1e-6);
+  const env = select(
+    t.lessThan(ar),
+    t.div(ar),
+    float(1.0).sub(t.sub(ar).div(float(1.0).sub(ar))),
+  );
+  const blink = select(
+    toneCurve.w.greaterThan(0.0),
+    float(0.3).add(float(0.7).mul(abs(sin(PI.mul(toneCurve.w).mul(safeAge).add(wander.w))))),
+    float(1.0),
+  );
+  const alpha = select(alive, env.mul(baseAlpha).mul(blink), float(0.0));
+  const tone = toneCurve.x.add(toneCurve.y.sub(toneCurve.x).mul(t));
+  const col = uMainColor.add(vec3(1.0).sub(uMainColor).mul(tone));
+  const vColor = varying(vec4(col, alpha), 'vColor');
+
+  const material = new SpriteNodeMaterial({
     transparent: true,
     depthTest: false,
     depthWrite: false,
     blending: THREE.NormalBlending,
+    fog: false,
+    toneMapped: false,
+    sizeAttenuation: true,
   });
-  const points = new THREE.Points(geometry, material);
-  // The shader displaces vertices away from their birth positions.
+  material.positionNode = worldPos;
+  material.scaleNode = vec2(ptSize);
+  material.rotationNode = ang;
+  material.colorNode = uMap.mul(vColor);
+  material.userData.uniforms = uniforms;
+
+  const points = new THREE.Mesh(geometry, material);
+  // The shader displaces sprites away from their birth positions.
   points.frustumCulled = false;
   points.renderOrder = 20;
   points.visible = false;
   scene.add(points);
   return {
-    id, points, geometry, material,
+    id, points, geometry, material, uniforms,
     ring: new PointRing(geometry, MAX_POINTS),
-    // Node has no document and no GL: the tests drive the buffers directly.
+    // Node has no document and no GPU: the tests drive the buffers directly.
     texState: typeof document === 'undefined' ? 'ready' : 'idle',
   };
 }
@@ -475,10 +502,8 @@ export class KeyFx {
     this._dummy = new THREE.Object3D();
     this._main = new THREE.Color();
     this._glowTint = new THREE.Color();
-    this._size = new THREE.Vector2();
     this._seed = 1;
     this._time = 0;
-    this._maxPoint = 0;
     this._activeSys = null;
     // Preallocated callbacks so burst() allocates zero closures.
     this._onPoint = (p) => { this._activeSys.ring.spawn(p, this._time); };
@@ -502,7 +527,7 @@ export class KeyFx {
   get effect() { return this.settings.effect; }
   get colour() { return this.settings.colour; }
 
-  /** The active effect's Points object, or null while off. */
+  /** The active effect's instanced sprite mesh, or null while off. */
   get points() { return this.systems[this.effect]?.points ?? null; }
 
   /** Set the effect by name. An unknown name selects `off`. */
@@ -514,7 +539,7 @@ export class KeyFx {
       const active = sys.id === this.effect;
       sys.points.visible = active;
       if (active) {
-        sys.material.uniforms.uTime.value = this._time;
+        sys.uniforms.uTime.value = this._time;
       } else {
         // A switch leaves no particles waiting in another effect's ring.
         sys.ring.clear();
@@ -546,7 +571,7 @@ export class KeyFx {
     this._main.setHex(hexToInt(this.settings.colour));
     this._glowTint.copy(this._main).lerp(WHITE, 0.08);
     for (let i = 0; i < this._systemList.length; i++) {
-      this._systemList[i].material.uniforms.uMainColor.value.copy(this._main);
+      this._systemList[i].uniforms.uMainColor.value.copy(this._main);
     }
   }
 
@@ -588,7 +613,8 @@ export class KeyFx {
     const base = import.meta.env?.BASE_URL ?? '/';
     new THREE.TextureLoader().load(`${base}fx/${FX_PARAMS[id].texture}`, (tex) => {
       tex.colorSpace = THREE.SRGBColorSpace;
-      sys.material.uniforms.diffuseTexture.value = tex;
+      sys.uniforms.uMap.value = tex;
+      sys.material.map = tex;
       sys.texState = 'ready';
     }, undefined, () => { sys.texState = 'failed'; });
   }
@@ -640,21 +666,8 @@ export class KeyFx {
     }
     const sys = this.systems[this.effect];
     if (sys) {
-      sys.material.uniforms.uTime.value = this._time;
+      sys.uniforms.uTime.value = this._time;
       sys.ring.expire(this._time);
-      if (renderer) {
-        // projectionMatrix[5] is 1/tan(fov/2): the multiplier tracks the real
-        // camera, and the drawing buffer height tracks the resize and the
-        // recorder's pixel ratio.
-        const h = renderer.getDrawingBufferSize(this._size).y;
-        sys.material.uniforms.pointMultiplier.value = h * 0.5 * camera.projectionMatrix.elements[5];
-        if (!this._maxPoint) {
-          const gl = renderer.getContext();
-          const range = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE);
-          this._maxPoint = Math.max(64, Math.min(range ? range[1] : 512, 1024));
-        }
-        sys.material.uniforms.maxPoint.value = this._maxPoint;
-      }
     }
     this._updateGlows(step);
   }

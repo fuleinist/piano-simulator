@@ -3,6 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  MeshBasicNodeMaterial,
+  SpriteNodeMaterial,
+  WebGPURenderer,
+  WGSLNodeBuilder,
+} from 'three/webgpu';
+import {
   FX_ORDER, FX_NAMES, FX_COLOURS, FX_PARAMS, MAX_POINTS, MAX_GLOWS, LIGHT_COUNT, LIGHT_HEIGHT,
   nextFx, normaliseHex, strikePoint, fxPoint, lightPeak, emitBurst, burstFor, FxSettings,
 } from '../src/fxpolicy.js';
@@ -189,7 +195,7 @@ const step = (fx, seconds) => {
 function evalVert(attrs, slot, uTime, uMainColor) {
   const i3 = slot * 3;
   const i4 = slot * 4;
-  const pos = attrs.position.array;
+  const pos = attrs.aPosition.array;
   const vd = attrs.aVelDrag.array;
   const tl = attrs.aTimeLife.array;
   const sh = attrs.aShape.array;
@@ -243,7 +249,7 @@ test('a strike writes birth attributes above its key and lights the pool', () =>
 
   // Advance the clock before bursting so spawnTime matches a non-zero uTime.
   step(fx, 0.25);
-  const u = fx.points.material.uniforms;
+  const u = fx.systems.fire.uniforms;
   assert.ok(u.uTime && u.uTime.value > 0, 'uTime uniform must exist and advance');
   assert.ok(u.uMainColor && u.uMainColor.value.isColor, 'uMainColor uniform must exist');
   assert.equal(u.uMainColor.value.getHexString(), FX_COLOURS.fire.slice(1));
@@ -264,13 +270,15 @@ test('a strike writes birth attributes above its key and lights the pool', () =>
   assert.equal(lit[0].position.z, keyStrikeZ(60));
   assert.equal(lit[0].color.getHexString(), FX_COLOURS.fire.slice(1), 'the light takes the main colour');
 
-  // All six write-once birth attributes exist and drawRange covers the ring.
+  // All six write-once instanced birth attributes exist and instanceCount covers the ring.
   const geo = fx.points.geometry;
-  assert.equal(geo.drawRange.count, MAX_POINTS, 'drawRange must cover the full ring cap');
-  const expectedSizes = { position: 3, aVelDrag: 4, aTimeLife: 4, aShape: 4, aToneCurve: 4, aWander: 4 };
+  assert.equal(geo.instanceCount, MAX_POINTS, 'instanceCount must cover the full ring cap');
+  assert.equal(geo.attributes.position.count, 4, 'unit quad keeps 4 corner vertices');
+  const expectedSizes = { aPosition: 3, aVelDrag: 4, aTimeLife: 4, aShape: 4, aToneCurve: 4, aWander: 4 };
   for (const [name, itemSize] of Object.entries(expectedSizes)) {
     const attr = geo.attributes[name];
     assert.ok(attr, `missing birth attribute ${name}`);
+    assert.equal(attr.isInstancedBufferAttribute, true, `${name} must be an InstancedBufferAttribute`);
     assert.equal(attr.itemSize, itemSize);
     assert.equal(attr.count, MAX_POINTS);
     assert.equal(attr.usage, THREE.DynamicDrawUsage);
@@ -280,7 +288,7 @@ test('a strike writes birth attributes above its key and lights the pool', () =>
   }
 
   // Every written birth slot sits over its key, stamps spawnClock, and carries a valid life.
-  const pos = geo.attributes.position.array;
+  const pos = geo.attributes.aPosition.array;
   const tl = geo.attributes.aTimeLife.array;
   const vd = geo.attributes.aVelDrag.array;
   const [minLife, maxLife] = FX_PARAMS.fire.life;
@@ -302,12 +310,12 @@ test('VERT analytic maths match growth, drag, alpha rise-then-fall, cooling, wan
   fx.setEffect('fire');
   fx.burst(60, 1);
   const attrs = fx.points.geometry.attributes;
-  const uMain = fx.points.material.uniforms.uMainColor.value;
+  const uMain = fx.systems.fire.uniforms.uMainColor.value;
   const spawnTime = attrs.aTimeLife.array[0];
   const life = attrs.aTimeLife.array[1];
   const drag = attrs.aVelDrag.array[3];
   const vy = attrs.aVelDrag.array[1];
-  const yBirth = attrs.position.array[1];
+  const yBirth = attrs.aPosition.array[1];
   const ar = attrs.aToneCurve.array[2];
 
   // Discarded before birth and at/after death.
@@ -345,7 +353,7 @@ test('VERT analytic maths match growth, drag, alpha rise-then-fall, cooling, wan
   fx.setEffect('sparkle');
   fx.burst(60, 1);
   const sAttrs = fx.points.geometry.attributes;
-  const sMain = fx.points.material.uniforms.uMainColor.value;
+  const sMain = fx.systems.sparkle.uniforms.uMainColor.value;
   const sp = evalVert(sAttrs, 0, sAttrs.aTimeLife.array[0] + 0.3, sMain);
   assert.equal(sp.dead, false);
   assert.ok(sAttrs.aWander.array[0] > 0, 'sparkle carries wanderAmp');
@@ -414,8 +422,8 @@ test('every particle dies on time and the pool takes the next strike', () => {
     assert.ok(maxEnd > minEnd, `${effect} particles must span a range of lifetimes`);
 
     const midTarget = (minEnd + maxEnd) * 0.5;
-    while (fx.points.material.uniforms.uTime.value < midTarget) fx.update(1 / 60, camera);
-    const now = fx.points.material.uniforms.uTime.value;
+    while (fx.systems[effect].uniforms.uTime.value < midTarget) fx.update(1 / 60, camera);
+    const now = fx.systems[effect].uniforms.uTime.value;
     const expectedLive = ends.filter((end) => end > now).length;
     assert.ok(expectedLive > 0 && expectedLive < total, `${effect} midpoint should be partially expired`);
     assert.equal(fx.state().points, expectedLive,
@@ -472,13 +480,13 @@ test('a colour change reaches uMainColor, the shaded particles, and the light', 
   fx.setEffect('sparkle');
   assert.equal(fx.setColour('#00ffaa'), true);
   assert.equal(fx.colour, '#00ffaa');
-  const uMain = fx.points.material.uniforms.uMainColor.value;
+  const uMain = fx.systems.sparkle.uniforms.uMainColor.value;
   assert.equal(uMain.getHexString(), '00ffaa', 'uMainColor must follow setColour');
   fx.burst(72, 1);
   const light = fx.lights.find((l) => l.intensity > 0);
   assert.equal(light.color.getHexString(), '00ffaa');
   step(fx, 0.2);
-  const sample = evalVert(fx.points.geometry.attributes, 0, fx.points.material.uniforms.uTime.value, uMain);
+  const sample = evalVert(fx.points.geometry.attributes, 0, fx.systems.sparkle.uniforms.uTime.value, uMain);
   assert.equal(sample.dead, false);
   // A sparkle stays near the main colour with a little white in it.
   assert.ok(sample.g > sample.r && sample.g > sample.b, 'the point colour is not the chosen green');
@@ -487,25 +495,51 @@ test('a colour change reaches uMainColor, the shaded particles, and the light', 
   assert.equal(uMain.getHexString(), '00ffaa', 'a bad colour must not change uMainColor');
 });
 
-test('the point size tracks the camera and the drawing buffer', () => {
+test('instanced sprites use sizeAttenuation and update() does not touch WebGL getContext()', () => {
   const fx = new KeyFx(new THREE.Scene());
   fx.setEffect('fire');
   fx.burst(60, 1);
-  // A stand-in renderer: a 1080p drawing buffer and a 512 px point cap.
+  // A stand-in WebGPU-style renderer with no WebGL getContext().
+  let getContextCalled = false;
   const renderer = {
     getDrawingBufferSize: (v) => v.set(1920, 1080),
-    getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 0x846e, getParameter: () => [1, 512] }),
+    getContext: () => { getContextCalled = true; throw new Error('WebGPURenderer has no WebGL context'); },
   };
   fx.update(1 / 60, camera, renderer);
-  const u = fx.points.material.uniforms;
-  const expected = 1080 * 0.5 * camera.projectionMatrix.elements[5];
-  assert.ok(Math.abs(u.pointMultiplier.value - expected) < 1e-6, 'the multiplier must use the real camera');
-  assert.equal(u.maxPoint.value, 512, 'the point size must respect the hardware cap');
+  assert.equal(getContextCalled, false, 'update() must not call renderer.getContext()');
+  const mat = fx.points.material;
+  assert.ok(mat instanceof SpriteNodeMaterial, 'particle material must be a SpriteNodeMaterial');
+  assert.equal(mat.sizeAttenuation, true, 'sprite size attenuation handles world-to-pixel sizing');
+  assert.equal(mat.transparent, true);
+  assert.equal(mat.depthTest, false);
+  assert.equal(mat.depthWrite, false);
+  assert.equal(mat.blending, THREE.NormalBlending);
+  assert.ok(fx.glows.material instanceof MeshBasicNodeMaterial, 'glow material must be a MeshBasicNodeMaterial');
+  const u = fx.systems.fire.uniforms;
   assert.ok(u.uTime.value > 0, 'uTime must advance on update');
-  // A taller buffer scales the sprite up, so it keeps its world size.
-  renderer.getDrawingBufferSize = (v) => v.set(1920, 2160);
-  fx.update(1 / 60, camera, renderer);
-  assert.ok(Math.abs(u.pointMultiplier.value - expected * 2) < 1e-6, 'the multiplier must track the buffer height');
+
+  // Compile both TSL node materials to WGSL to confirm valid shader graphs.
+  const wgslRenderer = new WebGPURenderer({
+    canvas: { width: 1, height: 1, style: {}, addEventListener() {}, removeEventListener() {} },
+  });
+  wgslRenderer._bindings = { getSharedBindGroup: (g) => g };
+  wgslRenderer.hasFeature = () => true;
+  const compile = (mesh) => {
+    const builder = new WGSLNodeBuilder(mesh, wgslRenderer);
+    builder.camera = camera;
+    builder.scene = new THREE.Scene();
+    builder.build();
+    return { vertex: builder.vertexShader, fragment: builder.fragmentShader };
+  };
+  const spriteWgsl = compile(fx.points);
+  assert.ok(spriteWgsl.vertex.includes('aPosition'), 'sprite WGSL reads aPosition');
+  assert.ok(spriteWgsl.vertex.includes('uTime'), 'sprite WGSL reads uTime');
+  assert.ok(spriteWgsl.vertex.includes('uMainColor'), 'sprite WGSL reads uMainColor');
+  assert.ok(spriteWgsl.fragment.includes('uMap'), 'sprite WGSL samples uMap');
+  const glowWgsl = compile(fx.glows);
+  assert.ok(glowWgsl.vertex.includes('instanceTint'), 'glow WGSL reads instanceTint');
+  assert.ok(glowWgsl.vertex.includes('instanceAlpha'), 'glow WGSL reads instanceAlpha');
+  assert.ok(glowWgsl.fragment.includes('uSoft'), 'glow WGSL reads uSoft');
 });
 
 test('switching effects clears the pool of the effect left behind', () => {

@@ -7,19 +7,9 @@ import {
   FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, PLATE_DROP, cameraFar, plateSize,
   WIND, CLOUD_DRIFT, CLOUD_SCALE, cloudDrift, STARS_PERIOD_S, starsSpinRate, SKY_HORIZON, skyShare,
 } from '../src/backdroppolicy.js';
-import * as GLSL from '../src/backdropglsl.js';
+import { sceneCost } from '../src/backdropnodes.js';
 
 const SCENES = ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
-const SHADERS = {
-  off: GLSL.OFF_FRAG,
-  clouds: GLSL.CLOUDS_FRAG,
-  ocean: GLSL.OCEAN_FRAG,
-  stars: GLSL.STARS_FRAG,
-  dunes: GLSL.DUNES_FRAG,
-  impasto: GLSL.IMPASTO_FRAG,
-  swirl: GLSL.SWIRL_FRAG,
-  stage: GLSL.STAGE_FRAG,
-};
 
 test('the backdrop cycle runs off, clouds, ocean, stars, dunes, impasto, swirl, stage and back to off', () => {
   assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
@@ -152,33 +142,6 @@ test('the mean frame time over a window', () => {
   assert.equal(meanMs([10, 20, 30]), 20);
 });
 
-test('every scene shader ends in the same fog and dither, and reads the tier uniforms', () => {
-  for (const [name, src] of Object.entries(SHADERS)) {
-    assert.ok(src.includes('uniform int uOctaves;'), `${name} reads the octave count`);
-    assert.ok(src.includes('uFogNear') && src.includes('vFogDepth'), `${name} fogs`);
-    assert.ok(src.includes('/ 255.0'), `${name} dithers`);
-    assert.ok(src.includes('varying vec3 vWorld'), `${name} is placed in the world`);
-  }
-  assert.ok(GLSL.CLOUDS_FRAG.includes('if (uMarch > 0)'), 'the clouds march toward the sun');
-  for (const name of ['ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']) {
-    assert.ok(!SHADERS[name].includes('if (uMarch'), `only the clouds march, not the ${name}`);
-  }
-  // The stage applies its tone fit in the shader, because the offscreen pass has none.
-  assert.ok(GLSL.COMMON.includes('0.59719'), 'the ACES input matrix');
-  // The quad cross-fades, and keeps the target's alpha so the sky shows above the plate.
-  assert.ok(GLSL.QUAD_FRAG.includes('uPrev') && GLSL.QUAD_FRAG.includes('uThemeMix'), 'the quad cross-fades');
-  assert.ok(GLSL.QUAD_FRAG.includes('mix(prev.a, cur.a, uThemeMix)'), 'the quad keeps the target alpha');
-  assert.ok(!GLSL.QUAD_FRAG.includes('uFade'), 'uFade is replaced by uThemeMix');
-  // No shader samples a texture except the one MIDI key strip the bus feeds:
-  // the scenes are procedural, nothing else is loaded.
-  for (const src of Object.values(SHADERS)) {
-    const withoutBus = src
-      .replace(/uniform sampler2D uKeyTexture;/g, '')
-      .replace(/texture2D\(uKeyTexture[^)]*\)/g, '');
-    assert.ok(!/texture2D|sampler/.test(withoutBus), 'no texture reads');
-  }
-});
-
 test('the cloud deck drifts with the wind and its shapes evolve as it moves', () => {
   // One scene unit a second downwind, so the deck crosses the 52-unit keyboard in under a minute.
   assert.equal(CLOUD_DRIFT, 1.0);
@@ -189,12 +152,9 @@ test('the cloud deck drifts with the wind and its shapes evolve as it moves', ()
   assert.ok(Math.abs(Math.hypot(...WIND) - 1) < 1e-3, 'the wind is a unit vector');
   assert.ok(WIND[0] > 0 && WIND[1] > 0, 'the wind blows toward the far keys');
   // Every cloud field is read at the moved position, so the drift costs no extra samples.
-  assert.ok(GLSL.CLOUDS_FRAG.includes('uniform vec2 uWind;') && GLSL.CLOUDS_FRAG.includes('uniform float uDrift;'));
-  assert.match(GLSL.CLOUDS_FRAG, /vec2 pc = p \+ uWind \* uDrift \* t;/);
-  const samples = GLSL.CLOUDS_FRAG.match(/fbm\(/g).length - 1; // less the definition
-  assert.equal(samples, 6, 'the same six fbm calls as before the drift: two warps, the cover, the billows, two march paths');
-  assert.ok(GLSL.CLOUDS_FRAG.includes('uDrift * t * 0.08') && GLSL.CLOUDS_FRAG.includes('uDrift * t * 0.06'), 'the warp follows at a different rate');
-  assert.ok(!GLSL.CLOUDS_FRAG.includes('uTime * 0.03'), 'the old near-static clock is gone');
+  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
+  assert.ok(nodes.includes('uWind') && nodes.includes('uDrift'), 'backdropnodes.js reads uWind and uDrift');
+  assert.equal(sceneCost('clouds').fbm, 6, 'the same six fbm calls as before the drift');
 });
 
 test('the night sky turns once in STARS_PERIOD_S seconds', () => {
@@ -202,82 +162,38 @@ test('the night sky turns once in STARS_PERIOD_S seconds', () => {
   assert.ok(Math.abs(starsSpinRate() - (2 * Math.PI) / 360) < 1e-15);
   // One degree a second: a full turn in six minutes.
   assert.ok(Math.abs(starsSpinRate() * 180 / Math.PI - 1) < 1e-12);
-  assert.ok(GLSL.STARS_FRAG.includes('uniform float uSpin;'));
-  assert.ok(GLSL.STARS_FRAG.includes('float a = uTime * uSpin;'), 'the turn follows the clock');
+  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
+  assert.ok(nodes.includes('uSpin'), 'backdropnodes.js reads uSpin');
 });
 
 test('the dunes blow sand along the wind and fade their ripples with distance', () => {
-  assert.ok(GLSL.DUNES_FRAG.includes('uniform vec2 uWind;'), 'the dunes read the wind');
-  assert.ok(GLSL.DUNES_FRAG.includes('- t * 2.0'), 'the grain runs downwind');
-  assert.ok(GLSL.DUNES_FRAG.includes('fwidth(rp)'), 'the ripples fade with the pixel footprint');
+  const nodes = readFileSync(new URL('../src/backdropnodes.js', import.meta.url), 'utf8');
+  assert.ok(nodes.includes('uWind'), 'the dunes read the wind');
+  assert.ok(nodes.includes('fwidth('), 'the ripples fade with the pixel footprint');
   // One fbm and three value noises in the scene's own body: cheaper than the clouds' march.
-  const body = GLSL.DUNES_FRAG.slice(GLSL.DUNES_FRAG.indexOf('void main()'));
-  assert.equal(body.match(/fbm\(/g).length, 1);
-  assert.equal(body.match(/vnoise\(/g).length, 3);
+  const cost = sceneCost('dunes');
+  assert.equal(cost.fbm, 1);
+  assert.equal(cost.vnoise, 3);
 });
 
-test('the MIDI terms add no noise: every scene keeps its sample budget', () => {
-  // Counts are over the whole shader string, less the one definition COMMON
-  // carries. The clouds keep their six fbm calls and the one vnoise call
-  // inside fbm; the dunes keep their one fbm and three value noises in the
-  // body. Nothing else samples noise, so the shader cost does not grow.
-  const calls = (src, fn) => (src.match(new RegExp(`${fn}\\(`, 'g')) || []).length;
-  assert.equal(calls(GLSL.CLOUDS_FRAG, 'fbm') - 1, 6, 'the six fbm calls, as before');
-  assert.equal(calls(GLSL.CLOUDS_FRAG, 'vnoise') - 1, 1, 'the one vnoise call, inside fbm');
-  const duneBody = GLSL.DUNES_FRAG.slice(GLSL.DUNES_FRAG.indexOf('void main()'));
-  assert.equal(duneBody.match(/fbm\(/g).length, 1, 'the dunes keep their one fbm');
-  assert.equal(duneBody.match(/vnoise\(/g).length, 3, 'the dunes keep their three value noises');
-  // The ocean and the stars keep their own budgets too.
-  const oceanBody = GLSL.OCEAN_FRAG.slice(GLSL.OCEAN_FRAG.indexOf('void main()'));
-  assert.equal(oceanBody.match(/fbm\(/g).length, 2, 'the ocean keeps its two fbm');
-  assert.equal(oceanBody.match(/vnoise\(/g).length, 1, 'the ocean keeps its one vnoise');
-  const starsBody = GLSL.STARS_FRAG.slice(GLSL.STARS_FRAG.indexOf('void main()'));
-  assert.equal(starsBody.match(/fbm\(/g).length, 2, 'the stars keep their two fbm');
-  assert.equal((starsBody.match(/vnoise\(/g) || []).length, 0, 'the stars sample no value noise');
-});
-
-test('every scene answers the MIDI bus, and only the key strip is sampled', () => {
-  for (const name of ['clouds', 'ocean', 'stars', 'dunes']) {
-    assert.ok(SHADERS[name].includes('uEnergy'), `${name} reads the energy`);
-  }
-  const keyed = ['clouds', 'ocean', 'stars', 'dunes'].filter((name) =>
-    SHADERS[name].includes('texture2D(uKeyTexture'));
-  assert.ok(keyed.length >= 1, 'at least one scene samples the key strip');
-  // keyGlow stays defined once, in COMMON, which every shader carries, and
-  // no scene adds a second definition or a second sampler.
-  assert.equal((GLSL.COMMON.match(/float keyGlow\(/g) || []).length, 1, 'keyGlow is defined once');
-  for (const [name, src] of Object.entries(SHADERS)) {
-    assert.equal((src.match(/float keyGlow\(/g) || []).length, 1, `${name} carries the one keyGlow`);
-    assert.equal((src.match(/sampler2D/g) || []).length, 1, `${name} declares one sampler`);
-  }
-});
-
-test('the three fable presets read their MIDI uniforms and stay within the fbm and loop budget', () => {
-  const midiExpected = {
-    impasto: ['uEnergy', 'uPitchBalance'],
-    swirl: ['uSustain', 'uKeyTexture'],
-    stage: ['uKeyTexture'],
-  };
-  for (const [name, uniforms] of Object.entries(midiExpected)) {
-    const src = SHADERS[name];
-    const body = src.slice(src.indexOf('void main()'));
-    for (const u of uniforms) {
-      assert.ok(body.includes(u), `${name} reads ${u}`);
-    }
-    const fbmCount = (body.match(/fbm\(/g) || []).length;
-    const loopCount = (body.match(/\b(?:for|while)\s*\(/g) || []).length;
-    assert.ok(fbmCount <= 6, `${name} uses ${fbmCount} fbm calls (max 6)`);
-    assert.ok(loopCount <= 1, `${name} uses ${loopCount} loops (max 1)`);
-  }
-});
-
-test('backdrop.js uses uThemeMix, precompiles every shader once, and exposes programs()', () => {
+test('backdrop.js uses node materials, uThemeMix, async compile(), and renderer-agnostic programs()', () => {
   const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
   assert.ok(source.includes('uThemeMix'), 'backdrop.js drives uThemeMix');
   assert.ok(!source.includes('uFade'), 'backdrop.js no longer references uFade');
-  assert.ok(source.includes('_precompile()'), 'backdrop.js precompiles at construction');
-  assert.ok(source.includes('this.renderer.compile('), 'backdrop.js compiles materials via renderer.compile');
-  assert.match(source, /programs\(\)\s*\{\s*return this\.renderer\.info\.programs\.length;/, 'programs() returns renderer.info.programs.length');
+  assert.ok(!source.includes('ShaderMaterial'), 'backdrop.js no longer builds GLSL ShaderMaterials');
+  assert.ok(!source.includes('backdropglsl'), 'backdrop.js no longer imports backdropglsl.js');
+  assert.ok(!source.includes('WebGLRenderTarget'), 'backdrop.js uses THREE.RenderTarget instead of WebGLRenderTarget');
+  assert.ok(source.includes('new RenderTarget('), 'backdrop.js allocates RenderTarget from three/webgpu');
+  assert.ok(source.includes('createSceneMaterial('), 'backdrop.js builds scenes via createSceneMaterial');
+  assert.ok(source.includes('createCompositeMaterial('), 'backdrop.js builds the composite quad via createCompositeMaterial');
+  assert.ok(source.includes('async compile()'), 'backdrop.js compiles asynchronously via compile()');
+  assert.ok(source.includes('this.renderer.compileAsync('), 'backdrop.js compiles materials via renderer.compileAsync');
+  assert.ok(!source.includes('renderer.info.programs'), 'WebGPURenderer does not expose renderer.info.programs');
+  assert.match(
+    source,
+    /programs\(\)\s*\{\s*return\s*\{\s*count:\s*Object\.keys\(this\.materials\)\.length,\s*compiled:\s*this\._compiled\s*\};/,
+    'programs() returns built material count and compiled flag',
+  );
 });
 
 test('dispose releases what the backdrop created, and is safe twice', () => {

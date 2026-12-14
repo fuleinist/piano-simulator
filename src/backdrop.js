@@ -1,13 +1,13 @@
 import * as THREE from 'three';
+import { PMREMGenerator, RenderTarget } from 'three/webgpu';
 import {
   BACKDROPS, TIERS, TIER_UP_MS, TIER_DOWN_MS, initialTier, nextTier, nextBackdrop,
   targetSize, dueThisFrame, timeScale, meanMs,
   PLATE_Y, cameraFar, plateSize, WIND, cloudDrift, starsSpinRate, skyShare, SKY_HORIZON,
 } from './backdroppolicy.js';
 import {
-  PLANE_VERT, COMMON, OFF_FRAG, CLOUDS_FRAG, OCEAN_FRAG, STARS_FRAG, DUNES_FRAG,
-  IMPASTO_FRAG, SWIRL_FRAG, STAGE_FRAG, QUAD_VERT, QUAD_FRAG,
-} from './backdropglsl.js';
+  SCENE_IDS, createUniforms, createSceneMaterial, createCompositeMaterial, createBackgroundNode,
+} from './backdropnodes.js';
 
 // The backdrop: a procedural scene drawn on a plate far under the piano.
 //
@@ -38,16 +38,6 @@ const WINDOW = 60;
 
 // The plate under the piano: its height and its side, from the policy.
 const PLANE = plateSize(cameraFar());
-const FRAGMENTS = {
-  off: OFF_FRAG,
-  clouds: CLOUDS_FRAG,
-  ocean: OCEAN_FRAG,
-  stars: STARS_FRAG,
-  dunes: DUNES_FRAG,
-  impasto: IMPASTO_FRAG,
-  swirl: SWIRL_FRAG,
-  stage: STAGE_FRAG,
-};
 
 /** An sRGB hex as the 0..1 floats the shaders blend in display space. */
 function displayRGB(hex) {
@@ -311,23 +301,18 @@ export class Backdrop {
    * `lights` holds the stage's key, hemisphere, rim and warm lights, so a
    * scene can recolour them. `floor` is the old ground: it stays in view
    * with no backdrop and gives way to the backdrop otherwise.
-   * `midiUniforms` is the MIDI bus's uniform set; with no bus the bus's
-   * four uniforms rest at their idle values, and a 1x1 texture stands in
-   * for the key strip, so every shader still compiles with a bound sampler.
+   * `midiBus` feeds the MIDI key texture and scalar uniforms; with no bus the
+   * bus's three floats rest at their idle values, and a 1x1 fallback texture
+   * stands in for the key strip, so every node graph still compiles with a
+   * bound sampler.
    */
-  constructor(renderer, scene, camera, lights, floor, midiUniforms = null) {
+  constructor(renderer, scene, camera, lights, floor, midiBus = null) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
     this.lights = lights;
     this.floor = floor;
-
-    // The offscreen pass clears its target to nothing where the plate is not
-    // drawn, which is above the horizon. The quad keeps that alpha, so the
-    // stage's own sky shows there. The stage's passes set their own clear:
-    // a colour background forces alpha 1, and a texture background paints
-    // the whole frame.
-    renderer.setClearAlpha(0);
+    this.midiBus = midiBus;
 
     this.id = 'off';
     this.prevId = 'off';
@@ -347,47 +332,34 @@ export class Backdrop {
     this._samples = [];
     this._slowFor = 0;
     this._fastFor = 0;
+    this._compiled = false;
     this._disposed = false;
 
-    // One set of uniforms shared by every scene material, so the fog and the
-    // sun reach all of them through one update.
-    this.uniforms = {
-      uTime: { value: 0 },
-      uOctaves: { value: TIERS[this.tier].octaves },
-      uMarch: { value: TIERS[this.tier].march },
-      uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-      uSunColor: { value: new THREE.Color(1, 1, 1) },
-      uFogColor: { value: new THREE.Color(0, 0, 0) },
-      uFogNear: { value: 70 },
-      uFogFar: { value: 160 },
-      uExposure: { value: renderer.toneMappingExposure },
-      uOffColor: { value: new THREE.Color().setRGB(...displayRGB(OFF_GROUND), THREE.LinearSRGBColorSpace) },
-      // The wind and the sky's turn, from the policy: the clouds drift with
-      // the wind, the dunes blow their sand along it, and the stars turn.
-      uWind: { value: new THREE.Vector2(...WIND) },
-      uDrift: { value: cloudDrift() },
-      uSpin: { value: starsSpinRate() },
-    };
-    // The MIDI bus feeds four more uniforms through the shared set. With no
-    // bus the three floats rest at their idle values, and a 1x1 texture
-    // stands in for the key strip, so the sampler is never null.
-    if (midiUniforms) {
-      Object.assign(this.uniforms, midiUniforms);
-    } else {
-      this.uniforms.uEnergy = { value: 0 };
-      this.uniforms.uPitchBalance = { value: 0.5 };
-      this.uniforms.uSustain = { value: 0 };
-      this._fallbackKeys = fallbackKeyTexture();
-      this.uniforms.uKeyTexture = { value: this._fallbackKeys };
+    // One set of TSL uniform nodes shared by every scene material, so the fog,
+    // sun, tier and MIDI bus reach all of them through one update.
+    const keyTexture = midiBus && midiBus.keyTexture
+      ? midiBus.keyTexture
+      : (midiBus && midiBus.uKeyTexture ? midiBus.uKeyTexture.value : null);
+    this._fallbackKeys = keyTexture ? null : fallbackKeyTexture();
+    this.uniforms = createUniforms({ keyTexture: keyTexture || this._fallbackKeys });
+    this.uniforms.uOctaves.value = TIERS[this.tier].octaves;
+    this.uniforms.uMarch.value = TIERS[this.tier].march;
+    this.uniforms.uExposure.value = renderer.toneMappingExposure;
+    this.uniforms.uOffColor.value.setRGB(...displayRGB(OFF_GROUND), THREE.LinearSRGBColorSpace);
+    this.uniforms.uWind.value.set(...WIND);
+    this.uniforms.uDrift.value = cloudDrift();
+    this.uniforms.uSpin.value = starsSpinRate();
+    if (this.midiBus && typeof this.midiBus.bindUniforms === 'function') {
+      this.midiBus.bindUniforms(this.uniforms);
     }
+
     this.materials = {};
-    for (const [name, fragment] of Object.entries(FRAGMENTS)) {
-      this.materials[name] = new THREE.ShaderMaterial({
-        vertexShader: PLANE_VERT,
-        fragmentShader: fragment,
-        uniforms: this.uniforms,
-        depthWrite: true,
-      });
+    for (const name of SCENE_IDS) {
+      const mat = createSceneMaterial(name, this.uniforms);
+      mat.fog = false;
+      mat.toneMapped = false;
+      mat.depthWrite = true;
+      this.materials[name] = mat;
     }
 
     // The plane the scene is drawn on, in a scene of its own so the offscreen
@@ -401,29 +373,24 @@ export class Backdrop {
     const size = this._size();
     this.targets = [makeTarget(size), makeTarget(size)];
     this.cur = 0;
-    this.quad = new THREE.Mesh(
-      new THREE.PlaneGeometry(2, 2),
-      new THREE.ShaderMaterial({
-        vertexShader: QUAD_VERT,
-        fragmentShader: QUAD_FRAG,
-        uniforms: {
-          uCur: { value: this.targets[0].texture },
-          uPrev: { value: this.targets[1].texture },
-          uThemeMix: { value: 1 },
-        },
-        // Transparent, so the alpha the target carries lets the stage's sky
-        // show above the horizon. The quad still tests depth, so the piano
-        // and the bars stay in front of it.
-        transparent: true,
-        depthWrite: false,
-      }),
-    );
+    const quadMaterial = createCompositeMaterial(this.uniforms, {
+      current: this.targets[0].texture,
+      previous: this.targets[1].texture,
+    });
+    // Transparent, so the alpha the target carries lets the stage's sky
+    // show above the horizon. The quad still tests depth, so the piano
+    // and the bars stay in front of it.
+    quadMaterial.transparent = true;
+    quadMaterial.depthWrite = false;
+    quadMaterial.fog = false;
+    quadMaterial.toneMapped = false;
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quadMaterial);
     this.quad.frustumCulled = false;
     this.quad.renderOrder = -1;
     this.quad.visible = false;
     scene.add(this.quad);
 
-    // The piano's shadow on the backdrop. A shader material takes no shadow,
+    // The piano's shadow on the backdrop. A node plate takes no shadow,
     // so a transparent shadow layer lies on the plane and fades with it.
     this.shadow = new THREE.Mesh(
       new THREE.PlaneGeometry(PLANE, PLANE),
@@ -435,36 +402,57 @@ export class Backdrop {
     this.shadow.visible = false;
     scene.add(this.shadow);
 
-    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem = new PMREMGenerator(renderer);
     this.homeEnvironment = scene.environment;
     this.backgrounds = {};
     this.environments = {};
+    let firstSky = null;
     for (const [name, b] of Object.entries(BACKDROPS)) {
       if (name === 'off') continue;
       this.backgrounds[name] = b.background.stars
         ? starMapTexture(b.background)
         : gradientTexture(b.background);
+      if (!firstSky) firstSky = this.backgrounds[name];
       this.environments[name] = environmentMap(this.pmrem, b);
     }
+    this._offBg = createBackgroundNode(new THREE.Color(BACKDROPS.off.background.top), this.uniforms);
+    this._skyBg = firstSky ? createBackgroundNode(firstSky, this.uniforms) : null;
 
     this._apply('off');
     this._fill(this.targets[1], OFF_GROUND);
-    this._precompile();
   }
 
-  /** Compile every backdrop shader once at startup so set() never stalls. */
-  _precompile() {
+  /** Compile every backdrop node material once at startup so set() never stalls. */
+  async compile() {
+    if (this._disposed) return;
     const prevMaterial = this.plane.material;
     const prevTarget = this.renderer.getRenderTarget();
-    this.renderer.setRenderTarget(this.targets[0]);
-    for (const material of Object.values(this.materials)) {
-      this.plane.material = material;
-      this.renderer.compile(this.planeScene, this.camera);
+    const prevQuadVisible = this.quad.visible;
+    const prevShadowVisible = this.shadow.visible;
+    try {
+      this.renderer.setRenderTarget(this.targets[0]);
+      for (const material of Object.values(this.materials)) {
+        if (this._disposed) return;
+        this.plane.material = material;
+        await this.renderer.compileAsync(this.planeScene, this.camera);
+      }
+      if (this._disposed) return;
+      this.renderer.setRenderTarget(prevTarget);
+      this.plane.material = prevMaterial;
+      this.quad.visible = true;
+      await this.renderer.compileAsync(this.quad, this.camera, this.scene);
+      if (this._disposed) return;
+      this.shadow.visible = true;
+      await this.renderer.compileAsync(this.shadow, this.camera, this.scene);
+      if (!this._disposed) this._compiled = true;
+    } finally {
+      if (!this._disposed) {
+        this.renderer.setRenderTarget(prevTarget);
+        this.plane.material = prevMaterial;
+        this.quad.visible = prevQuadVisible;
+        this.shadow.visible = prevShadowVisible;
+      }
     }
-    this.renderer.setRenderTarget(prevTarget);
-    this.plane.material = prevMaterial;
-    this.renderer.compile(this.quad, this.camera, this.scene);
-    this.renderer.compile(this.shadow, this.camera, this.scene);
   }
 
   /** The pixel size of the targets at the current tier. */
@@ -511,9 +499,14 @@ export class Backdrop {
 
     if (id === 'off') {
       this.scene.background = new THREE.Color(b.background.top);
+      this.scene.backgroundNode = this._offBg.node;
       this.scene.environment = this.homeEnvironment;
     } else {
       this.scene.background = this.backgrounds[id];
+      if (this._skyBg) {
+        this._skyBg.textureNode.value = this.backgrounds[id];
+        this.scene.backgroundNode = this._skyBg.node;
+      }
       this.scene.environment = this.environments[id];
     }
 
@@ -538,7 +531,7 @@ export class Backdrop {
     } else {
       this._fill(this.targets[1 - this.cur], OFF_GROUND);
     }
-    const quad = this.quad.material.uniforms;
+    const quad = this.quad.material.userData.uniforms;
     quad.uPrev.value = this.targets[1 - this.cur].texture;
     quad.uCur.value = this.targets[this.cur].texture;
     this.prevId = this.id;
@@ -583,13 +576,16 @@ export class Backdrop {
     this.uniforms.uTime.value = this.time;
     this.uniforms.uFogNear.value = this.scene.fog.near;
     this.uniforms.uFogFar.value = this.scene.fog.far;
+    if (this.midiBus && typeof this.midiBus.bindUniforms === 'function') {
+      this.midiBus.bindUniforms(this.uniforms);
+    }
 
     if (this.id === 'off' && this.fade >= 1) return;
 
     // The cross-fade. At its end, "off" hands back to the lit floor.
     if (this.fade < 1) {
       this.fade = Math.min(1, this.fade + dt / FADE_S);
-      this.quad.material.uniforms.uThemeMix.value = ease(this.fade);
+      this.quad.material.userData.uniforms.uThemeMix.value = ease(this.fade);
       if (this.fade >= 1 && this.id === 'off') {
         this.floor.visible = true;
         this.quad.visible = false;
@@ -599,9 +595,15 @@ export class Backdrop {
 
     this._stepTier(dt);
     if (dueThisFrame(this.frame, TIERS[this.tier].cadence, recording)) {
+      // Clear the offscreen target to alpha 0 above the horizon so the
+      // composite quad lets the stage's sky show through, then restore the
+      // stage's clear alpha so the main pass stays opaque.
+      const prevAlpha = this.renderer.getClearAlpha();
+      this.renderer.setClearAlpha(0);
       this.renderer.setRenderTarget(this.targets[this.cur]);
       this.renderer.render(this.planeScene, this.camera);
       this.renderer.setRenderTarget(null);
+      this.renderer.setClearAlpha(prevAlpha);
     }
   }
 
@@ -625,9 +627,9 @@ export class Backdrop {
     }
   }
 
-  /** The number of shader programs compiled on the renderer so far. */
+  /** How many backdrop scene materials are built and whether compile() has completed. */
   programs() {
-    return this.renderer.info.programs.length;
+    return { count: Object.keys(this.materials).length, compiled: this._compiled };
   }
 
   /** The state a test reads. */
@@ -647,6 +649,7 @@ export class Backdrop {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    this._compiled = false;
 
     for (const material of Object.values(this.materials)) material.dispose();
     this.materials = {};
@@ -684,7 +687,7 @@ function fallbackKeyTexture() {
 }
 
 function makeTarget([w, h]) {
-  const t = new THREE.WebGLRenderTarget(w, h, {
+  const t = new RenderTarget(w, h, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: true,

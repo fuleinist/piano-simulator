@@ -49,6 +49,14 @@ export class MidiBus {
     if (this.state.dirty) this.keyTexture.needsUpdate = true;
   }
 
+  /** Copy the current MIDI scalar state into a set of TSL uniform nodes. */
+  bindUniforms(uniforms) {
+    if (!uniforms) return;
+    uniforms.uEnergy.value = this.state.energy;
+    uniforms.uPitchBalance.value = this.state.pitchBalance;
+    uniforms.uSustain.value = this.state.sustain;
+  }
+
   dispose() {
     this.keyTexture.dispose();
   }
