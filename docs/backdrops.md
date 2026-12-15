@@ -11,6 +11,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `off` | `#07090f` (`0x07090f`) | `1 / 2 / 0` | `1 / 2 / 0` | `1 / 2 / 0` | None |
 | `clouds` | `#e8a978` (`0xe8a978`) | `12 / 60,000 / 0` | `8 / 41,112 / 0` | `6 / 6,808 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `ocean` | `#5c759a` (`0x5c759a`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
+| `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#242228` (`0x242228`) | `30 / 100,000 / 0` | `8 / 37,000 / 0` | `5 / 6,256 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
@@ -58,6 +59,21 @@ A blue-hour 3D displaced water plane with perspective-compressed vertex waves, d
 - **Fog colour**: `#5c759a` (`0x5c759a`).
 
 ![Ocean backdrop at perform preset](screenshots/backdrops/ocean.png)
+
+---
+
+## Beach (`beach`)
+
+A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand with soft ripples and glossy wet-sand swash on the near half, and calm turquoise-to-cerulean surf with lacy foam and shallow caustics on the far half. Four long-period wave cascades roll onto the sand, and the swash and caustics track `uTime` and `uEnergy` on the GPU.
+
+- **Objects drawn**: Inverted afternoon sky dome (`beach:sky`), camera-facing sun disc (`beach:sun`), and the graded coast mesh (`beach:coast`; 180 / 128 / 80 segments and 4 / 3 / 2 wave cascades across tiers 0 / 1 / 2).
+- **Policy ceiling (`budgetFor('beach')`)**: 10 objects, 80,000 triangles, 0 particles.
+- **Measured budget**: Tier 0 — 3 objects, 66,040 triangles, 0 particles; Tier 2 — 3 objects, 14,040 triangles, 0 particles.
+- **MIDI signals**: `uEnergy` (lifts wave amplitude, foam and swash brightness), `uKeyTexture` (brightens the surf under sounding keys).
+- **Fog colour**: `#b8dce8` (`0xb8dce8`).
+- **Shader cost**: 1 `fbm`, 1 `vnoise`, 1 texture sample.
+
+![Beach backdrop at perform preset](screenshots/backdrops/beach.png)
 
 ---
 

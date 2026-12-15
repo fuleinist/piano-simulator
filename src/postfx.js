@@ -9,20 +9,27 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 // `renderer.render(scene, camera)` with zero overhead or visual change.
 //
 // When enabled via `?bloom=1` or `postfx.enable('bloom')`, builds a selective
-// MRT emissive pass (`bloomEmissive`) over the backdrop world so only bright
-// world elements (lamp lenses, sun glitter, swirl rings, star glow) bloom,
-// never the piano, hands, keys, sheet panel, or UI. Adds bloom in scene-linear
-// space before RenderPipeline's ACES tone fit & sRGB output transform.
+// MRT emissive pass (`bloomEmissive`) over the backdrop world at tier-scaled
+// reduced resolution so only bright world elements (lamp lenses, sun glitter,
+// swirl rings, star glow) bloom, never the piano, hands, keys, sheet panel,
+// or UI. Adds calibrated HDR bloom in scene-linear space before
+// RenderPipeline's ACES tone fit & sRGB output transform.
+//
+// Caches the active world's MRT-capable materials per world instance so steady-
+// state frames perform zero scene traversals or heap allocations.
 //
 // If the pipeline cannot build or run on the current backend, logs one warning,
 // disables itself, and falls back to `renderer.render(scene, camera)` without
 // throwing or producing a black frame.
 
 const DEFAULT_BLOOM = Object.freeze({
-  strength: 0.65,
-  radius: 0.50,
-  threshold: 0.12,
+  strength: 0.55,
+  radius: 0.42,
+  threshold: 0.22,
 });
+
+/** Resolution scale for the selective MRT emissive pass per quality tier (0..2). */
+export const BLOOM_RESOLUTION_SCALES = Object.freeze([0.5, 0.35, 0.25]);
 
 function rendererBackend(renderer) {
   if (!renderer || !renderer.backend) return 'unknown';
@@ -38,12 +45,16 @@ export class PostFx {
     this._enabled = false;
     this._failed = false;
     this._warned = false;
+    this._tier = 0;
+    this._resolutionScale = BLOOM_RESOLUTION_SCALES[0];
     this._pipeline = null;
     this._scenePass = null;
     this._emissivePass = null;
     this._bloomPass = null;
     this._scene = null;
     this._camera = null;
+    this._cachedWorld = null;
+    this._cachedMrtMats = [];
     this._activeMrtMats = [];
   }
 
@@ -55,7 +66,21 @@ export class PostFx {
   setBackdrop(backdrop) {
     if (this._backdrop === backdrop) return;
     this._backdrop = backdrop || null;
+    this._cachedWorld = null;
+    this._cachedMrtMats.length = 0;
     this._teardown();
+  }
+
+  /** Adjust selective MRT emissive resolution scale to match the active backdrop quality tier (0..2). */
+  setTier(tier) {
+    const idx = Math.max(0, Math.min(BLOOM_RESOLUTION_SCALES.length - 1, tier | 0));
+    this._tier = idx;
+    const nextScale = BLOOM_RESOLUTION_SCALES[idx];
+    if (nextScale === this._resolutionScale) return;
+    this._resolutionScale = nextScale;
+    if (this._emissivePass && typeof this._emissivePass.setResolutionScale === 'function') {
+      this._emissivePass.setResolutionScale(nextScale);
+    }
   }
 
   /** Enable or disable post-processing. Disabling releases pipeline resources immediately. */
@@ -93,10 +118,10 @@ export class PostFx {
     let emissivePass = null;
     let emissiveTex = null;
     if (this._backdrop && this._backdrop.planeScene) {
-      // Selective MRT pass over the 3D backdrop world only (half-res for low GPU cost).
+      // Selective MRT pass over the 3D backdrop world only (tier-scaled reduced resolution).
       emissivePass = pass(this._backdrop.planeScene, camera);
       emissivePass.setMRT(mrtSpec);
-      emissivePass.setResolutionScale(0.5);
+      emissivePass.setResolutionScale(this._resolutionScale);
       emissiveTex = emissivePass.getTextureNode('bloomEmissive');
     } else {
       scenePass.setMRT(mrtSpec);
@@ -110,7 +135,7 @@ export class PostFx {
       DEFAULT_BLOOM.threshold,
     );
     const pipeline = new this._PipelineClass(this.renderer);
-    // Add linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
+    // Add calibrated HDR linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
     pipeline.outputNode = scenePassColor.add(bloomPass);
 
     this._scene = scene;
@@ -120,6 +145,25 @@ export class PostFx {
     this._bloomPass = bloomPass;
     this._pipeline = pipeline;
     return pipeline;
+  }
+
+  /** Collect MRT-capable materials once per mounted world so render() avoids per-frame traversal. */
+  _resolveMrtMaterials() {
+    if (!this._backdrop || !this._backdrop.planeScene) return this._cachedMrtMats;
+    const current = this._backdrop._current || null;
+    if (current && current === this._cachedWorld) return this._cachedMrtMats;
+    this._cachedWorld = current;
+    this._cachedMrtMats.length = 0;
+    const root = current && current.group ? current.group : this._backdrop.planeScene;
+    if (typeof root.traverse === 'function') {
+      root.traverse((obj) => {
+        const mat = obj && obj.material;
+        if (mat && mat.userData && mat.userData.bloomMrt && !this._cachedMrtMats.includes(mat)) {
+          this._cachedMrtMats.push(mat);
+        }
+      });
+    }
+    return this._cachedMrtMats;
   }
 
   _failPipeline(err) {
@@ -137,6 +181,9 @@ export class PostFx {
       this.renderer.render(scene, camera);
       return;
     }
+    if (this._backdrop && Number.isFinite(this._backdrop.tier) && this._backdrop.tier !== this._tier) {
+      this.setTier(this._backdrop.tier);
+    }
     const outgoing = this._backdrop && this._backdrop._outgoing;
     const prevOutVis = outgoing ? outgoing.group.visible : false;
     const mrtMats = this._activeMrtMats;
@@ -144,14 +191,13 @@ export class PostFx {
     try {
       const pipeline = this._ensurePipeline(scene, camera);
       if (outgoing) outgoing.group.visible = false;
-      if (this._backdrop && this._backdrop.planeScene) {
-        this._backdrop.planeScene.traverse((obj) => {
-          const mat = obj && obj.material;
-          if (mat && mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
-            mat.mrtNode = mat.userData.bloomMrt;
-            mrtMats.push(mat);
-          }
-        });
+      const candidates = this._resolveMrtMaterials();
+      for (let i = 0; i < candidates.length; i++) {
+        const mat = candidates[i];
+        if (mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
+          mat.mrtNode = mat.userData.bloomMrt;
+          mrtMats.push(mat);
+        }
       }
       pipeline.render();
     } catch (err) {
@@ -168,6 +214,13 @@ export class PostFx {
     return {
       enabled: this._enabled,
       backend: rendererBackend(this.renderer),
+    };
+  }
+
+  metrics() {
+    return {
+      resolutionScale: this._resolutionScale,
+      cachedMrtMaterials: this._cachedMrtMats.length,
     };
   }
 
@@ -190,7 +243,9 @@ export class PostFx {
     }
     this._scene = null;
     this._camera = null;
-    this._activeMrtMats = [];
+    this._cachedWorld = null;
+    this._cachedMrtMats.length = 0;
+    this._activeMrtMats.length = 0;
   }
 
   dispose() {

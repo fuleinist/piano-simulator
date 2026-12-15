@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PerspectiveCamera, Scene } from 'three/webgpu';
-import { PostFx } from '../src/postfx.js';
+import { BLOOM_RESOLUTION_SCALES, PostFx } from '../src/postfx.js';
 import { createWorld } from '../src/backdrops/index.js';
 import { createUniforms } from '../src/backdropcommon.js';
 
@@ -73,6 +73,48 @@ test('PostFx builds a selective MRT bloom pipeline over backdrop.planeScene when
   postfx.disable('bloom');
   assert.equal(pipeDisposed, true, 'disabling bloom disposes pipeline');
   postfx.dispose();
+});
+
+test('PostFx scales emissive resolution by tier and caches per-world MRT materials', () => {
+  const renderer = makeFakeRenderer();
+  class FakePipeline {
+    constructor(r) { this.renderer = r; this.outputNode = null; }
+    render() {}
+    dispose() {}
+  }
+  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex });
+  const u = createUniforms();
+  const stageWorld = createWorld('stage', { uniforms: u });
+  stageWorld.build();
+
+  let traverseCalls = 0;
+  const origTraverse = stageWorld.group.traverse.bind(stageWorld.group);
+  stageWorld.group.traverse = (fn) => {
+    traverseCalls += 1;
+    return origTraverse(fn);
+  };
+
+  const planeScene = new Scene();
+  planeScene.add(stageWorld.group);
+  const backdropStub = { planeScene, _current: stageWorld, _outgoing: null, tier: 0 };
+  postfx.setBackdrop(backdropStub);
+  postfx.enable('bloom');
+
+  const stageScene = new Scene();
+  const camera = new PerspectiveCamera();
+  postfx.render(stageScene, camera);
+  postfx.render(stageScene, camera);
+
+  assert.equal(traverseCalls, 1, 'caches MRT materials after first frame for the active world');
+  assert.equal(postfx.metrics().resolutionScale, BLOOM_RESOLUTION_SCALES[0]);
+  assert.ok(postfx.metrics().cachedMrtMaterials > 0, 'records cached emissive materials');
+
+  backdropStub.tier = 2;
+  postfx.render(stageScene, camera);
+  assert.equal(postfx.metrics().resolutionScale, BLOOM_RESOLUTION_SCALES[2], 'adapts emissive scale on tier change');
+
+  postfx.dispose();
+  stageWorld.dispose();
 });
 
 test('PostFx logs one warning, stays off, and falls back to direct render if pipeline fails', () => {

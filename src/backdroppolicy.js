@@ -2,10 +2,10 @@
 // global, so node --test can import every function here.
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
-// golden-hour cloud deck, waves on a beach, the Milky Way, a sand sea,
-// an oil-paint flow-field, swirling night vortices, or a concert stage.
-// Each scene also carries the colours the stage must take on, so the fog, the
-// lights and the reflections agree with the ground the piano sits over.
+// golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, the Milky Way,
+// a sand sea, an oil-paint flow-field, swirling night vortices, or a concert
+// stage. Each scene also carries the colours the stage must take on, so the
+// fog, the lights and the reflections agree with the ground the piano sits over.
 //
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
@@ -96,9 +96,9 @@ export const BACKDROPS = {
   },
   clouds: {
     label: 'Clouds',
-    // Golden hour: a low sun ahead and to the right. Warm amber light rakes
-    // across the cloud tops, deep plum fills the valleys, and a cool fill
-    // keeps the keys and hands readable.
+    // Golden hour: a low sun ahead and to the right. Warm light on the keys,
+    // violet shade in the cloud gaps, and a warm haze that the fog and the
+    // horizon share.
     fog: 0xe8a978,
     key: { color: 0xffb36b, intensity: 2.8, pos: [16, 15, -38] },
     hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
@@ -136,6 +136,27 @@ export const BACKDROPS = {
     shadow: 0.10,
     shadowColor: 0x0a162c,
     sun: [-16, 18, -42],
+  },
+  beach: {
+    label: 'Beach',
+    // Sunlit coastal afternoon: half warm golden sand beach and half gentle
+    // turquoise ocean waves lapping over glossy wet sand under a clear sky.
+    fog: 0xb8dce8,
+    key: { color: 0xfff1d6, intensity: 2.55, pos: [28, 28, -36] },
+    hemi: { sky: 0xaad8f5, ground: 0xc2a87e, intensity: 0.72 },
+    rim: { color: 0x6cb8ff, intensity: 0.9, pos: [-26, 18, 26] },
+    warm: { color: 0xffd296, intensity: 44 },
+    environmentIntensity: 0.68,
+    background: {
+      top: 0x2b74b8,
+      mid: 0x7ab8dc,
+      bottom: 0xb8dce8,
+      stars: false,
+      glow: { x: 0.72, y: 0.82, rx: 0.42, ry: 0.16, color: 0xfff0c8, strength: 0.56, disc: 0.026 },
+    },
+    shadow: 0.24,
+    shadowColor: 0x2a3b4c,
+    sun: [28, 28, -36],
   },
   stars: {
     label: 'Stars',
@@ -242,7 +263,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -337,9 +358,6 @@ export const MAX_BUDGET = Object.freeze({
 
 /**
  * Per-world resource budgets (`{ objects, triangles, particles }`).
- * Current plate worlds build a single 2-triangle quad with no particles; each
- * entry stays well under MAX_BUDGET so future 3D worlds have room to grow
- * within the hard ceiling.
  */
 export const WORLD_BUDGETS = Object.freeze({
   off: Object.freeze({
@@ -362,6 +380,14 @@ export const WORLD_BUDGETS = Object.freeze({
     /** 3D ocean: sky dome, sun disc on glitter axis, and displaced water plane. */
     objects: 10,
     /** Upper bound across sky dome, sun disc, and high-tier displaced water grid. */
+    triangles: 80000,
+    /** No particle systems. */
+    particles: 0,
+  }),
+  beach: Object.freeze({
+    /** 3D coastal beach: sunny sky dome, afternoon sun disc, and half-sand/half-ocean mesh. */
+    objects: 10,
+    /** Upper bound across sky dome, sun disc, and high-tier coastal mesh. */
     triangles: 80000,
     /** No particle systems. */
     particles: 0,

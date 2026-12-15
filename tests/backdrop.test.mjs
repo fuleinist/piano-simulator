@@ -19,14 +19,14 @@ function worldCost(id) {
   return c;
 }
 
-const SCENES = ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
+const SCENES = ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
 
-test('the backdrop cycle runs off, clouds, ocean, stars, dunes, impasto, swirl, stage and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
+test('the backdrop cycle runs off, clouds, ocean, beach, stars, dunes, impasto, swirl, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
   let id = 'off';
   const walk = [];
-  for (let i = 0; i < 8; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage', 'off']);
+  for (let i = 0; i < BACKDROP_ORDER.length; i++) { id = nextBackdrop(id); walk.push(id); }
+  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
@@ -236,7 +236,7 @@ test('dispose releases what the backdrop created, and is safe twice', () => {
   assert.ok(body.includes('this.quad.material.dispose()'), 'the quad material is released');
   assert.ok(body.includes('this.shadow.geometry.dispose()'), 'the shadow geometry is released');
   assert.ok(body.includes('this.shadow.material.dispose()'), 'the shadow material is released');
-  assert.ok(body.includes('this.targets'), 'the offscreen targets are released');
+  assert.ok(body.includes('this.targets'), 'dispose walks the offscreen targets');
   assert.ok(body.includes('target.dispose()'), 'each target is released');
   assert.ok(body.includes('this.pmrem.dispose()'), 'the pmrem generator is released');
   assert.ok(body.includes('this._fallbackKeys'), 'the fallback key texture is released');
