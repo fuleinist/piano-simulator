@@ -8,7 +8,8 @@ import {
 } from 'three/tsl';
 import { BACKDROPS, CLOUD_SCALE, budgetFor } from '../backdroppolicy.js';
 import {
-  createContext, hash12, keyGlow, toSRGB, toneFit,
+  aerialPerspective, atmosphereScattering, createContext, hash12, hgPhase,
+  keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
   World, billboardBasisPlate, createSkyDomeMesh, createSunDiscMesh,
@@ -18,9 +19,9 @@ import {
 // 3D golden-hour cloudscape built inside the plate's own frame (+X across the
 // keyboard, +Y toward the horizon, +Z up out of the plate). Organised into
 // three distinct depth tiers (near/mid/far across 4–6 instanced layers) with
-// sharply differentiated billboard scale, drift speed, edge sharpness, and
-// atmospheric haze into BACKDROPS.clouds.fog, placed in asymmetric clusters
-// with full per-instance rotation/scale variance so no motif repeats.
+// Rayleigh/Mie sky scattering, Beer-Powder + dual-lobe Henyey-Greenstein
+// silver-lining shading, vertical anvil erosion, and graded aerial perspective
+// into BACKDROPS.clouds.fog.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -103,31 +104,22 @@ function createCloudPuffGeometry(radialSegs, rings) {
   return geo;
 }
 
-/** Build the inverted sky dome with a continuous graded horizon haze band (no hard seam). */
+/** Build the inverted sky dome with Rayleigh/Mie atmospheric scattering and graded horizon haze. */
 function buildCloudSky(ctx, u) {
   const bg = BACKDROPS.clouds.background;
-  const topLin = hexToSceneLinear(bg.top);
-  const midLin = hexToSceneLinear(bg.mid);
-  const botLin = hexToSceneLinear(bg.bottom);
-  const glowLin = hexToSceneLinear(bg.glow.color);
+  const topLin = vec3(...hexToSceneLinear(bg.top));
+  const midLin = vec3(...hexToSceneLinear(bg.mid));
+  const botLin = vec3(...hexToSceneLinear(bg.bottom));
+  const glowLin = vec3(...hexToSceneLinear(bg.glow.color));
 
   const dir = normalize(positionWorld.sub(cameraPosition));
-  const elev = clamp(dir.y, 0.0, 1.0);
-  const down = clamp(dir.y.negate(), 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
   const sun2 = normalize(u.uSunDir.xz);
   const ray2 = normalize(dir.xz.add(1e-5));
   const sunAlign = max(dot(ray2, sun2).mul(0.5).add(0.5), 0.0);
 
-  // Upper hemisphere: wide smooth ramp from golden horizon -> rose mid -> deep indigo zenith.
-  const s1 = smoothstep(0.0, 0.22, elev);
-  const s2 = smoothstep(0.08, 0.56, elev);
-  const lo = mix(vec3(...botLin), vec3(...midLin), s1);
-  const skyLin = mix(lo, vec3(...topLin), s2).toVar();
-
-  const sunDot = max(dot(dir, sunDir), 0.0);
-  const sunHalo = pow(sunDot, 6.0).mul(0.45).add(pow(sunDot, 24.0).mul(0.55));
-  skyLin.addAssign(vec3(...glowLin).mul(sunHalo).mul(smoothstep(-0.08, 0.16, dir.y)));
+  // Upper hemisphere: Rayleigh optical-depth ramp + Henyey-Greenstein Mie sun halo.
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.72).toVar();
 
   // MIDI horizon warming above the sounding keys along the horizon band.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -136,7 +128,7 @@ function buildCloudSky(ctx, u) {
   const inSpan = smoothstep(-28.0, -24.0, projX).mul(smoothstep(28.0, 24.0, projX));
   const keyV = clamp(ctx.sampleKey(vec2(keyGlow(projX), 0.5)).r, 0.0, 1.0);
   skyLin.addAssign(vec3(1.1, 0.72, 0.42).mul(horizonBand).mul(inSpan).mul(keyV).mul(energy.mul(0.75).add(0.25)).mul(0.38));
-  skyLin.addAssign(vec3(...glowLin).mul(horizonBand).mul(energy).mul(0.10));
+  skyLin.addAssign(glowLin.mul(horizonBand).mul(energy).mul(0.10));
 
   // Lower hemisphere: twilight valley gap visible through cloud openings from above.
   const gapLin = mix(vec3(0.06, 0.06, 0.16), vec3(1.15, 0.50, 0.22), pow(sunAlign, 1.5).mul(0.88));
@@ -223,10 +215,11 @@ function createCloudLayerMaterial(u) {
 }
 
 /**
- * Fragment body for instanced cloud puffs. Uses per-layer sharpness, aerial
- * perspective haze, and per-instance rotated/scaled noise coordinates so near
- * banks read crisp and high-contrast while far banks soften into golden mist,
- * with zero repeating motifs across the frame.
+ * Fragment body for instanced cloud puffs. Combines vertical anvil profile
+ * shaping, Beer-Powder multi-scattering energy conservation, dual-lobe
+ * Henyey-Greenstein silver-lining scattering, and Rayleigh/Mie aerial
+ * perspective so near cumulus banks read volumetric while far banks dissolve
+ * into golden horizon mist.
  */
 function buildCloudFragment(
   ctx,
@@ -248,6 +241,7 @@ function buildCloudFragment(
 
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
+  const sunDir = normalize(u.uSunDir);
   const sun2 = normalize(u.uSunDir.xz);
   const drift = u.uWind.mul(u.uDrift).mul(u.uTime);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.clouds.fog));
@@ -263,6 +257,10 @@ function buildCloudFragment(
   const d = ctx.fbm(pc);
   const toward = ctx.fbm(pc.add(sun2.mul(0.28)));
 
+  // Vertical anvil density profile: fuller cumulus base, sculpted billowy crest.
+  const puffTop = clamp(vUvNode.y, 0.0, 1.0);
+  const anvilProfile = smoothstep(0.02, 0.24, puffTop).mul(float(1.0).sub(smoothstep(0.66, 0.98, puffTop).mul(0.45)));
+
   // Depth-tier sharpness: near layers cut crisper edges; far layers stay soft and wispy.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
@@ -271,19 +269,25 @@ function buildCloudFragment(
   const puffEnv = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), envExp);
   const loEdge = mix(float(0.22), float(0.37), sharp).add(thinShift);
   const hiEdge = mix(float(0.76), float(0.56), sharp).add(thinShift.mul(0.5));
-  const cover = smoothstep(loEdge, hiEdge, d.mul(0.82).add(puffEnv.mul(0.32)));
+  const cover = smoothstep(loEdge, hiEdge, d.mul(0.78).add(puffEnv.mul(0.28)).add(anvilProfile.mul(0.10)));
 
-  // Golden-hour shading: deeper plum-indigo contrast in near banks, lifted by warm haze in far banks.
-  const puffTop = clamp(vUvNode.y, 0.0, 1.0);
+  // Beer-Powder transmittance + dual-lobe Henyey-Greenstein silver-lining scattering.
+  const viewRay = normalize(positionWorld.sub(cameraPosition));
+  const cosSun = clamp(dot(viewRay, sunDir), -1.0, 1.0);
+  const phase = mix(hgPhase(cosSun, float(-0.25)), hgPhase(cosSun, float(0.65)), 0.72);
+  const silverLining = clamp(phase.mul(0.28), 0.15, 1.85);
+
+  const tau = max(toward.mul(2.35), 0.02);
+  const beer = exp(tau.negate());
+  const powder = float(1.0).sub(exp(tau.mul(-2.0))).mul(0.65).add(0.35);
   const lit = clamp(
-    float(1.22).sub(toward.mul(1.85)).add(d.sub(toward).mul(1.50)).add(puffTop.sub(0.45).mul(0.38)),
+    beer.mul(powder).mul(1.85).add(d.sub(toward).mul(1.35)).add(puffTop.sub(0.45).mul(0.36)),
     0.0,
     1.0,
   );
   const crest = smoothstep(0.44, 0.78, d);
   const toPoint = normalize(positionWorld.xz.sub(cameraPosition.xz).add(1e-5));
   const sunAlign = max(dot(toPoint, sun2).mul(0.5).add(0.5), 0.0);
-  const sunAlign2 = sunAlign.mul(sunAlign);
 
   const sunLit = u.uSunColor.mul(crest.mul(0.74).add(1.38));
   const midTone = vec3(0.56, 0.33, 0.43);
@@ -291,9 +295,9 @@ function buildCloudFragment(
   const cloud = mix(shade, midTone, smoothstep(0.0, 0.55, lit)).toVar();
   cloud.assign(mix(cloud, sunLit, smoothstep(0.32, 1.0, lit)));
 
-  // Backlit golden rims concentrated on sharp near/mid banks.
+  // Henyey-Greenstein backlit golden silver-lining rims on sharp near/mid banks.
   const edge = smoothstep(0.34, 0.46, d).mul(float(1.0).sub(smoothstep(0.46, 0.64, d)));
-  cloud.addAssign(u.uSunColor.mul(edge).mul(sunAlign2.mul(0.85).add(0.35)).mul(sharp.mul(0.65).add(0.35)));
+  cloud.addAssign(u.uSunColor.mul(edge).mul(silverLining).mul(sharp.mul(0.65).add(0.35)));
 
   // MIDI reactions: energy brightens crests (weighted by pitch balance) and sounding keys warm thin rims.
   const keyX = keyGlow(positionWorld.x);
@@ -301,11 +305,19 @@ function buildCloudFragment(
   cloud.addAssign(u.uSunColor.mul(smoothstep(0.35, 1.0, lit)).mul(energy).mul(balance.mul(0.4).add(0.6)).mul(0.14));
   cloud.addAssign(vec3(1.0, 0.72, 0.45).mul(edge).mul(keyV).mul(energy).mul(0.16));
 
-  // Graded aerial perspective: combine per-tier haze with view distance so far decks dissolve into uFogColor.
-  const distHaze = smoothstep(32.0, 260.0, fogDepth);
-  const totalHaze = clamp(layerHaze.add(distHaze.mul(0.45)), 0.0, 0.92);
-  const warmed = mix(cloud, vec3(1.05, 0.56, 0.30), smoothstep(24.0, 150.0, fogDepth).mul(sunAlign2).mul(0.24));
-  const out = mix(warmed, fogLin, totalHaze);
+  // Graded Rayleigh/Mie aerial perspective combining per-tier haze with view distance.
+  const aer = aerialPerspective(
+    cloud,
+    fogLin,
+    fogDepth,
+    viewRay.y,
+    32.0,
+    260.0,
+    sunAlign,
+    vec3(1.05, 0.56, 0.30),
+    0.88,
+  );
+  const out = mix(aer, fogLin, clamp(layerHaze.mul(0.75), 0.0, 0.82));
   const fin = ctx.finish(out);
   const alpha = clamp(puffEnv.mul(cover).mul(layerDensity).mul(wrapFade).mul(float(1.0).sub(energy.mul(0.10))), 0.0, 1.0);
   return vec4(fin.rgb, alpha);

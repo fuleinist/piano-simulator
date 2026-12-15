@@ -13,9 +13,10 @@ import {
 import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 
 // 3D lit concert stage in plate frame (+X keys, +Y horizon = world -Z, +Z up = world +Y):
-// dark hall dome + acoustic back/side walls, reflective floor with 6 discrete
-// elliptical pools, slim overhead truss, 6 lamps + emissive lenses, 6 Fresnel-rimmed
-// additive beam cones clipped into the floor, and drifting low floor haze.
+// dark hall dome + acoustic back/side walls, micro-roughness reflective floor
+// with 6 discrete elliptical pools, slim overhead truss, 6 lamps + anamorphic
+// filmic lenses, 6 angle-compensated volumetric beam shafts clipped into the
+// floor, and drifting low floor haze.
 
 const SKY_RADIUS = 560;
 const LAMP_Y = 32.0;
@@ -82,17 +83,22 @@ function buildStageSky(_ctx, u) {
   return vec4(col.add(dither), 1.0);
 }
 
-/** Dark brushed concert floor with 6 distinct elliptical spotlight pools, dark gaps, and room fill. */
+/**
+ * Dark brushed concert floor with micro-roughness sheen masking (wet-puddle-rain
+ * inspiration) so the 6 elliptical spotlight pools and active-key reflection
+ * streaks read with tactile surface variation.
+ */
 function buildStageFloor(ctx, u) {
   const xz = positionWorld.xz;
   const fogDepth = negate(positionView.z);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
   const V = normalize(cameraPosition.sub(positionWorld));
-  const fresnel = pow(clamp(float(1.0).sub(max(V.y, 0.0)), 0.0, 1.0), 2.0);
+  const fresnel = pow(clamp(float(1.0).sub(max(V.y, 0.0)), 0.0, 1.0), 2.2);
 
-  // Dark brushed concert floor (luma ~16-24 so perform/top/side/close stay dark yet never pure black).
+  // Dark brushed concert floor + subtle micro-roughness sheen mask (polished planks vs satin zones).
   const grain = ctx.fbm(vec2(xz.x.mul(0.32), xz.y.mul(0.075)));
+  const polishMask = smoothstep(0.32, 0.74, grain);
   const stageWash = exp(dot(xz, xz).negate().div(3200.0)).mul(0.014);
   const col = vec3(0.017, 0.019, 0.026).add(vec3(0.010, 0.011, 0.016).mul(stageWash.mul(40.0)))
     .mul(grain.mul(0.35).add(0.82)).toVar();
@@ -120,16 +126,16 @@ function buildStageFloor(ctx, u) {
 
     // Crisp bounded ellipse per lamp with clear dark gaps between neighbours (rBot=2.65 vs 8.0 spacing).
     const colWeight = exp(xz.x.sub(s.ax).mul(xz.x.sub(s.ax)).negate().div(14.0)).mul(keyHere);
-    const tight = float(2.35).add(colWeight.mul(1.8));
+    const tight = float(2.35).add(colWeight.mul(1.8)).add(polishMask.mul(0.45));
     const spot = exp(rad.mul(rad).negate().mul(tight)).mul(smoothstep(1.16, 0.18, rad));
     poolSum.addAssign(mix(warmTint, coolTint, s.colMix).mul(spot).mul(float(0.185).add(energy.mul(0.11)).add(colWeight.mul(0.28))));
   }
 
-  col.addAssign(poolSum.mul(grain.mul(0.28).add(0.86)).mul(fresnel.mul(0.32).add(0.82)));
+  col.addAssign(poolSum.mul(grain.mul(0.28).add(0.86)).mul(fresnel.mul(polishMask.mul(0.28).add(0.24)).add(0.82)));
 
-  // Subtle floor reflection streaks aligned to active keys.
+  // Tactile brushed floor reflection streaks aligned to active keys.
   const reflFade = exp(abs(xz.y.add(5.0)).mul(-0.075));
-  col.addAssign(mix(warmTint, coolTint, kx).mul(keyHere).mul(reflFade).mul(grain.mul(0.45).add(0.55)).mul(fresnel.mul(0.10).add(0.05)));
+  col.addAssign(mix(warmTint, coolTint, kx).mul(keyHere).mul(reflFade).mul(polishMask.mul(0.55).add(0.45)).mul(fresnel.mul(0.14).add(0.05)));
 
   // Soft horizon fog dissolution into BACKDROPS.stage.fog (no straight floor edge at any preset).
   const horizonHaze = clamp(smoothstep(65.0, 235.0, fogDepth).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.8).mul(0.55)), 0.0, 1.0);
@@ -152,25 +158,28 @@ function buildWallFragment(_ctx, u) {
 function buildRigFragment(_ctx, u) {
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
   // Soft atmospheric veil keeps the truss low-contrast behind the translucent sheet music.
-  const rigCol = mix(vec3(0.018, 0.020, 0.028), fogLin.mul(0.62), 0.58);
+  const rigCol = mix(vec3(0.014, 0.016, 0.022), fogLin.mul(0.48), 0.64);
   return vec4(toSRGB(toneFit(rigCol, u.uExposure)), 1.0);
 }
 
-/** Small emissive spotlight lenses glowing cleanly at the mouth of each overhead lamp head. */
+/** Emissive spotlight lenses with subtle anamorphic horizontal filmic flare streaks on peak energy. */
 function buildLensFragment(ctx, u, vUvNode = uv(), vColMixNode = float(0.5)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vColMixNode);
+  const anamorphicStreak = exp(p.y.mul(p.y).negate().mul(28.0)).mul(exp(p.x.mul(p.x).negate().mul(2.4))).mul(energy.mul(0.85));
   const lensLin = mix(tint.mul(1.15), vec3(1.85, 1.78, 1.72), smoothstep(0.55, 0.0, r2).mul(0.75))
+    .add(tint.mul(anamorphicStreak))
     .mul(float(0.95).add(energy.mul(0.75)));
   return vec4(toSRGB(toneFit(lensLin, u.uExposure)), 1.0);
 }
 
 /**
- * Discrete volumetric beam cones: soft luminous core + Fresnel-shaped defined rim edge
- * where the cone turns away from the camera, bright peak near lens (>= 2.5x haze),
- * decaying smoothly into the floor pool, narrowing & brightening on uKeyTexture.
+ * Angle-compensated volumetric beam shafts: combines optical-path thickness
+ * compensation (`1 / max(facing, 0.28)` clamped and rim-feathered) so shafts
+ * stay full-bodied from steep camera angles instead of thinning out, while
+ * narrowing and brightening cleanly on uKeyTexture.
  */
 function buildBeamFragment(ctx, u, vNormal = vec3(0, 0, 1), vBeamData = vec4(0.5, 0.5, 0.5, 0.0)) {
   const along = clamp(vBeamData.x, 0.0, 1.0);
@@ -181,21 +190,22 @@ function buildBeamFragment(ctx, u, vNormal = vec3(0, 0, 1), vBeamData = vec4(0.5
   const V = normalize(cameraPosition.sub(positionWorld));
   const facing = clamp(abs(dot(N, V)), 0.0, 1.0);
 
-  // Soft interior shaft core + Fresnel-shaped bright cone rim defining each discrete light shaft.
-  const core = pow(facing, float(1.45).add(keyV.mul(3.0))).mul(0.68);
-  const rim = pow(float(1.0).sub(facing), 2.1).mul(smoothstep(0.02, 0.24, facing)).mul(0.92);
-  const profile = core.add(rim).mul(smoothstep(0.0, 0.10, facing));
+  // Angle-compensated optical path depth: thickens gently at oblique angles while keeping smooth cone edges.
+  const pathThickness = clamp(float(0.72).div(max(facing, 0.30)), 0.85, 1.95);
+  const core = pow(facing, float(1.45).add(keyV.mul(3.0))).mul(0.62).mul(pathThickness);
+  const rim = pow(float(1.0).sub(facing), 2.1).mul(smoothstep(0.02, 0.24, facing)).mul(0.88);
+  const profile = core.add(rim).mul(smoothstep(0.0, 0.12, facing));
 
-  const lensFade = smoothstep(0.0, 0.035, along);
+  const lensFade = smoothstep(0.0, 0.045, along);
   // Strong brightness peak right below the lens decaying gently down to the floor pool.
-  const lensPeak = exp(along.negate().mul(4.5)).mul(1.35);
+  const lensPeak = exp(along.negate().mul(4.5)).mul(1.25);
   const shaftFalloff = exp(along.negate().mul(1.25)).mul(0.62).add(0.22);
   const floorTouch = smoothstep(1.04, 0.93, along);
 
   const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vBeamData.z);
   const intensity = profile.mul(lensFade).mul(lensPeak.add(shaftFalloff)).mul(floorTouch)
-    .mul(float(0.26).add(energy.mul(0.18)).add(keyV.mul(0.42)));
-  const alpha = clamp(profile.mul(lensFade).mul(floorTouch).mul(float(0.62).add(energy.mul(0.20)).add(keyV.mul(0.24))), 0.0, 1.0);
+    .mul(float(0.24).add(energy.mul(0.18)).add(keyV.mul(0.42)));
+  const alpha = clamp(profile.mul(lensFade).mul(floorTouch).mul(float(0.58).add(energy.mul(0.20)).add(keyV.mul(0.24))), 0.0, 1.0);
   return vec4(toSRGB(toneFit(tint.mul(intensity), u.uExposure)), alpha);
 }
 

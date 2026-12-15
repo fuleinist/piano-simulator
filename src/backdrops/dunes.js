@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
-  fwidth, length, max, mix, mod, negate, normalize, positionLocal, positionView,
-  positionWorld, pow, screenCoordinate, sin, smoothstep, sqrt, uv, varying,
-  vec2, vec3, vec4,
+  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, floor,
+  fract, fwidth, length, max, mix, mod, negate, normalize, positionLocal,
+  positionView, positionWorld, pow, screenCoordinate, sin, smoothstep, sqrt,
+  uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
-  createContext, hash12, keyGlow, toSRGB, toneFit,
+  aerialPerspective, atmosphereScattering, createContext, hash12, keyGlow,
+  toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
   World, billboardBasisPlate, createSkyDomeMesh, createSunDiscMesh,
@@ -16,10 +17,10 @@ import {
 } from './base.js';
 
 // 3D desert sand sea built inside the plate's own frame (+X across the
-// keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises an
-// inverted afternoon sky dome with graded horizon haze into BACKDROPS.dunes.fog,
-// a warm sun disc along BACKDROPS.dunes.sun, a 2-octave ridged heightfield
-// terrain that flattens with camera distance, and up to 512 wind-driven dust
+// keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises a
+// Rayleigh/Mie late-afternoon sky dome, warm sun disc, 2-octave ridged
+// heightfield terrain with parallax micro-ripple relief, anti-aliased silica
+// glints, aerial-perspective horizon scattering, and up to 512 wind-driven dust
 // motes skimming above the dune crests.
 
 const SKY_RADIUS = 560;
@@ -96,26 +97,19 @@ function evalDuneField(pXY, windPlate, t) {
   return { hRaw, hNorm, ridgeCrest, across, wander };
 }
 
-/** Build the late-afternoon desert sky dome with a wide graded haze band into uFogColor. */
+/** Build the late-afternoon desert sky dome with Rayleigh/Mie atmospheric scattering. */
 function buildDuneSky(_ctx, u) {
   const bg = BACKDROPS.dunes.background;
-  const topLin = hexToSceneLinear(bg.top);
-  const midLin = hexToSceneLinear(bg.mid);
-  const botLin = hexToSceneLinear(bg.bottom);
-  const glowLin = hexToSceneLinear(bg.glow.color);
+  const topLin = vec3(...hexToSceneLinear(bg.top));
+  const midLin = vec3(...hexToSceneLinear(bg.mid));
+  const botLin = vec3(...hexToSceneLinear(bg.bottom));
+  const glowLin = vec3(...hexToSceneLinear(bg.glow.color));
 
   const dir = normalize(positionWorld.sub(cameraPosition));
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const s1 = smoothstep(0.0, 0.18, elev);
-  const s2 = smoothstep(0.08, 0.42, elev);
-  const lo = mix(vec3(...botLin), vec3(...midLin), s1);
-  const skyLin = mix(lo, vec3(...topLin), s2).toVar();
-
-  const sunDot = max(dot(dir, sunDir), 0.0);
-  const sunHalo = pow(sunDot, 5.0).mul(0.38).add(pow(sunDot, 22.0).mul(0.45));
-  skyLin.addAssign(vec3(...glowLin).mul(sunHalo).mul(smoothstep(-0.06, 0.14, dir.y)));
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.66);
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   // Wide smooth desert haze band centered at dir.y = 0 so flattened dunes meet sky seamlessly.
@@ -171,9 +165,9 @@ function buildDuneVertex(_ctx, u, vNormal, vData) {
 }
 
 /**
- * Fragment stage: slope shading, warm sun term along uSunDir, thin crest lines
- * where slopes face away, near-black trough shadows, fwidth-faded windward
- * ripples, MIDI gust & key-crest brightening, and graded haze into uFogColor.
+ * Fragment stage: slope shading, view-ray parallax windward ripple micro-relief,
+ * footprint-clamped anisotropic silica glints, thin crest rims, MIDI gust &
+ * key-crest brightening, and Rayleigh/Mie aerial perspective into uFogColor.
  */
 function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.5, 50.0, 0.0)) {
   const fogDepth = negate(positionView.z);
@@ -188,19 +182,29 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const wind = normalize(u.uWind);
   const alongW = dot(xz, wind);
   const nearDetail = float(1.0).sub(smoothstep(24.0, 145.0, viewDist));
-
-  // Fine sand grain FBM + windward ripples faded cleanly by pixel footprint fwidth().
-  const grain = ctx.fbm(xz.mul(0.09).add(wind.mul(t.mul(0.08))));
-  const rp = across.mul(3.1).add(grain.mul(6.5));
-  const ripple = sin(rp).mul(0.5).add(0.5)
-    .mul(float(1.0).sub(smoothstep(1.2, 3.0, fwidth(rp))))
-    .mul(nearDetail);
-
-  const N = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(vNormal), float(1.0).sub(smoothstep(70.0, 235.0, viewDist)).mul(0.85).add(0.15)));
   const V = normalize(cameraPosition.sub(positionWorld));
+
+  // Fine sand grain FBM + view-ray parallax micro-relief windward ripples (fwidth AA).
+  const grain = ctx.fbm(xz.mul(0.09).add(wind.mul(t.mul(0.08))));
+  const parallaxShift = dot(V.xz, vec2(wind.y.negate(), wind.x)).div(max(V.y, 0.28)).mul(0.32).mul(nearDetail);
+  const rp = across.mul(3.1).add(grain.mul(6.5)).add(parallaxShift);
+  const rippleAA = float(1.0).sub(smoothstep(1.2, 3.0, fwidth(rp)));
+  const ripple = sin(rp).mul(0.5).add(0.5).mul(rippleAA).mul(nearDetail);
+  const rippleSlope = cos(rp).mul(rippleAA).mul(nearDetail).mul(0.14);
+
+  const baseN = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(vNormal), float(1.0).sub(smoothstep(70.0, 235.0, viewDist)).mul(0.85).add(0.15)));
+  const N = normalize(baseN.add(vec3(wind.y.negate().mul(rippleSlope), 0.0, wind.x.mul(rippleSlope))));
   const ndl = max(dot(N, u.uSunDir), 0.0);
   const H = normalize(u.uSunDir.add(V));
-  const sheen = pow(max(dot(N, H), 0.0), 14.0).mul(0.18).mul(ndl);
+  const ndh = max(dot(N, H), 0.0);
+  const sheen = pow(ndh, 14.0).mul(0.18).mul(ndl);
+
+  // Anisotropic sun-aligned silica micro-glints on lit near-field sand, footprint-damped against shimmer.
+  const sparkleCell = floor(xz.mul(4.5));
+  const sparkleHash = hash12(sparkleCell.add(vec2(13.7, 29.1)));
+  const sparkleGate = smoothstep(0.94, 0.995, sparkleHash);
+  const sparkleAA = float(1.0).sub(smoothstep(0.25, 0.85, fwidth(xz.x.mul(4.5))));
+  const silicaGlint = sparkleGate.mul(pow(ndh, 24.0)).mul(ndl).mul(nearDetail).mul(sparkleAA).mul(0.55);
 
   // Palette matching BACKDROPS.dunes: warm golden sand, cool violet slip face, near-black troughs.
   const sand = mix(vec3(0.92, 0.68, 0.39), vec3(1.08, 0.84, 0.54), smoothstep(0.28, 0.94, hNorm));
@@ -209,7 +213,7 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const darkBase = mix(troughShadow, slipShade, smoothstep(0.05, 0.52, hNorm));
 
   const col = mix(darkBase, sand, smoothstep(0.04, 0.88, ndl).mul(0.86).add(0.14))
-    .add(u.uSunColor.mul(sheen))
+    .add(u.uSunColor.mul(sheen.add(silicaGlint)))
     .mul(float(1.0).sub(ripple.mul(0.10).mul(smoothstep(0.20, 0.65, ndl))))
     .toVar();
 
@@ -230,9 +234,9 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0);
   col.addAssign(u.uSunColor.mul(smoothstep(0.55, 0.95, ridgeCrest)).mul(keyV).mul(energy.mul(0.55).add(0.45)).mul(0.36));
 
-  // Graded desert horizon haze into BACKDROPS.dunes.fog so no terrain edge ever shows.
-  const horizonHaze = clamp(smoothstep(68.0, 260.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.5).mul(0.55)), 0.0, 1.0);
-  col.assign(mix(col, fogLin, horizonHaze.mul(0.84)));
+  // Rayleigh/Mie aerial perspective into BACKDROPS.dunes.fog so far ridges dissolve naturally.
+  const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(u.uSunDir.xz)), 0.0);
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 68.0, 260.0, sunAlign, vec3(1.04, 0.72, 0.42), 0.86));
   return ctx.finish(col);
 }
 

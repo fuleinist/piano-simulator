@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
   Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
-  length, max, mix, normalize, positionLocal, positionWorld, pow,
+  fwidth, length, max, mix, normalize, positionLocal, positionWorld, pow,
   screenCoordinate, sin, smoothstep, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, budgetFor } from '../backdroppolicy.js';
@@ -12,8 +12,9 @@ import {
 import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 
 // 3D cosmos in plate frame (+X across keys, +Y horizon = world -Z, +Z up = world +Y):
-// sky dome with warm horizon dust & anchored sheet-panel glow, 3 warm nebula billboards,
-// tilted Milky Way instanced ribbon, and 3 rotating star shells (uSpin).
+// sky dome with warm horizon dust & anchored sheet-panel glow, 3 volumetric
+// curtain-folded nebula layers, tilted Milky Way instanced ribbon, and 3
+// footprint-anti-aliased rotating star shells (uSpin).
 
 const SKY_RADIUS = 560;
 const GALACTIC_TILT = 0.6; // matches shader's 0.6 rad galactic plane tilt
@@ -25,7 +26,7 @@ const SHELL_SPECS = Object.freeze([
   { id: 'far', count: 4000, rMin: 350, rMax: 440, sMin: 1.25, sMax: 2.35, bMin: 0.42, bMax: 1.15, order: 3 },
 ]);
 
-/** Three large soft warm nebula billboards behind all star shells within front/perform/top arcs. */
+/** Three large soft warm nebula layers behind all star shells within front/perform/top arcs. */
 const NEBULA_SPECS = Object.freeze([
   { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 470, sy: 245, roll: 0.56, col: [0.76, 0.55, 0.40], alpha: 0.50, seed: 3.1 },
   { id: 'upper-warm', dir: [-0.26, 0.95, 0.15], dist: 495, sx: 410, sy: 215, roll: -0.44, col: [0.64, 0.49, 0.40], alpha: 0.38, seed: 11.7 },
@@ -105,7 +106,11 @@ function buildStarSky(ctx, u) {
   return vec4(col.add(dither), 1.0);
 }
 
-/** Nebula billboard fragment shader: rich FBM clouds with slow drift, fading smoothly at the horizon. */
+/**
+ * Nebula / aurora curtain fragment shader: FBM cosmic clouds modulated by a
+ * smooth volumetric curtain fold (raymarched-aurora-curtains inspiration) with
+ * chromatic altitude stratification driven by uSustain and uEnergy.
+ */
 function buildNebulaFragment(ctx, u, vUvNode = uv(), vColorNode = vec3(0.45, 0.38, 0.48), vParamsNode = vec3(0.55, 3.1, 1.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r2 = dot(p, p);
@@ -116,11 +121,17 @@ function buildNebulaFragment(ctx, u, vUvNode = uv(), vColorNode = vec3(0.45, 0.3
 
   const slowDrift = vec2(u.uTime.mul(0.012), u.uTime.mul(-0.008));
   const n = ctx.fbm(vUvNode.mul(2.6).add(vec2(vParamsNode.y, vParamsNode.y.mul(0.63))).add(slowDrift));
-  const wisp = smoothstep(0.18, 0.78, n).mul(env);
 
+  // Volumetric curtain fold: undulating vertical filaments lift during sustained chords.
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const nebLin = vColorNode.mul(wisp).mul(float(0.48).add(sustain.mul(0.20)).add(energy.mul(0.12)));
+  const curtainWave = sin(vUvNode.x.mul(9.5).add(n.mul(4.2)).sub(u.uTime.mul(0.18))).mul(0.5).add(0.5);
+  const curtainBand = exp(p.y.sub(0.08).mul(p.y.sub(0.08)).negate().mul(2.6)).mul(curtainWave.mul(0.38).add(0.62));
+  const wisp = smoothstep(0.18, 0.78, n).mul(env).mul(mix(float(1.0), curtainBand.mul(1.25), sustain.mul(0.45).add(0.22)));
+
+  // Subtle chromatic altitude tint: warm amber-rose core shifting toward deep violet-indigo aloft.
+  const altCol = mix(vColorNode, vec3(0.36, 0.44, 0.78), smoothstep(0.35, 0.92, vUvNode.y).mul(0.38));
+  const nebLin = altCol.mul(wisp).mul(float(0.48).add(sustain.mul(0.22)).add(energy.mul(0.12)));
   const cBase = toSRGB(toneFit(nebLin, u.uExposure));
   const alpha = clamp(wisp.mul(vParamsNode.x).mul(horizonFade), 0.0, 1.0);
   return vec4(cBase, alpha);
@@ -155,11 +166,20 @@ function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0
   return vec4(cBase, alpha);
 }
 
-/** Star shell fragment shader: pinpoint core, soft halo, colour temp, sustain twinkle, energy & key bloom. */
+/**
+ * Star shell fragment shader: ray-bundle footprint anti-aliased pinpoint core
+ * (fwidth-clamped radius + energy-conserving gain so distant stars never
+ * shimmer during camera orbit), soft halo, colour temp, sustain twinkle, and
+ * energy / key bloom.
+ */
 function buildStarFragment(ctx, u, vUvNode = uv(), vLookNode = vec4(0.5, 0.0, 2.0, 1.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
   const r = length(p);
-  const core = float(1.0).sub(smoothstep(0.06, 0.28, r));
+  const fw = clamp(fwidth(r), 0.0, 0.35);
+  const coreInner = float(0.06);
+  const coreOuter = max(float(0.28), coreInner.add(fw.mul(1.4)));
+  const energyConserve = float(1.0).div(float(1.0).add(fw.mul(2.8)));
+  const core = float(1.0).sub(smoothstep(coreInner, coreOuter, r)).mul(energyConserve);
   const halo = exp(r.mul(r).negate().mul(8.5)).mul(0.48).mul(float(1.0).sub(smoothstep(0.45, 1.0, r)));
 
   const dir = normalize(positionWorld.sub(cameraPosition));
