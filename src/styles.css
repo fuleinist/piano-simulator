@@ -238,8 +238,8 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
 /* The backdrop grid: eight options in four rows of two, so each label fits. */
 .backdrop-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .backdrop-grid .btn.small { padding: 6px 4px; font-size: 12px; }
-/* The key FX row: four effects on one line. The colour sits under it. */
-.fx-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+/* The key FX row: six effects in two rows of three. The colour sits under it. */
+.fx-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .fx-grid .btn.small { padding: 6px 2px; font-size: 12px; }
 .fx-colour {
   display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 8px; cursor: pointer;
