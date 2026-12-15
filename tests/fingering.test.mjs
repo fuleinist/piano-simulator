@@ -53,6 +53,32 @@ test('dotted hand abbreviations resolve in track titles', () => {
   assert.deepEqual(at(out, 74), ['L']);
 });
 
+test('a track name that merely contains ms or md names no hand', () => {
+  // "MS Basic" is the GM soundfont label that MuseScore and several Windows
+  // exports put on a generic track. Matching the bare two-letter word pinned
+  // the whole track to the left hand, E5 included. Only the dotted m.d. / m.s.
+  // forms name a hand.
+  const out = splitHands([
+    note({ midi: 45, time: 0, track: 0, trackName: 'MS Basic' }),
+    note({ midi: 72, time: 0.5, track: 0, trackName: 'MS Basic' }),
+    note({ midi: 50, time: 1.0, track: 0, trackName: 'MS Basic' }),
+    note({ midi: 76, time: 1.5, track: 0, trackName: 'MS Basic' }),
+  ]);
+  assert.deepEqual(at(out, 45), ['L']);
+  assert.deepEqual(at(out, 72), ['R'], 'a high note stays with the right hand');
+  assert.deepEqual(at(out, 50), ['L']);
+  assert.deepEqual(at(out, 76), ['R']);
+});
+
+test('the bare tokens MD and MS do not name a hand', () => {
+  const out = splitHands([
+    note({ midi: 43, time: 0, track: 0, trackName: 'MD' }),
+    note({ midi: 79, time: 0, track: 1, trackName: 'MS' }),
+  ]);
+  assert.deepEqual(at(out, 43), ['L']);
+  assert.deepEqual(at(out, 79), ['R']);
+});
+
 test('a left-hand octave stays whole when the right hand sounds with it', () => {
   // The opening bar of the Moonlight: C#2 and C#3 are one left-hand octave,
   // and the right hand enters on G#3 at the same moment. A split at the widest

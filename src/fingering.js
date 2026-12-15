@@ -72,17 +72,19 @@ const HYSTERESIS_RANGE = 7;
 const spanOf = (ns) => ns[ns.length - 1].midi - ns[0].midi;
 
 const SIDE_WORDS = {
-  R: new Set(['right', 'rh', 'md', 'treble', 'discant', 'diskant', 'up']),
-  L: new Set(['left', 'lh', 'ms', 'bass', 'basso', 'down']),
+  R: new Set(['right', 'rh', 'maindroite', 'treble', 'discant', 'diskant', 'up']),
+  L: new Set(['left', 'lh', 'maingauche', 'bass', 'basso', 'down']),
 };
 
 // Hand named by a track title, or null. "Piano right", "Accompaniment left",
 // "R.H.", "L.H.", "m.d.", "m.s.", and LilyPond "up"/"down" all resolve here.
+// The dotted abbreviations become unique sentinel words, so a title like
+// "MS Basic" (a GM soundfont name) or "MD" never names a hand on its own.
 function nameSide(name) {
   const normalized = String(name || '')
     .toLowerCase()
     .replace(/\b([rl])\.\s*h\.?(?![a-z])/g, '$1h')
-    .replace(/\bm\.\s*([ds])\.?(?![a-z])/g, 'm$1');
+    .replace(/\bm\.\s*([ds])\.?(?![a-z])/g, (_, hand) => (hand === 'd' ? ' maindroite ' : ' maingauche '));
   const tokens = normalized.split(/[^a-z]+/).filter(Boolean);
   for (const side of ['R', 'L']) {
     if (tokens.some((t) => SIDE_WORDS[side].has(t))) return side;
@@ -364,11 +366,11 @@ export function splitHands(notes) {
       // causes an accidental crossing.
       const groups = staffGroups(ns, staff);
       // For inferred staves, also refuse an active-note crossover when it does
-      // not involve pulling a pure bass note (< C4) onto the right hand.
+      // not involve pulling a pure bass note (C4 or below) onto the right hand.
       const inferredActiveCross = !hasExplicitStaff && (
         (groups.L.length > 0 && groups.L[groups.L.length - 1].midi >= MIDDLE_C &&
           activeCrossAmount('L', groups.L, activeL, activeR) > 0) ||
-        (groups.R.length > 0 && groups.R[0].midi < MIDDLE_C &&
+        (groups.R.length > 0 && groups.R[0].midi <= MIDDLE_C &&
           activeCrossAmount('R', groups.R, activeL, activeR) > 0)
       );
       if (crossed(groups) || inferredActiveCross) {
