@@ -17,9 +17,9 @@ import {
 // 3D oil-paint gallery built inside the plate's own frame (+X across the
 // keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises an
 // inverted dark gallery dome with graded horizon haze into BACKDROPS.impasto.fog
-// and 7 depth-staggered non-rectangular sculpted paint slabs: 5 horizontal/gently
-// tilted slabs below the piano plus 2 smaller-scale steeper slabs stacked above
-// the horizon line so the upper frame always carries crisp brush-ridge texture.
+// and 7 depth-staggered non-rectangular sculpted paint slabs with unified causal
+// brush-flow relief, view-tangent parallax bristle micro-relief, and raking
+// gallery-light groove self-shadowing.
 
 const SKY_RADIUS = 560;
 
@@ -245,9 +245,9 @@ function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
 }
 
 /**
- * Fragment stage: crisp domain-warped FBM oil-paint marbling (3 fbm calls),
- * high-frequency anisotropic brush grooves, sharp ridge specular catchlights,
- * recessed dark troughs, uPitchBalance ochre/indigo shift, uKeyTexture warming,
+ * Fragment stage: unified causal paint field (3 fbm calls), view-tangent
+ * parallax bristle micro-relief, raking-sun groove self-shadowing, sharp ridge
+ * specular catchlights, uPitchBalance ochre/indigo shift, uKeyTexture warming,
  * and ragged palette-knife silhouettes.
  */
 function buildImpastoFragment(
@@ -273,9 +273,12 @@ function buildImpastoFragment(
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.impasto.fog));
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const nearDetail = mix(float(1.0).sub(smoothstep(40.0, 210.0, viewDist)), float(0.82), isUpper);
 
-  // Sample domain-warped curl-flow oil paint in slab-local coordinates (crisp on upper & lower slabs).
-  const p = vUv.xy.mul(freq).add(vec2(seed.mul(2.1), seed.mul(1.37)));
+  // Sample domain-warped causal oil-paint field with subtle view-tangent parallax relief offset.
+  const pomShift = V.xz.div(max(abs(V.y), 0.35)).mul(clamp(reliefH.mul(0.035), -0.14, 0.14)).mul(nearDetail);
+  const p = vUv.xy.mul(freq).add(pomShift).add(vec2(seed.mul(2.1), seed.mul(1.37)));
   const drift = vec2(t, t.mul(0.62));
   const w1 = ctx.fbm(p.add(drift));
   const warpGain = float(0.82).add(energy.mul(0.62));
@@ -283,24 +286,24 @@ function buildImpastoFragment(
   const stroke = ctx.fbm(warped.mul(vec2(0.95, 1.95)).add(vec2(3.7, 1.9)).sub(vec2(t.mul(0.7), 0.0)));
   const bristle = ctx.fbm(warped.mul(vec2(1.85, 4.40)).add(vec2(stroke.mul(1.15), w1.mul(0.75))));
 
-  // Crisp micro-grooves along stroke flow (anti-aliased via fwidth so grooves stay sharp, never noisy).
+  // Crisp micro-grooves along stroke flow + raking-sun self-shadowing (POM silhouette-relief inspiration).
   const groovePhase = warped.y.mul(12.5).add(stroke.mul(7.8)).add(bristle.mul(4.2));
   const grooveAA = float(1.0).sub(smoothstep(1.4, 3.6, fwidth(groovePhase)));
   const grooveWave = sin(groovePhase);
   const grooveCrest = smoothstep(-0.15, 0.85, grooveWave).mul(grooveAA);
   const grooveSlope = cos(groovePhase).mul(grooveAA);
+  const sunShiftPhase = groovePhase.add(u.uSunDir.x.mul(0.55)).add(u.uSunDir.z.mul(0.55));
+  const selfShadow = float(1.0).sub(smoothstep(0.15, 0.90, sin(sunShiftPhase).sub(grooveWave)).mul(0.32).mul(grooveAA).mul(nearDetail));
 
-  const nearDetail = mix(float(1.0).sub(smoothstep(40.0, 210.0, viewDist)), float(0.82), isUpper);
   const ridgeSharp = bristle.sub(0.48).mul(float(0.95).add(energy.mul(0.45))).add(grooveSlope.mul(0.42)).mul(nearDetail);
   const N = normalize(normalize(vNormal).add(vec3(ridgeSharp.negate(), 0.0, stroke.sub(0.5).mul(0.55).mul(nearDetail))));
-  const V = normalize(cameraPosition.sub(positionWorld));
   const H = normalize(u.uSunDir.add(V));
   const ndl = max(dot(N, u.uSunDir), 0.0);
 
   // Sharp specular highlight edges along thick brush ridges + broader oil-varnish sheen.
   const sharpSpec = pow(max(dot(N, H), 0.0), 28.0).mul(float(0.48).add(energy.mul(0.32)));
   const broadSpec = pow(max(dot(N, H), 0.0), 7.0).mul(0.11);
-  const spec = sharpSpec.add(broadSpec).mul(nearDetail.mul(0.75).add(0.25));
+  const spec = sharpSpec.add(broadSpec).mul(nearDetail.mul(0.75).add(0.25)).mul(selfShadow);
 
   // Crisp oil-paint value contrast: deep grooves -> rich mid-pigment -> thick lit impasto peaks.
   const cool = clamp(smoothstep(0.15, 0.85, balance).sub(warmBias.mul(0.38)), 0.0, 1.0);
@@ -310,7 +313,7 @@ function buildImpastoFragment(
 
   const load = smoothstep(0.26, 0.74, stroke);
   const ridgeMask = smoothstep(0.36, 0.78, bristle.add(grooveCrest.mul(0.22)).add(clamp(reliefH.mul(0.12), -0.18, 0.22)));
-  const grooveAO = float(0.62).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.38));
+  const grooveAO = float(0.62).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.38)).mul(selfShadow);
 
   const col = mix(grooveDark, midPigment, load).mul(grooveAO).toVar();
   col.assign(mix(col, highPigment, ridgeMask.mul(0.74).mul(ndl.mul(0.60).add(0.40))));
