@@ -3,16 +3,16 @@ import {
   RedFormat, RGBAFormat, UnsignedByteType, Vector2, Vector3,
 } from 'three/webgpu';
 import {
-  Break, Fn, If, Loop, clamp, dot, float, floor, fract, getCurrentStack, int,
+  Break, Fn, If, Loop, abs, clamp, dot, exp, float, floor, fract, getCurrentStack, int,
   lessThanEqual, mat2, mat3, max, min, mix, negate, positionLocal, positionView,
   pow, screenCoordinate, screenUV, select, setCurrentStack, smoothstep, sqrt,
   stack, texture, uniform, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 
 // Shared TSL building blocks, uniforms, composite quad, background node,
-// build-time instrumentation and world registry factory for backdrop worlds.
-// Touches no browser globals (no window, document, navigator or matchMedia),
-// so node --test imports it cleanly.
+// build-time instrumentation, atmosphere/scattering helpers and world registry
+// factory for backdrop worlds. Touches no browser globals (no window, document,
+// navigator or matchMedia), so node --test imports it cleanly.
 
 // The keyboard's span, from src/layout.js: 52 white keys of width one,
 // centred on x = 0.
@@ -187,6 +187,72 @@ export const fbmFn = Fn(([pIn, octaves]) => {
     { name: 'octaves', type: 'int' },
   ],
 });
+
+// ---------------------------------------------------------------------------
+// Shared Atmospheric Scattering & Aerial Perspective Helpers
+// (inspired by Threejs-Awesome-Graphics-Agent-Skills:
+//  threejs-atmosphere-aerial-perspective & threejs-volumetric-clouds)
+// ---------------------------------------------------------------------------
+
+/**
+ * Henyey-Greenstein phase function normalised so isotropic scattering (g = 0)
+ * evaluates to 1.0. Positive `g` (e.g. 0.65) concentrates forward silver-lining
+ * scattering toward the sun; negative `g` models soft back-scatter.
+ */
+export const hgPhase = Fn(([cosTheta, g]) => {
+  const g2 = g.mul(g);
+  const denom = max(float(1.0).add(g2).sub(g.mul(2.0).mul(cosTheta)), 1e-3);
+  return float(1.0).sub(g2).div(pow(denom, 1.5));
+}).setLayout({
+  name: 'hgPhase',
+  type: 'float',
+  inputs: [
+    { name: 'cosTheta', type: 'float' },
+    { name: 'g', type: 'float' },
+  ],
+});
+
+/**
+ * Physically motivated Rayleigh optical-depth sky ramp + Henyey-Greenstein Mie
+ * sun-aureole scattering in scene-linear space (zero external LUT downloads).
+ */
+export function atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, mieG = 0.68) {
+  const elev = clamp(dir.y, 0.0, 1.0);
+  // Optical depth air-mass proxy: denser near the horizon, thinning smoothly to zenith.
+  const rayleighT = float(1.0).sub(exp(elev.negate().mul(4.8)));
+  const zenithT = float(1.0).sub(exp(elev.negate().mul(1.85)));
+  const lo = mix(botLin, midLin, smoothstep(0.0, 0.72, rayleighT));
+  const sky = mix(lo, topLin, smoothstep(0.14, 0.94, zenithT));
+
+  const cosTheta = clamp(dot(dir, sunDir), -1.0, 1.0);
+  const mie = clamp(hgPhase(cosTheta, float(mieG)).mul(0.095), 0.0, 1.45);
+  const sunAureole = pow(max(cosTheta, 0.0), 24.0).mul(0.38);
+  const horizonGate = smoothstep(-0.08, 0.16, dir.y);
+  return sky.add(glowLin.mul(mie.add(sunAureole)).mul(horizonGate));
+}
+
+/**
+ * Depth- and elevation-coupled Rayleigh/Mie aerial perspective haze in linear
+ * space: blends distant terrain/water/clouds into `fogLin` with warm forward
+ * sun in-scattering so horizon transitions read with physical atmospheric depth.
+ */
+export function aerialPerspective(
+  linearCol,
+  fogLin,
+  viewDist,
+  rayY,
+  nearDist,
+  farDist,
+  sunAlign,
+  inscatterCol,
+  maxHaze = 0.86,
+) {
+  const distT = smoothstep(nearDist, farDist, viewDist);
+  const grazing = pow(float(1.0).sub(clamp(abs(rayY), 0.0, 1.0)), 5.0).mul(0.52);
+  const optical = clamp(distT.add(grazing), 0.0, 1.0);
+  const scatter = fogLin.add(inscatterCol.mul(sunAlign.mul(sunAlign)).mul(distT).mul(0.26));
+  return mix(linearCol, scatter, optical.mul(maxHaze));
+}
 
 // The stage's tone fit: ACES as three applies it, with the renderer's exposure.
 export const toneFit = Fn(([colorIn, exposure]) => {
