@@ -153,15 +153,23 @@ For per-world object lists, tier 0 / tier 2 triangle budgets, MIDI bindings, fog
 The scene is drawn once into an offscreen target at a share of the window, and a quad at the far plane shows it. A desktop draws it at 75% of the window on every frame. A phone or tablet starts at 60% on every other frame, and a device with four cores or less, or 4 GB of memory or less, starts at 50% with three octaves of noise and reduced geometry work. The frame time then steps the tier: two slow seconds step it down, and five fast seconds step it back up, never above the tier the device started on. A recording draws the backdrop on every frame. A person who asks the system for reduced motion gets a nearly still scene.
 
 ### Key press effects
-Each key can play a 3D effect when a note strikes it, in the style of a piano performance video. Three effects are available: **Fire**, **Smoke**, and **Sparkle**. **Off** draws none.
+Each key can play a 3D effect when a note strikes it, in the style of a piano performance video. Five effects are available: **Fire**, **Sparkle**, **Lighting**, **Oil Painting**, and **Quantum**. **Off** draws none.
 
-| Fire | Smoke | Sparkle |
+| Fire | Sparkle | Lighting |
 |---|---|---|
-| ![Fire on struck keys](docs/screenshots/fx-fire.png) | ![Smoke on struck keys](docs/screenshots/fx-smoke.png) | ![Sparkle on struck keys](docs/screenshots/fx-sparkle.png) |
+| ![Fire on struck keys](docs/screenshots/fx-fire.png) | ![Sparkle on struck keys](docs/screenshots/fx-sparkle.png) | ![Lighting on struck keys](docs/screenshots/fx-lighting.png) |
 
-- **Fire** throws up a jet of 14 to 20 flame puffs. Each puff starts near white and cools to the main colour. The puffs spin as they rise.
-- **Smoke** releases 8 to 12 soft grey puffs. Each puff grows and spreads as it climbs, then fades over about two seconds.
-- **Sparkle** releases 6 to 10 bright points. Each point wanders and blinks for up to 2.2 seconds.
+| Oil Painting | Quantum |
+|---|---|
+| ![Oil Painting on struck keys](docs/screenshots/fx-oil.png) | ![Quantum on struck keys](docs/screenshots/fx-quantum.png) |
+
+- **Fire** throws up 14 to 20 flame shards. Each shard tumbles in 3D and cools from near white to the main colour.
+- **Sparkle** releases 7 to 11 faceted crystals. Each crystal wanders and blinks for up to 2 seconds.
+- **Lighting** fires 8 to 13 electric bolts. Each bolt kinks along its length and flickers.
+- **Oil Painting** lays 9 to 14 impasto strokes. Each stroke curls on its own and catches a clearcoat highlight.
+- **Quantum** sets 8 to 12 orbital rings. Each ring breathes in and out for up to 2.1 seconds.
+
+**Lighting** and **Quantum** also bridge two keys with a 3D arc. Lighting joins any two strikes within 0.16 seconds of each other. Quantum joins only an octave, a third, a fourth or a fifth, within 0.45 seconds.
 
 The effect pools just above the top edge of the keyboard, right on top of the keys. It lines up across every struck key, white or black. A harder note makes more particles, and they rise faster. A quiet note makes fewer. Each strike also pools a soft glow of the main colour on the key top. The glow spreads over the struck key and its neighbours, so the effect reads from straight above. The strike light still sits where the finger meets the key.
 
@@ -169,13 +177,21 @@ Each effect has a main colour. The colour picker sets the colour of the current 
 
 A strike also lights the piano. A pool of four point lights sits above the struck keys, 2.4 units up. Each light takes the main colour and the strength of the note, and fades in about 0.4 seconds. The light reaches the keys, the key bed, and the back of each hand.
 
-The **Key FX** buttons in the panel pick an effect. Press F to cycle through off, fire, smoke, and sparkle. The page opens with the effect off. The animations below show the front view.
+The **Key FX** buttons in the panel pick an effect. Press F to cycle through off, fire, sparkle, lighting, oil painting, and quantum. The page opens with the effect off. The animations below show the close view.
 
-| Fire | Smoke | Sparkle |
+| Fire | Sparkle | Lighting |
 |---|---|---|
-| ![Fire animation](docs/screenshots/fx-fire.gif) | ![Smoke animation](docs/screenshots/fx-smoke.gif) | ![Sparkle animation](docs/screenshots/fx-sparkle.gif) |
+| ![Fire animation](docs/screenshots/fx-fire.gif) | ![Sparkle animation](docs/screenshots/fx-sparkle.gif) | ![Lighting animation](docs/screenshots/fx-lighting.gif) |
 
-The particles draw as textured point sprites in one `THREE.Points` mesh per effect, after bobbyroe's Simple-Particle-Effects. A pool of 400 points and 24 flat glows serves every strike. The points and the glows draw over the keys and the hands, so the effect stays visible where a finger covers the key. They blend like paint, not like light, so their colour shows on a white key. The light pool has a fixed size, so the shader program does not change at a press. The point size comes from the camera and the drawing buffer, so a sprite keeps its world size at any zoom or pixel ratio.
+| Oil Painting | Quantum |
+|---|---|
+| ![Oil Painting animation](docs/screenshots/fx-oil.gif) | ![Quantum animation](docs/screenshots/fx-quantum.gif) |
+
+Each effect draws one instanced 3D mesh. The mesh carries one primitive per effect: an octahedron for fire and sparkle, a cone for lighting, a subdivided box for oil, and a torus for quantum. A TSL node shader moves and turns each instance, and a node material shades it. Fire, sparkle, lighting and quantum use `MeshStandardNodeMaterial` with an emissive term, so the opt-in bloom can pick them up. Oil uses `MeshPhysicalNodeMaterial` with clearcoat and a bristle ridge. Nothing is downloaded, because the geometry and the shading are procedural.
+
+A pool of 400 particles, 24 key-top glows and 48 bridges serves every strike. Each buffer takes its write once, at the birth of a particle, and a frame uploads only the slots that a strike wrote. A draw therefore makes no allocation on the CPU. The pools have a fixed size, so the shader program does not change at a press.
+
+The effects draw over the keys and the hands, so an effect stays visible where a finger covers the key. They blend like paint, not like light, so their colour shows on a white key. `FX_SIZE_SCALE` in `src/fxpolicy.js` sets the size of every particle, glow and bridge from one value. The effects keep their world size at any zoom or pixel ratio, because the shader takes the scale from the instance data.
 
 ### Video recording
 The recorder captures the canvas and the audio to a WebM file. It uses the browser MediaRecorder API at 60 frames per second. The file name records the shape, for example `piano-9x16-2026-11-18T09-12-44.webm`.
@@ -291,7 +307,7 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | View buttons | Switch between top, perform, front, side, and close views. |
 | Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, stars, dunes, impasto, swirl, or stage. Press B to cycle through them. |
-| Key FX buttons | Pick the effect on a struck key: off, fire, smoke, or sparkle. Press F to cycle through them. |
+| Key FX buttons | Pick the effect on a struck key: off, fire, sparkle, lighting, oil painting, or quantum. Press F to cycle through them. |
 | FX colour | Set the main colour of the current effect. |
 | Mouse drag | Rotate the camera. |
 | Mouse wheel | Zoom in and out. |
@@ -325,8 +341,8 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | `src/backdrop.js` | The offscreen target, the ground plane, the cross-fade quad, the shadow layer, and the tier clock. |
 | `src/piano.js` | The keyboard, the keys, and the press animation. |
 | `src/bars.js` | The depth-travelling note bars and the pedal lanes. |
-| `src/fxpolicy.js` | The key press effects: the effect cycle, the colours, the particle lists of a strike, and the strike light. No Three.js import. |
-| `src/fx.js` | The effect draw layer: textured point sprites, flat glows, and the light pool. |
+| `src/fxpolicy.js` | The key press effects: the effect cycle, the colours, the size scale, the 3D descriptors of a strike and of a bridge, and the strike light. No Three.js import. |
+| `src/fx.js` | The effect draw layer: the instanced 3D meshes, the TSL node materials, the key-top glows, the bridges, and the light pool. |
 | `src/pedals.js` | Pedal parsing, the hold state, and the lane geometry. No Three.js import. |
 | `src/hands.js` | The hand models and the motion controller. |
 | `src/handprocedural.js` | The primitive fallback hands, built from capsules and boxes. |
@@ -377,7 +393,7 @@ npm run fixtures
 - `kiss_the_rain.mid` comes from freemidi.org. The archive copy of that piece carries no pedal event, and this copy carries 86 damper spans.
 - Piano samples: `public/samples/piano/`, the Salamander grand piano set from tonejs.github.io.
 - Hand meshes: `public/hands/`, the `generic-hand` profile of the WebXR Input Profiles, MIT licence, copyright 2019 Amazon. See `docs/hands-assets.md`.
-- Key FX sprites: `public/fx/`, the fire, smoke and circle textures from bobbyroe's [Simple-Particle-Effects](https://github.com/bobbyroe/Simple-Particle-Effects), MIT licence. The fire texture is downscaled to 256 px.
+- Key FX art: no file. Every effect draws a procedural 3D mesh and a TSL material, so the app downloads no effect texture. The old sprite sheet set came from bobbyroe's [Simple-Particle-Effects](https://github.com/bobbyroe/Simple-Particle-Effects), MIT licence, and the effects no longer use it.
 - The pieces are public-domain compositions. The MIDI renditions and samples belong to their respective authors.
 
 ## Limitations
