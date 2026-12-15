@@ -19,9 +19,10 @@ import {
 // 3D golden-hour cloudscape built inside the plate's own frame (+X across the
 // keyboard, +Y toward the horizon, +Z up out of the plate). Organised into
 // three distinct depth tiers (near/mid/far across 4–6 instanced layers) with
-// Rayleigh/Mie sky scattering, Beer-Powder + dual-lobe Henyey-Greenstein
-// silver-lining shading, vertical anvil erosion, and graded aerial perspective
-// into BACKDROPS.clouds.fog.
+// Rayleigh/Mie sky scattering, billowing thermal convection & wind-shear roll,
+// differential vapor boiling, Beer-Powder + dual-lobe Henyey-Greenstein
+// silver-lining shading, shifting sun-break lighting, and graded aerial
+// perspective into BACKDROPS.clouds.fog.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -163,7 +164,7 @@ function buildCloudSun(ctx, u) {
   return vec4(cBase.add(dither), alpha);
 }
 
-/** Build the instanced cloud billboard vertex & fragment nodes. */
+/** Build the instanced cloud billboard vertex & fragment nodes with thermal billowing & wind-shear roll. */
 function createCloudLayerMaterial(u) {
   const vUv = varying(uv(), 'vCloudUv');
   const vMeta = varying(vec4(0, 1, 1, 1), 'vCloudMeta');
@@ -186,18 +187,23 @@ function createCloudLayerMaterial(u) {
     const halfX = spanX.mul(0.5);
     const halfY = spanY.mul(0.5);
 
-    const driftScene = u.uDrift.div(CLOUD_SCALE).mul(u.uTime).mul(speed);
+    // Real-time wind drift + subtle convective thermal heave & billowing puff expansion.
+    const driftScene = u.uDrift.div(CLOUD_SCALE).mul(u.uTime).mul(speed).mul(1.35);
     const wx = mod(aPos.x.add(driftScene.mul(u.uWind.x)).add(halfX), spanX).sub(halfX);
     const wy = mod(aPos.y.add(driftScene.mul(u.uWind.y)).add(halfY), spanY).sub(halfY);
     const wrapFade = smoothstep(halfX, halfX.mul(0.74), abs(wx))
       .mul(smoothstep(halfY, halfY.mul(0.74), abs(wy)));
 
-    const center = vec3(wx, wy.add(centerY), aPos.z);
+    const thermalHeave = sin(u.uTime.mul(0.42).mul(speed).add(aPos.w)).mul(1.15);
+    const billowBreath = sin(u.uTime.mul(0.32).add(aPos.w.mul(1.7))).mul(0.085).add(1.0);
+    const center = vec3(wx, wy.add(centerY), aPos.z.add(thermalHeave));
+
     const basis = billboardBasisPlate();
-    const cR = cos(aSize.z);
-    const sR = sin(aSize.z);
-    const rx = positionLocal.x.mul(cR).sub(positionLocal.y.mul(sR)).mul(aSize.x);
-    const ry = positionLocal.x.mul(sR).add(positionLocal.y.mul(cR)).mul(aSize.y);
+    const dynRoll = aSize.z.add(u.uTime.mul(0.032).mul(speed));
+    const cR = cos(dynRoll);
+    const sR = sin(dynRoll);
+    const rx = positionLocal.x.mul(cR).sub(positionLocal.y.mul(sR)).mul(aSize.x).mul(billowBreath);
+    const ry = positionLocal.x.mul(sR).add(positionLocal.y.mul(cR)).mul(aSize.y).mul(billowBreath);
     const rz = positionLocal.z.mul(aSize.y).mul(0.45);
 
     vUv.assign(uv());
@@ -215,11 +221,11 @@ function createCloudLayerMaterial(u) {
 }
 
 /**
- * Fragment body for instanced cloud puffs. Combines vertical anvil profile
- * shaping, Beer-Powder multi-scattering energy conservation, dual-lobe
- * Henyey-Greenstein silver-lining scattering, and Rayleigh/Mie aerial
- * perspective so near cumulus banks read volumetric while far banks dissolve
- * into golden horizon mist.
+ * Fragment body for instanced cloud puffs. Combines internal vapor boiling
+ * (differential wind-shear advection), vertical anvil profile shaping,
+ * Beer-Powder transmittance, dual-lobe Henyey-Greenstein silver-lining
+ * scattering, passing sun-break cloud shadows, and Rayleigh/Mie aerial
+ * perspective so near cumulus banks billow and evolve continuously.
  */
 function buildCloudFragment(
   ctx,
@@ -246,16 +252,18 @@ function buildCloudFragment(
   const drift = u.uWind.mul(u.uDrift).mul(u.uTime);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.clouds.fog));
 
-  // Per-instance rotated + scaled 3D noise coordinate breaks any horizontal swirl repetition.
+  // Per-instance rotated + scaled 3D noise coordinate with internal convective vapor boiling.
   const cA = cos(rotAngle);
   const sA = sin(rotAngle);
   const localRot = vec2(p.x.mul(cA).sub(p.y.mul(sA)), p.x.mul(sA).add(p.y.mul(cA)));
   const worldSample = positionWorld.xz.mul(nScale).add(vec2(positionWorld.y.mul(nScale.mul(1.1)), positionWorld.y.mul(nScale.mul(1.5))));
   const instanceOffset = vec2(seed.mul(7.13), seed.mul(4.37));
-  const pc = worldSample.add(localRot.mul(0.85)).add(drift.mul(layerSpeed)).add(instanceOffset);
+  const boilShift = vec2(u.uTime.mul(0.055), u.uTime.mul(-0.042)).mul(layerSpeed);
+  const pc = worldSample.add(localRot.mul(0.85)).add(drift.mul(layerSpeed.mul(1.35))).add(boilShift).add(instanceOffset);
 
   const d = ctx.fbm(pc);
-  const toward = ctx.fbm(pc.add(sun2.mul(0.28)));
+  // Differential wind-shear offset on the sunward optical-depth sample so cloud wisps evolve dynamically.
+  const toward = ctx.fbm(pc.add(sun2.mul(0.28)).add(boilShift.mul(0.65)));
 
   // Vertical anvil density profile: fuller cumulus base, sculpted billowy crest.
   const puffTop = clamp(vUvNode.y, 0.0, 1.0);
@@ -277,11 +285,14 @@ function buildCloudFragment(
   const phase = mix(hgPhase(cosSun, float(-0.25)), hgPhase(cosSun, float(0.65)), 0.72);
   const silverLining = clamp(phase.mul(0.28), 0.15, 1.85);
 
+  // Traveling high-altitude sun-break / cloud-shadow wave drifting across the golden deck.
+  const sunBreak = sin(dot(positionWorld.xz, u.uWind).mul(0.022).sub(u.uTime.mul(0.28))).mul(0.14).add(0.96);
+
   const tau = max(toward.mul(2.35), 0.02);
   const beer = exp(tau.negate());
   const powder = float(1.0).sub(exp(tau.mul(-2.0))).mul(0.65).add(0.35);
   const lit = clamp(
-    beer.mul(powder).mul(1.85).add(d.sub(toward).mul(1.35)).add(puffTop.sub(0.45).mul(0.36)),
+    beer.mul(powder).mul(1.85).mul(sunBreak).add(d.sub(toward).mul(1.35)).add(puffTop.sub(0.45).mul(0.36)),
     0.0,
     1.0,
   );

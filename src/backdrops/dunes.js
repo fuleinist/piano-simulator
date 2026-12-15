@@ -18,10 +18,11 @@ import {
 
 // 3D desert sand sea built inside the plate's own frame (+X across the
 // keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises a
-// Rayleigh/Mie late-afternoon sky dome, warm sun disc, 2-octave ridged
-// heightfield terrain with parallax micro-ripple relief, anti-aliased silica
-// glints, aerial-perspective horizon scattering, and up to 512 wind-driven dust
-// motes skimming above the dune crests.
+// Rayleigh/Mie late-afternoon sky dome, warm sun disc, 2-octave wind-sculpted
+// ridged heightfield terrain with migrating windward ripples, sweeping sand
+// gusts whipping off sunlit crests, anti-aliased silica glints, aerial-
+// perspective horizon scattering, and up to 512 gust-surging wind-blown sand
+// motes skimming and swirling over the dunes.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -67,18 +68,20 @@ function createDuneGeometry(segments, halfExtent) {
 }
 
 /**
- * Pure 2-octave asymmetric ridged dune heightfield in plate XY, drifting slowly
- * along `windPlate` and flattening smoothly into the horizon with camera distance.
+ * Pure 2-octave asymmetric ridged dune heightfield in plate XY, migrating
+ * downwind with subtle wind-shear meander evolution and flattening smoothly
+ * into the horizon with camera distance.
  */
 function evalDuneField(pXY, windPlate, t) {
   const crossPlate = vec2(windPlate.y.negate(), windPlate.x);
-  const q = pXY.add(windPlate.mul(t.mul(0.32)));
+  // Dunes migrate downwind continuously while crest meanders breathe with wind shear.
+  const q = pXY.sub(windPlate.mul(t.mul(0.85)));
   const along = dot(q, windPlate);
   const across = dot(q, crossPlate);
 
-  // Organic lateral meander so dune crests curve and never repeat as straight bars.
-  const wander = sin(along.mul(0.032).add(across.mul(0.048))).mul(1.65)
-    .add(cos(along.mul(0.023).sub(across.mul(0.061))).mul(1.15));
+  // Organic lateral meander that evolves slowly in the cross-wind.
+  const wander = sin(along.mul(0.032).add(across.mul(0.048)).sub(t.mul(0.14))).mul(1.65)
+    .add(cos(along.mul(0.023).sub(across.mul(0.061)).add(t.mul(0.09))).mul(1.15));
 
   // Octave 1: primary asymmetric wind-sculpted ridged dunes.
   const u1 = along.mul(0.165).add(wander);
@@ -87,7 +90,7 @@ function evalDuneField(pXY, windPlate, t) {
   const r1 = float(1.0).sub(sqrt(s1.mul(s1).add(0.022)));
 
   // Octave 2: secondary oblique cross-ridges breaking uniformity.
-  const u2 = along.mul(0.78).add(across.mul(0.62)).mul(0.34).sub(wander.mul(0.62));
+  const u2 = along.mul(0.78).add(across.mul(0.62)).mul(0.34).sub(wander.mul(0.62)).sub(t.mul(0.18));
   const s2 = sin(u2);
   const r2 = float(1.0).sub(sqrt(s2.mul(s2).add(0.035)));
 
@@ -109,7 +112,10 @@ function buildDuneSky(_ctx, u) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.66);
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.66).toVar();
+  // Subtle sunlit airborne desert dust haze breathing in the lower sky with passing gusts.
+  const dustPulse = sin(dir.x.mul(3.2).sub(u.uTime.mul(0.35))).mul(0.5).add(0.5);
+  skyLin.addAssign(glowLin.mul(exp(elev.mul(elev).negate().mul(22.0))).mul(dustPulse).mul(0.09));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   // Wide smooth desert haze band centered at dir.y = 0 so flattened dunes meet sky seamlessly.
@@ -165,9 +171,10 @@ function buildDuneVertex(_ctx, u, vNormal, vData) {
 }
 
 /**
- * Fragment stage: slope shading, view-ray parallax windward ripple micro-relief,
- * footprint-clamped anisotropic silica glints, thin crest rims, MIDI gust &
- * key-crest brightening, and Rayleigh/Mie aerial perspective into uFogColor.
+ * Fragment stage: slope shading, migrating windward sand ripples with view-ray
+ * parallax micro-relief, traveling wind-gust fronts whipping sand plumes off
+ * sunlit crests, footprint-clamped silica glints, MIDI crest brightening, and
+ * Rayleigh/Mie aerial perspective into uFogColor.
  */
 function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.5, 50.0, 0.0)) {
   const fogDepth = negate(positionView.z);
@@ -183,11 +190,12 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const alongW = dot(xz, wind);
   const nearDetail = float(1.0).sub(smoothstep(24.0, 145.0, viewDist));
   const V = normalize(cameraPosition.sub(positionWorld));
+  const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
 
-  // Fine sand grain FBM + view-ray parallax micro-relief windward ripples (fwidth AA).
-  const grain = ctx.fbm(xz.mul(0.09).add(wind.mul(t.mul(0.08))));
+  // Fine sand grain FBM advecting downwind + migrating windward ripples with parallax micro-relief.
+  const grain = ctx.fbm(xz.mul(0.09).sub(wind.mul(t.mul(0.32))));
   const parallaxShift = dot(V.xz, vec2(wind.y.negate(), wind.x)).div(max(V.y, 0.28)).mul(0.32).mul(nearDetail);
-  const rp = across.mul(3.1).add(grain.mul(6.5)).add(parallaxShift);
+  const rp = across.mul(3.1).add(alongW.mul(0.14)).sub(t.mul(0.65)).add(grain.mul(6.5)).add(parallaxShift);
   const rippleAA = float(1.0).sub(smoothstep(1.2, 3.0, fwidth(rp)));
   const ripple = sin(rp).mul(0.5).add(0.5).mul(rippleAA).mul(nearDetail);
   const rippleSlope = cos(rp).mul(rippleAA).mul(nearDetail).mul(0.14);
@@ -222,12 +230,21 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const crestLine = smoothstep(0.76, 0.96, ridgeCrest).mul(awayFromSun.mul(0.75).add(0.25));
   col.addAssign(u.uSunColor.mul(crestLine).mul(0.42).mul(nearDetail.mul(0.65).add(0.35)));
 
-  // Wind-driven sand haze skimming crests, scaled by uEnergy gust strength.
-  const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const stream = ctx.vnoise(vec2(across.mul(0.28).add(1.5), alongW.mul(0.07).sub(t.mul(0.45))));
-  const gust = sin(alongW.mul(0.045).sub(t.mul(0.65)).add(stream.mul(2.4))).mul(0.32).add(0.68);
-  const blow = smoothstep(0.62, 0.94, ridgeCrest).mul(smoothstep(0.38, 0.80, stream)).mul(gust).mul(float(0.35).add(energy.mul(0.45)));
-  col.assign(mix(col, vec3(1.06, 0.89, 0.66), clamp(blow, 0.0, 0.72)));
+  // Real-time traveling wind-gust fronts whipping fast backlit sand streamers off dune crests & troughs.
+  const gustSpeed = float(1.0).add(energy.mul(0.85));
+  const stream = ctx.vnoise(vec2(across.mul(0.32).add(sin(t.mul(0.42)).mul(0.8)).add(1.5), alongW.mul(0.09).sub(t.mul(1.65).mul(gustSpeed))));
+  const gustWave = sin(alongW.mul(0.042).sub(t.mul(1.25)).add(cos(across.mul(0.055).sub(t.mul(0.35))).mul(1.6)).add(stream.mul(2.4))).mul(0.42).add(0.58);
+  const ribbonStreak = sin(across.mul(0.95).add(stream.mul(4.5)).sub(t.mul(0.55))).mul(0.25).add(0.75);
+  const blow = smoothstep(0.54, 0.92, ridgeCrest)
+    .mul(smoothstep(0.30, 0.76, stream))
+    .mul(gustWave)
+    .mul(ribbonStreak)
+    .mul(float(0.52).add(energy.mul(0.48)));
+  col.assign(mix(col, vec3(1.08, 0.91, 0.68), clamp(blow, 0.0, 0.80)));
+
+  // Low saltation sand veil skimming the troughs as each wind gust sweeps across.
+  const troughVeil = float(1.0).sub(hNorm).mul(smoothstep(0.42, 0.88, stream)).mul(gustWave).mul(float(0.18).add(energy.mul(0.18)));
+  col.assign(mix(col, vec3(0.94, 0.78, 0.56), clamp(troughVeil, 0.0, 0.42)));
 
   // MIDI: uKeyTexture brightens dune crests directly above the sounding keys.
   const keyX = keyGlow(xz.x);
@@ -252,15 +269,17 @@ function createDuneTerrainMaterial(u) {
   return mat;
 }
 
-/** Build the wind-blown instanced dust motes hovering near dune crests (<= 512 particles). */
+/** Build the wind-blown instanced sand-plume motes hovering & whipping off dune crests (<= 512 particles). */
 function buildMoteFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.0, 0.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
-  const r2 = dot(p, p);
-  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.85);
+  // Subtle aerodynamic elongation along the wind axis during passing gusts.
+  const r2 = p.x.mul(p.x).mul(0.62).add(p.y.mul(p.y).mul(1.35));
+  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.65);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const moteCol = mix(vec3(1.02, 0.84, 0.58), u.uSunColor.mul(1.35), float(0.35).add(energy.mul(0.35)));
+  const shimmer = sin(u.uTime.mul(4.5).add(vMetaNode.w)).mul(0.18).add(0.88);
+  const moteCol = mix(vec3(1.04, 0.86, 0.60), u.uSunColor.mul(1.42), float(0.38).add(energy.mul(0.35))).mul(shimmer);
   const fin = ctx.finish(moteCol);
-  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y).mul(float(0.36).add(energy.mul(0.38))), 0.0, 1.0);
+  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y).mul(float(0.42).add(energy.mul(0.38))), 0.0, 1.0);
   return vec4(fin.rgb, alpha);
 }
 
@@ -277,27 +296,35 @@ function createDustMotesMaterial(u) {
     const energy = clamp(u.uEnergy, 0.0, 1.0);
     const windW = normalize(u.uWind);
     const windPlate = vec2(windW.x, windW.y.negate());
+    const crossPlate = vec2(windPlate.y.negate(), windPlate.x);
 
     const span = aMeta.w;
     const halfSpan = span.mul(0.5);
-    const drift = u.uTime.mul(aMeta.x).mul(float(1.0).add(energy.mul(1.65)));
-    const wx = mod(aPos.x.add(drift.mul(windPlate.x)).add(halfSpan), span).sub(halfSpan);
-    const wy = mod(aPos.y.add(drift.mul(windPlate.y)).add(halfSpan), span).sub(halfSpan);
+    // Gusting wind-surge displacement + turbulent cross-wind eddy flutter.
+    const gustSurge = sin(u.uTime.mul(0.95).add(aMeta.y.mul(0.35))).mul(0.38).add(1.15);
+    const drift = u.uTime.mul(aMeta.x).mul(float(1.45).add(energy.mul(1.75))).mul(gustSurge);
+    const crossSwirl = sin(u.uTime.mul(1.85).add(aMeta.y)).mul(2.4).mul(float(1.0).add(energy.mul(0.65)));
+    const wx = mod(aPos.x.add(drift.mul(windPlate.x)).add(crossSwirl.mul(crossPlate.x)).add(halfSpan), span).sub(halfSpan);
+    const wy = mod(aPos.y.add(drift.mul(windPlate.y)).add(crossSwirl.mul(crossPlate.y)).add(halfSpan), span).sub(halfSpan);
     const wrapFade = smoothstep(halfSpan, halfSpan.mul(0.75), abs(wx)).mul(smoothstep(halfSpan, halfSpan.mul(0.75), abs(wy)));
 
     const field = evalDuneField(vec2(wx, wy), windPlate, u.uTime);
     const worldBase = vec3(wx, float(PLATE_Y), wy.negate());
     const camDist = length(worldBase.sub(cameraPosition));
     const horizonFlat = float(1.0).sub(smoothstep(72.0, 245.0, camDist));
-    const crestMask = smoothstep(0.45, 0.88, field.ridgeCrest);
-    const gustLift = sin(u.uTime.mul(2.1).add(aMeta.y)).mul(0.35).add(0.45).mul(float(1.0).add(energy.mul(0.95)));
+    const crestMask = smoothstep(0.42, 0.88, field.ridgeCrest);
+    const gustLift = sin(u.uTime.mul(2.6).add(aMeta.y)).mul(0.48).add(0.55)
+      .mul(float(1.0).add(crestMask.mul(0.95)).add(energy.mul(0.95)));
     const mz = field.hRaw.mul(horizonFlat).add(aPos.z).add(gustLift);
 
     const basis = billboardBasisPlate();
-    const sz = aPos.w.mul(float(1.0).add(energy.mul(0.35)));
+    // Stretch sand motes slightly wider along screen-right during wind gusts so they read as wind streaks.
+    const sz = aPos.w.mul(float(1.0).add(energy.mul(0.38)));
+    const stretchX = sz.mul(float(1.25).add(gustSurge.mul(0.35)));
+    const stretchY = sz.mul(0.82);
     vUv.assign(uv());
-    vMeta.assign(vec4(aMeta.z, wrapFade.mul(crestMask.mul(0.75).add(0.25)).mul(horizonFlat), 1.0, 0.0));
-    return vec3(wx, wy, mz).add(basis.right.mul(positionLocal.x.mul(sz))).add(basis.up.mul(positionLocal.y.mul(sz)));
+    vMeta.assign(vec4(aMeta.z, wrapFade.mul(crestMask.mul(0.75).add(0.25)).mul(horizonFlat), 1.0, aMeta.y));
+    return vec3(wx, wy, mz).add(basis.right.mul(positionLocal.x.mul(stretchX))).add(basis.up.mul(positionLocal.y.mul(stretchY)));
   })();
 
   mat.colorNode = Fn(() => buildMoteFragment(createContext(u, false), u, vUv, vMeta))();
@@ -323,13 +350,13 @@ function createDustMotesMesh(count, material) {
     posArr.set([
       (rand() - 0.5) * span,
       (rand() - 0.5) * span + 18,
-      0.25 + rand() * 1.45,
-      0.38 + rand() * 0.92,
+      0.25 + rand() * 1.65,
+      0.42 + rand() * 0.98,
     ], o);
     metaArr.set([
-      2.6 + rand() * 3.8,
+      3.4 + rand() * 4.8,
       rand() * 62.83,
-      0.45 + rand() * 0.55,
+      0.48 + rand() * 0.52,
       span,
     ], o);
     mesh.setMatrixAt(i, idMat);

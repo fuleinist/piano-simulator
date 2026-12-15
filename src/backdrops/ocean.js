@@ -16,10 +16,11 @@ import {
 
 // 3D blue-hour ocean built inside the plate's own frame (+X across the
 // keyboard, +Y toward the dusk horizon, +Z up out of the water surface).
-// Uses disjoint multi-cascade spectral swells with analytical Jacobian crest-
-// folding for breaking foam, Beer-Lambert exponential depth absorption,
-// Schlick Fresnel sky coupling, Rayleigh/Mie horizon haze, and subtle
-// uKeyTexture bioluminescent subsurface wakes beneath sounding keys.
+// Uses 6 disjoint spectral Gerstner orbital wave cascades (horizontal + vertical
+// rolling motion) modulated by traveling ocean swell sets, analytical Jacobian
+// crest-folding foam with trailing Langmuir windrows, surging coastal swash
+// with draining wet sand, Beer-Lambert depth absorption, Schlick Fresnel sky
+// coupling, Rayleigh/Mie horizon haze, and uKeyTexture bioluminescent wakes.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -27,16 +28,16 @@ const SUN_RADIUS = 68;
 
 /**
  * Six disjoint spectral frequency cascades in plate XY (world XZ = (x, -y)).
- * Each cascade covers an independent wavelength band and attenuates at its own
- * camera distance (`fadeNear..fadeFar`) to eliminate tiling and horizon shimmer.
+ * Each cascade covers an independent wavelength band with orbital Gerstner
+ * horizontal heave (`orbital`) and camera-distance attenuation (`fadeNear..fadeFar`).
  */
 const WAVES = Object.freeze([
-  { dir: [0.18, -0.984], freq: 0.24, speed: 0.84, amp: 0.72, steep: 0.34, weight: 0.34, fadeNear: 78, fadeFar: 255 },
-  { dir: [-0.41, -0.912], freq: 0.43, speed: 1.12, amp: 0.46, steep: 0.30, weight: 0.24, fadeNear: 60, fadeFar: 195 },
-  { dir: [0.63, -0.777], freq: 0.76, speed: 1.48, amp: 0.24, steep: 0.26, weight: 0.16, fadeNear: 42, fadeFar: 140 },
-  { dir: [-0.74, -0.673], freq: 1.29, speed: 1.88, amp: 0.13, steep: 0.22, weight: 0.11, fadeNear: 28, fadeFar: 96 },
-  { dir: [0.89, -0.456], freq: 2.05, speed: 2.34, amp: 0.075, steep: 0.18, weight: 0.08, fadeNear: 18, fadeFar: 68 },
-  { dir: [-0.28, -0.960], freq: 3.18, speed: 2.86, amp: 0.042, steep: 0.14, weight: 0.07, fadeNear: 12, fadeFar: 48 },
+  { dir: [0.18, -0.984], freq: 0.24, speed: 1.08, amp: 0.78, steep: 0.36, orbital: 0.48, weight: 0.34, fadeNear: 78, fadeFar: 255 },
+  { dir: [-0.41, -0.912], freq: 0.43, speed: 1.38, amp: 0.50, steep: 0.32, orbital: 0.42, weight: 0.24, fadeNear: 60, fadeFar: 195 },
+  { dir: [0.63, -0.777], freq: 0.76, speed: 1.76, amp: 0.26, steep: 0.28, orbital: 0.34, weight: 0.16, fadeNear: 42, fadeFar: 140 },
+  { dir: [-0.74, -0.673], freq: 1.29, speed: 2.18, amp: 0.14, steep: 0.22, orbital: 0.26, weight: 0.11, fadeNear: 28, fadeFar: 96 },
+  { dir: [0.89, -0.456], freq: 2.05, speed: 2.66, amp: 0.08, steep: 0.18, orbital: 0.18, weight: 0.08, fadeNear: 18, fadeFar: 68 },
+  { dir: [-0.28, -0.960], freq: 3.18, speed: 3.14, amp: 0.045, steep: 0.14, orbital: 0.12, weight: 0.07, fadeNear: 12, fadeFar: 48 },
 ]);
 
 /** Real geometry and vertex-stage spectral cascade work per quality tier. */
@@ -117,10 +118,10 @@ function buildOceanSun(_ctx, u) {
 }
 
 /**
- * Vertex stage: displace water along plate +Z using `waveCount` disjoint
- * spectral frequency cascades whose amplitude, steepness, and Jacobian crest
- * folding scale with camera distance (`camDist`). Analytical normal is derived
- * directly from the spectral sum.
+ * Vertex stage: true 3D Gerstner orbital wave displacement (horizontal rolling
+ * + vertical heave) across `waveCount` disjoint spectral cascades modulated by
+ * traveling swell sets (`groupEnv`). Analytical normal and Jacobian crest
+ * folding are derived directly from the spectral sum.
  */
 function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth) {
   const pos = positionLocal;
@@ -132,9 +133,12 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
   const camDist = length(worldBase.sub(cameraPosition));
 
   // Smooth perspective compression: amplify near swells, flatten distant ones into bands.
-  const nearLift = mix(float(1.65), float(0.42), smoothstep(18.0, 110.0, camDist));
+  const nearLift = mix(float(1.68), float(0.42), smoothstep(18.0, 110.0, camDist));
   const farFlat = float(1.0).sub(smoothstep(100.0, 260.0, camDist));
   const energyScale = float(1.0).add(energy.mul(0.85));
+
+  // Traveling ocean swell sets (wave-group packets) so wave amplitude rises & subsides organically.
+  const groupEnv = sin(dot(pos.xy, vec2(0.18, -0.984)).mul(0.042).sub(t.mul(0.42))).mul(0.28).add(0.86);
 
   // Curved organic shoreline well behind the piano so side/front views stay over open ocean.
   const shoreCurve = sin(pos.x.mul(0.032)).mul(3.2).add(cos(pos.x.mul(0.071).add(1.1)).mul(1.8));
@@ -142,12 +146,14 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
   const shoreMask = smoothstep(-0.5, 5.5, approxDepth);
 
   // Subtle low-frequency dispersion warp breaks residual periodicity across cascades.
-  const wA = pos.x.mul(0.053).add(pos.y.mul(0.031)).add(t.mul(0.09));
-  const wB = pos.x.mul(0.037).sub(pos.y.mul(0.061)).sub(t.mul(0.07));
+  const wA = pos.x.mul(0.053).add(pos.y.mul(0.031)).add(t.mul(0.14));
+  const wB = pos.x.mul(0.037).sub(pos.y.mul(0.061)).sub(t.mul(0.11));
   const phaseWarp = sin(wA).mul(1.15).add(cos(wB).mul(0.92));
   const warpDx = cos(wA).mul(1.15 * 0.053).sub(sin(wB).mul(0.92 * 0.037));
   const warpDy = cos(wA).mul(1.15 * 0.031).add(sin(wB).mul(0.92 * 0.061));
 
+  const dxOrb = float(0.0).toVar();
+  const dyOrb = float(0.0).toVar();
   const h = float(0.0).toVar();
   const dhdx = float(0.0).toVar();
   const dhdy = float(0.0).toVar();
@@ -163,24 +169,28 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
     const bandAtten = float(1.0).sub(smoothstep(w.fadeNear, w.fadeFar, camDist));
     const warpSign = i % 2 === 0 ? 1.0 : -0.65;
     const phase = dot(pos.xy, d).mul(w.freq).sub(t.mul(w.speed)).add(phaseWarp.mul(warpSign));
-    const amp = float(w.amp).mul(nearLift).mul(farFlat).mul(bandAtten).mul(shoreMask).mul(energyScale);
+    const amp = float(w.amp).mul(nearLift).mul(farFlat).mul(bandAtten).mul(shoreMask).mul(energyScale).mul(groupEnv);
 
-    // Trochoidal crest sharpening (`sin + sharp*sin(2p)`) + horizontal Jacobian folding proxy.
+    // Gerstner orbital rolling: horizontal pinch toward crests + vertical trochoidal lift.
     const s = sin(phase);
     const c = cos(phase);
     const s2 = sin(phase.mul(2.0));
     const c2 = cos(phase.mul(2.0));
     const sharp = float(0.20).mul(bandAtten);
+    const horiz = c.negate().mul(amp).mul(w.orbital).mul(bandAtten);
 
+    dxOrb.addAssign(horiz.mul(w.dir[0]));
+    dyOrb.addAssign(horiz.mul(w.dir[1]));
     h.addAssign(s.add(s2.mul(sharp)).mul(amp));
+
     const dPhiDx = float(w.freq * w.dir[0]).add(warpDx.mul(warpSign));
     const dPhiDy = float(w.freq * w.dir[1]).add(warpDy.mul(warpSign));
     const slope = c.add(c2.mul(sharp).mul(2.0)).mul(amp);
     dhdx.addAssign(slope.mul(dPhiDx));
     dhdy.addAssign(slope.mul(dPhiDy));
 
-    // Analytical Jacobian compression peaks where horizontal displacement converges on crests.
-    const jacFold = max(s.mul(w.steep).mul(bandAtten).mul(energyScale), 0.0);
+    // Analytical Jacobian compression peaks where horizontal orbital motion converges on crests.
+    const jacFold = max(s.mul(w.steep).mul(bandAtten).mul(energyScale).mul(groupEnv), 0.0);
     foldAcc.addAssign(jacFold.mul(w.weight));
     crestAcc.addAssign(s.mul(0.5).add(0.5).mul(bandAtten.mul(0.65).add(0.35)).mul(w.weight));
   }
@@ -193,11 +203,12 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
   if (vWaveCrest) vWaveCrest.assign(crest);
   if (vViewDepth) vViewDepth.assign(camDist);
 
-  return vec3(pos.x, pos.y, pos.z.add(h));
+  return vec3(pos.x.add(dxOrb), pos.y.add(dyOrb), pos.z.add(h));
 }
 
 /**
- * Fragment stage: Beer-Lambert depth absorption, Jacobian breaking-crest foam,
+ * Fragment stage: Beer-Lambert depth absorption, dynamic surging shoreline swash,
+ * Jacobian breaking-crest foam with trailing wind-aligned Langmuir streaks,
  * Schlick Fresnel sky coupling, twilight glitter path along uSunDir, subtle
  * uKeyTexture bioluminescent wakes, and Rayleigh/Mie aerial horizon haze.
  */
@@ -208,23 +219,24 @@ function buildOceanFragment(ctx, u, vWaveNormal = vec3(0, 1, 0), vWaveCrest = fl
   const t = u.uTime;
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.ocean.fog));
 
-  // Curved organic shoreline (pushed back so side/front views read as open 3D ocean).
+  // Dynamic surging coastal swash + receding wet-sand waterline.
   const shoreCurve = sin(xz.x.mul(0.032)).mul(3.2).add(cos(xz.x.mul(0.071).add(1.1)).mul(1.8));
-  const shoreNoise = ctx.vnoise(vec2(xz.x.mul(0.045), xz.y.mul(0.035).add(3.7)));
-  const shoreZ = float(25.5).add(shoreCurve).add(shoreNoise.mul(3.4)).add(sin(t.mul(0.42)).mul(0.55));
+  const shoreNoise = ctx.vnoise(vec2(xz.x.mul(0.045), xz.y.mul(0.035).add(3.7).sub(t.mul(0.18))));
+  const swashSurge = sin(t.mul(0.72).add(xz.x.mul(0.025))).mul(1.35).add(sin(t.mul(1.24).sub(xz.x.mul(0.04))).mul(0.55));
+  const shoreZ = float(25.5).add(shoreCurve).add(shoreNoise.mul(3.4)).add(swashSurge);
   const depth = shoreZ.sub(xz.y);
 
-  // Perspective-scaled normal detail: crisp near camera, flattened into smooth bands afar.
+  // Perspective-scaled normal detail advecting briskly with the swell current.
   const nearDetail = float(1.0).sub(smoothstep(24.0, 135.0, viewDist));
   const farBandFade = float(1.0).sub(smoothstep(55.0, 210.0, viewDist));
-  const chopWarp = vec2(sin(xz.y.mul(0.08).add(t.mul(0.15))).mul(0.45), cos(xz.x.mul(0.07)).mul(0.45));
-  const chop = ctx.fbm(ROT.mul(vec2(xz.x.mul(0.72).sub(t.mul(0.20)), xz.y.mul(0.84).sub(t.mul(0.44))).add(chopWarp)));
+  const chopWarp = vec2(sin(xz.y.mul(0.08).sub(t.mul(0.38))).mul(0.52), cos(xz.x.mul(0.07).add(t.mul(0.24))).mul(0.48));
+  const chop = ctx.fbm(ROT.mul(vec2(xz.x.mul(0.72).sub(t.mul(0.42)), xz.y.mul(0.84).sub(t.mul(0.86))).add(chopWarp)));
 
   // MIDI: energy drives wave amplitude + glitter; uKeyTexture ripples glitter & wakes under sounding keys.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const keyX = keyGlow(xz.x);
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0);
-  const keyRipple = sin(xz.y.mul(3.4).sub(t.mul(5.2)))
+  const keyRipple = sin(xz.y.mul(3.4).sub(t.mul(5.8)))
     .mul(keyV)
     .mul(energy.mul(0.7).add(0.3))
     .mul(0.16)
@@ -234,9 +246,9 @@ function buildOceanFragment(ctx, u, vWaveNormal = vec3(0, 1, 0), vWaveCrest = fl
   const vN = normalize(vWaveNormal);
   const flatN = normalize(mix(vec3(0.0, 1.0, 0.0), vN, farBandFade.mul(0.85).add(0.15)));
   const N = normalize(vec3(
-    flatN.x.add(chop.sub(0.5).mul(0.26).mul(nearDetail)).add(keyRipple.mul(0.55)),
+    flatN.x.add(chop.sub(0.5).mul(0.28).mul(nearDetail)).add(keyRipple.mul(0.55)),
     flatN.y,
-    flatN.z.add(chop.sub(0.5).mul(0.20).mul(nearDetail)).add(keyRipple),
+    flatN.z.add(chop.sub(0.5).mul(0.22).mul(nearDetail)).add(keyRipple),
   ));
   const V = normalize(positionWorld.sub(cameraPosition));
 
@@ -265,11 +277,12 @@ function buildOceanFragment(ctx, u, vWaveNormal = vec3(0, 1, 0), vWaveCrest = fl
   const bioPulse = smoothstep(0.45, 0.90, vWaveCrest.mul(0.65).add(chop.mul(0.35)));
   water.addAssign(vec3(0.04, 0.24, 0.34).mul(keyV).mul(wakeBand).mul(bioPulse).mul(energy.mul(0.65).add(0.35)).mul(0.28));
 
-  // Jacobian breaking-crest foam: forms organically on steep folding crests + swash.
+  // Jacobian breaking-crest foam + wind-aligned trailing Langmuir foam streaks + surging swash.
   const breakMask = smoothstep(0.34, 0.72, shoreNoise.mul(0.60).add(chop.mul(0.40)));
-  const crestFoam = smoothstep(0.70, 0.94, vWaveCrest).mul(pow(smoothstep(0.44, 0.76, chop), 1.65)).mul(breakMask).mul(nearDetail).mul(0.62);
-  const swashFoam = float(1.0).sub(smoothstep(0.0, 1.6, openDepth)).mul(smoothstep(0.46, 0.74, chop)).mul(overheadFactor);
-  const foam = max(crestFoam, swashFoam);
+  const crestFoam = smoothstep(0.68, 0.93, vWaveCrest).mul(pow(smoothstep(0.42, 0.76, chop), 1.6)).mul(breakMask).mul(nearDetail).mul(0.66);
+  const langmuir = smoothstep(0.58, 0.90, sin(xz.x.mul(0.65).add(chop.mul(3.2)).sub(t.mul(0.35)))).mul(smoothstep(0.55, 0.85, chop)).mul(nearDetail).mul(0.18);
+  const swashFoam = float(1.0).sub(smoothstep(0.0, 1.8, openDepth)).mul(smoothstep(0.42, 0.72, chop)).mul(overheadFactor);
+  const foam = clamp(max(crestFoam.add(langmuir), swashFoam), 0.0, 1.0);
 
   // Single dual-lobe twilight glitter path aligned with uSunDir.
   const reflSun = reflect(u.uSunDir.negate(), N);
@@ -278,9 +291,9 @@ function buildOceanFragment(ctx, u, vWaveNormal = vec3(0, 1, 0), vWaveCrest = fl
   const sheen = pow(reflDot, 18.0);
   const glintCol = mix(u.uSunColor, vec3(1.0, 0.78, 0.68), 0.35);
 
-  const wetSand = mix(vec3(0.05, 0.07, 0.12), skyRefl, fresnel.mul(0.55));
+  const wetSand = mix(vec3(0.05, 0.07, 0.12), skyRefl, fresnel.mul(0.62));
   const col = mix(wetSand, water, smoothstep(-0.8, 0.8, openDepth)).toVar();
-  col.assign(mix(col, vec3(0.70, 0.78, 0.88), foam.mul(smoothstep(0.0, 0.4, openDepth))));
+  col.assign(mix(col, vec3(0.72, 0.80, 0.90), foam.mul(smoothstep(0.0, 0.4, openDepth))));
 
   // Attenuate distant glitter smoothly into horizon haze so it never creates a hard bright edge.
   const horizonHaze = clamp(smoothstep(75.0, 290.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 6.0).mul(0.55)), 0.0, 1.0);
