@@ -44,6 +44,14 @@ export const MAX_GLOWS = 24;
 export const MAX_LINKS = 48;
 
 /**
+ * Master size multiplier for the drawn effects. `FX_PARAMS` is authored at
+ * 1.0 for a particle, its key-top glow, and its link tube. This one value
+ * scales all three together, so the effect keeps its proportions when the
+ * whole look grows or shrinks.
+ */
+export const FX_SIZE_SCALE = 1.5;
+
+/**
  * The pool of strike lights. Fixed from startup so a press never changes the
  * shader program. Each light sits above the struck key and fades over time.
  */
@@ -310,7 +318,7 @@ export function emitBurst(effect, midi, velocity = 0.8, seed = 1, onPoint = null
       pt.drag = p.drag;
       pt.life = betweenRand(p.life);
       pt.delay = 0;
-      pt.size = betweenRand(p.size) * (0.7 + 0.3 * v);
+      pt.size = betweenRand(p.size) * (0.7 + 0.3 * v) * FX_SIZE_SCALE;
       pt.grow = betweenRand(p.grow);
       pt.angle = nextRand() * Math.PI * 2;
       pt.spin = betweenRand(p.spin);
@@ -339,8 +347,8 @@ export function emitBurst(effect, midi, velocity = 0.8, seed = 1, onPoint = null
     gl.z = atZ;
     gl.life = p.glow.life;
     gl.delay = 0;
-    gl.r0 = p.glow.r0;
-    gl.r1 = p.glow.r1 * (0.8 + 0.3 * v);
+    gl.r0 = p.glow.r0 * FX_SIZE_SCALE;
+    gl.r1 = p.glow.r1 * (0.8 + 0.3 * v) * FX_SIZE_SCALE;
     gl.alpha = p.glow.alpha * (0.7 + 0.3 * v);
     onGlow(gl);
   }
@@ -379,7 +387,7 @@ export function emitLink(effect, midiA, midiB, velocity = 0.8, seed = 1, onLink 
   // Wider intervals arch slightly higher over the keybed for clear 3D parallax.
   l.arch = betweenRand(spec.arch) * Math.min(1.6, 0.75 + span * 0.045);
   l.phase = nextRand() * Math.PI * 2;
-  l.radius = spec.radius * (0.75 + 0.45 * v);
+  l.radius = spec.radius * (0.75 + 0.45 * v) * FX_SIZE_SCALE;
   l.jitterAmp = spec.jitterAmp * (0.7 + 0.3 * v);
   l.jitterFreq = spec.jitterFreq;
   l.alpha = spec.alpha * (0.7 + 0.3 * v);
