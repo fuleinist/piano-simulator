@@ -49,7 +49,7 @@ export const MAX_LINKS = 48;
  * scales all three together, so the effect keeps its proportions when the
  * whole look grows or shrinks.
  */
-export const FX_SIZE_SCALE = 1.5;
+export const FX_SIZE_SCALE = 2.25;
 
 /**
  * The pool of strike lights. Fixed from startup so a press never changes the
