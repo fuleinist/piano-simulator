@@ -311,7 +311,7 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
 
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-fx="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'fire', 'smoke', 'sparkle'], 'one button per effect, in cycle order');
+  assert.deepEqual(buttons, ['off', 'fire', 'sparkle', 'lighting', 'oil', 'quantum'], 'one button per effect, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-fx="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'an effect button must announce its state');
   }
@@ -338,11 +338,12 @@ test('the key effects have a button per effect, a colour, and a key to cycle', (
 
 test('the effect shaders leave the instancing attributes to the renderer', () => {
   const fx = read('src/fx.js');
-  // The instanced sprites and the instanced glow use TSL node materials instead
-  // of raw GLSL ShaderMaterials, and neither may attach or read custom
+  // The instanced 3D meshes and the instanced glow use TSL node materials
+  // instead of raw GLSL ShaderMaterials, and neither may attach or read custom
   // instanceMatrix or instanceColor attributes that the renderer owns.
   assert.doesNotMatch(fx, /\bShaderMaterial\b/, 'src/fx.js must not use GLSL ShaderMaterial');
-  assert.match(fx, /\bSpriteNodeMaterial\b/, 'src/fx.js must use SpriteNodeMaterial for particles');
+  assert.match(fx, /\bMeshStandardNodeMaterial\b/, 'src/fx.js must use MeshStandardNodeMaterial for 3D particles');
+  assert.match(fx, /\bMeshPhysicalNodeMaterial\b/, 'src/fx.js must use MeshPhysicalNodeMaterial for the impasto strokes');
   assert.match(fx, /\bMeshBasicNodeMaterial\b/, 'src/fx.js must use MeshBasicNodeMaterial for glows');
   assert.doesNotMatch(fx, /setAttribute\(\s*['"]instance(?:Color|Matrix)['"]/,
     'src/fx.js must not overwrite instanceColor or instanceMatrix on geometry');
