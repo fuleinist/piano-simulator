@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -151,6 +151,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('off'), { fbm: 0, vnoise: 0, loops: 0, textures: 0 });
   assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
+  assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
@@ -202,7 +203,7 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
   }
 });
 
-test('clouds and ocean setTier() change real geometry work and dispose swapped resources', () => {
+test('3D worlds setTier() change real geometry work and dispose swapped resources', () => {
   const u = createUniforms();
   const clouds = buildHeadlessWorld('clouds', u);
   const c0 = clouds.budget();
@@ -261,6 +262,31 @@ test('clouds and ocean setTier() change real geometry work and dispose swapped r
   assert.ok(w0 > w1 && w1 > w2, 'ocean wave count decreases across tiers');
   assert.ok(o0.triangles > o1.triangles && o1.triangles > o2.triangles, 'ocean water triangles decrease across tiers');
   ocean.dispose();
+
+  // Beach: wave count and coastal mesh segments drop across tiers without leaking old resources.
+  const beach = buildHeadlessWorld('beach', u);
+  const b0 = beach.budget();
+  const bw0 = beach.waveCount;
+  let coastMesh = null;
+  beach.group.traverse((o) => { if (o.name === 'beach:coast') coastMesh = o; });
+  assert.ok(coastMesh, 'beach mounts named coast mesh');
+  let coastGeoDisposed = 0;
+  let coastMatDisposed = 0;
+  const origCoastGeo = coastMesh.geometry.dispose.bind(coastMesh.geometry);
+  coastMesh.geometry.dispose = () => { coastGeoDisposed += 1; origCoastGeo(); };
+  const origCoastMat = coastMesh.material.dispose.bind(coastMesh.material);
+  coastMesh.material.dispose = () => { coastMatDisposed += 1; origCoastMat(); };
+  beach.setTier(1);
+  const b1 = beach.budget();
+  const bw1 = beach.waveCount;
+  assert.equal(coastGeoDisposed, 1, 'beach disposes replaced coast geometry on tier change');
+  assert.equal(coastMatDisposed, 1, 'beach disposes replaced coast material on tier change');
+  beach.setTier(2);
+  const b2 = beach.budget();
+  const bw2 = beach.waveCount;
+  assert.ok(bw0 > bw1 && bw1 > bw2, 'beach wave count decreases across tiers');
+  assert.ok(b0.triangles > b1.triangles && b1.triangles > b2.triangles, 'beach coast triangles decrease across tiers');
+  beach.dispose();
 
   // Stars: tier 2 drops far star shell and nebula; budget matches instanced triangle arithmetic.
   const stars = buildHeadlessWorld('stars', u);
@@ -360,6 +386,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     off: [],
     clouds: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     ocean: ['uEnergy', 'uKeyTexture'],
+    beach: ['uEnergy', 'uKeyTexture'],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
