@@ -1,0 +1,86 @@
+[
+ {
+  "effect": "off",
+  "colour": "#ff7a1a",
+  "visible": false,
+  "points": 0,
+  "links": 0,
+  "glows": 0,
+  "lights": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ {
+  "effect": "fire",
+  "colour": "#ff7a1a",
+  "visible": true,
+  "points": 81,
+  "links": 0,
+  "glows": 5,
+  "lights": [
+   54.518,
+   54.518,
+   54.518,
+   54.518
+  ]
+ },
+ {
+  "effect": "sparkle",
+  "colour": "#ffe066",
+  "visible": true,
+  "points": 46,
+  "links": 0,
+  "glows": 5,
+  "lights": [
+   29.647,
+   29.647,
+   29.647,
+   29.647
+  ]
+ },
+ {
+  "effect": "lighting",
+  "colour": "#5ce1ff",
+  "visible": true,
+  "points": 56,
+  "links": 7,
+  "glows": 5,
+  "lights": [
+   101.02,
+   101.02,
+   101.02,
+   101.02
+  ]
+ },
+ {
+  "effect": "oil",
+  "colour": "#e86f3a",
+  "visible": true,
+  "points": 63,
+  "links": 0,
+  "glows": 5,
+  "lights": [
+   21.855,
+   21.855,
+   21.855,
+   21.855
+  ]
+ },
+ {
+  "effect": "quantum",
+  "colour": "#b366ff",
+  "visible": true,
+  "points": 46,
+  "links": 0,
+  "glows": 5,
+  "lights": [
+   35.103,
+   35.103,
+   35.103,
+   35.103
+  ]
+ }
+]
