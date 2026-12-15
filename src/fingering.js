@@ -5,9 +5,10 @@
 // Method:
 //  1. Split notes between hands by staff. A MIDI track is the closest thing a
 //     file has to a staff, so a track that names its hand keeps that hand for
-//     every note, and a file that names no hand falls back to what its tracks
-//     say with their registers, then to the register at middle C, chord by
-//     chord.
+//     every note. When titles are absent or partial, single-hand tracks infer
+//     their staff from absolute or relative register. Remaining chords use a
+//     stateful, continuity- and active-note-aware cost model that avoids
+//     unintended hand crossovers.
 //  2. Group each hand's notes into chords (onsets within CHORD_WINDOW).
 //  3. Beam search over finger assignments. Cost favours small hand shifts,
 //     comfortable spans, finger reuse and pitch-ordered fingers.
@@ -36,70 +37,74 @@ function median(arr) {
 // A score divides the hands by staff, not by clef or register: the lower staff
 // is the left hand even when its notes climb above middle C. A MIDI file has no
 // staff, so three kinds of evidence stand in for one.
-//   1. A track name that names a hand ("Piano right", "Accompaniment left").
-//      This is direct evidence of a staff, so it holds across the whole track.
-//   2. The track's own register, when no track in the file names a hand. One
-//      hand cannot sound two notes beyond its reach at one instant, so a track
-//      that never does is one hand's part, and the hand that reaches its
-//      register keeps every note of it (see registerSide).
-//   3. The chord's own register, when neither of the above names a staff. A
-//      chord wholly above middle C belongs to the right hand, and a chord
-//      wholly below it to the left. A chord that straddles middle C stays on
-//      one hand.
-// A staff split that would put the left hand above the right is refused,
-// because a MIDI file cannot mark a real hand crossing. The register decides
-// instead, so the two hands never pass through each other.
+//   1. A track name that names a hand ("Piano right", "Accompaniment left",
+//      "R.H.", "m.s.", LilyPond "up"/"down"). This is direct evidence of a
+//      staff, so it holds across the whole track.
+//   2. A single-hand track's register, when its title names no hand. A track
+//      that stays within one hand's reach is one voice, and its register (or
+//      relative register against sibling tracks) names its hand.
+//   3. A stateful cost model when neither of the above decides a chord. It
+//      tracks rolling hand anchors, hysteresis around the active phrase, and
+//      currently held notes on the opposite hand so melodies dipping below
+//      middle C or accompaniments climbing above it stay on the right hand
+//      without accidental crossovers.
 //
-// A chord may still reach beyond one hand. MAX_SPAN caps a single-hand span,
-// and a wide chord divides between the hands where each hand can reach.
+// A staff split that puts the left hand above the right is refused, because a
+// MIDI file cannot mark a real hand crossing. A chord may still reach beyond
+// one hand: MAX_SPAN caps a single-hand span, and a wide chord divides between
+// the hands using recent hand positions and active-note guards.
 const MAX_SPAN = 15;
 const NOTE_MAX = 5;
 const MIDDLE_C = 60;
+const HOME_L = 52;
+const HOME_R = 68;
 // A hand cannot sound two notes this far apart at one instant: 19 semitones is
-// an octave and a fifth, past every reach. A track that does is carrying both
-// hands at once, so its register names no staff.
+// an octave and a fifth, past every reach. A track that regularly does carries
+// both hands at once, so its register names no staff.
 const TWO_HAND_SPAN = 19;
+const RELATIVE_REGISTER_GAP = 7;
+const ACTIVE_EPS = 0.01;
+const ANCHOR_DECAY_S = 1.5;
+const RECENT_CROSS_DECAY_S = 0.35;
+const HYSTERESIS_GAP_S = 1.2;
+const HYSTERESIS_RANGE = 7;
+
 const spanOf = (ns) => ns[ns.length - 1].midi - ns[0].midi;
 
 const SIDE_WORDS = {
-  R: new Set(['right', 'rh', 'treble', 'discant', 'diskant', 'up']),
-  L: new Set(['left', 'lh', 'bass', 'basso', 'down']),
+  R: new Set(['right', 'rh', 'md', 'treble', 'discant', 'diskant', 'up']),
+  L: new Set(['left', 'lh', 'ms', 'bass', 'basso', 'down']),
 };
 
 // Hand named by a track title, or null. "Piano right", "Accompaniment left",
-// "R.H." and "m.s." all resolve here. A LilyPond export names a piano's two
-// staves "up" and "down", and the upper staff is the right hand.
+// "R.H.", "L.H.", "m.d.", "m.s.", and LilyPond "up"/"down" all resolve here.
 function nameSide(name) {
-  const tokens = String(name || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const normalized = String(name || '')
+    .toLowerCase()
+    .replace(/\b([rl])\.\s*h\.?(?![a-z])/g, '$1h')
+    .replace(/\bm\.\s*([ds])\.?(?![a-z])/g, 'm$1');
+  const tokens = normalized.split(/[^a-z]+/).filter(Boolean);
   for (const side of ['R', 'L']) {
     if (tokens.some((t) => SIDE_WORDS[side].has(t))) return side;
   }
   return null;
 }
 
-// Middle pitch of a track, averaging the two middle notes of an even count so
-// the value lands between them instead of on the upper one.
+// Middle pitch of a note list, averaging the two middle notes of an even count
+// so the value lands between them instead of on the upper one.
 function middlePitch(ns) {
   const s = ns.map((x) => x.midi).sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-// The staff a track's register implies, or null when the register names none.
-// A file that names no hand still tends to keep one hand per track, and that is
-// evidence worth having: an accompaniment that climbs over middle C stays with
-// the left hand instead of handing its top notes to the right.
-//
-// The register only speaks for a track that is one voice, and only when another
-// track exists to divide against.
-//   - A track that sounds two notes beyond one hand's reach at the same instant
-//     carries both hands at once — a whole piano part written on a single track
-//     — and its average register says nothing about either.
-//   - A file with a single track divides nothing either: that track holds the
-//     whole part, and its register cannot say which hand plays what.
-function registerSide(ns, tracks) {
-  if (tracks < 2) return null;
+// True when a track behaves as a single hand's voice. Allows a tiny outlier
+// tolerance (<= 2% wide chords on tracks with >= 20 chords) so a single stray
+// rolled/glitched chord does not discard an otherwise clean staff track.
+function isSingleHandTrack(ns) {
   const sorted = [...ns].sort((a, b) => a.time - b.time);
+  let chordCount = 0;
+  let wideCount = 0;
   for (let i = 0; i < sorted.length;) {
     let j = i;
     let lo = sorted[i].midi;
@@ -109,12 +114,88 @@ function registerSide(ns, tracks) {
       lo = Math.min(lo, sorted[j].midi);
       hi = Math.max(hi, sorted[j].midi);
     }
-    if (hi - lo > TWO_HAND_SPAN) return null;
+    chordCount++;
+    if (hi - lo > TWO_HAND_SPAN) wideCount++;
     i = j + 1;
   }
-  const med = middlePitch(ns);
-  if (med === MIDDLE_C) return null;
-  return med < MIDDLE_C ? 'L' : 'R';
+  if (wideCount === 0) return true;
+  return chordCount >= 20 && wideCount / chordCount <= 0.02;
+}
+
+// Infer the staff side ('L' | 'R' | null) for every track.
+// Direct track-name evidence always wins. When another track exists to divide
+// against, unnamed single-hand tracks infer their side by register — including
+// partially named files (one named staff + one unnamed partner) and multi-track
+// high/low-register files where all unnamed tracks sit on one side of middle C.
+function inferTrackSides(byTrack) {
+  const namedSide = new Map();
+  for (const [track, ns] of byTrack) {
+    namedSide.set(track, nameSide(ns[0].trackName));
+  }
+  const titled = [...namedSide.values()].some(Boolean);
+  const trackSide = new Map(namedSide);
+  const inferredTracks = new Set();
+
+  if (byTrack.size < 2) {
+    return { trackSide, namedSide, inferredTracks, titled };
+  }
+
+  const unnamedSingle = [];
+  for (const [track, ns] of byTrack) {
+    if (namedSide.get(track)) continue;
+    if (!isSingleHandTrack(ns)) continue;
+    unnamedSingle.push({ track, ns, med: middlePitch(ns) });
+  }
+
+  if (!titled) {
+    for (const item of unnamedSingle) {
+      const side = item.med === MIDDLE_C ? null : (item.med < MIDDLE_C ? 'L' : 'R');
+      if (side) {
+        trackSide.set(item.track, side);
+        inferredTracks.add(item.track);
+      }
+    }
+    // If every single-hand track landed on the same side of middle C (e.g. a
+    // high-register treble duet or a low-register passage), divide them
+    // relatively when their registers are clearly separated.
+    if (unnamedSingle.length >= 2) {
+      const sides = new Set(unnamedSingle.map((c) => trackSide.get(c.track)).filter(Boolean));
+      if (sides.size <= 1) {
+        const sorted = [...unnamedSingle].sort((a, b) => a.med - b.med);
+        if (sorted[sorted.length - 1].med - sorted[0].med >= RELATIVE_REGISTER_GAP) {
+          let splitIdx = 1;
+          let bestGap = -1;
+          for (let i = 1; i < sorted.length; i++) {
+            const gap = sorted[i].med - sorted[i - 1].med;
+            if (gap > bestGap) {
+              bestGap = gap;
+              splitIdx = i;
+            }
+          }
+          for (let i = 0; i < sorted.length; i++) {
+            trackSide.set(sorted[i].track, i < splitIdx ? 'L' : 'R');
+            inferredTracks.add(sorted[i].track);
+          }
+        }
+      }
+    }
+  } else {
+    // Partially named file: allow unnamed single-hand partner tracks to infer
+    // their side by register instead of dropping them to null.
+    const namedSides = new Set([...namedSide.values()].filter(Boolean));
+    for (const item of unnamedSingle) {
+      let side = item.med === MIDDLE_C ? null : (item.med < MIDDLE_C ? 'L' : 'R');
+      if (!side && namedSides.size === 1) {
+        side = namedSides.has('L') ? 'R' : 'L';
+      }
+      if (side) {
+        trackSide.set(item.track, side);
+        inferredTracks.add(item.track);
+      }
+    }
+  }
+
+  return { trackSide, namedSide, inferredTracks, titled };
 }
 
 // Group a chord by staff. A note with no staff takes the nearer staff by pitch,
@@ -143,9 +224,99 @@ function staffGroups(ns, sides) {
 
 const fitsHand = (ns) => ns.length <= NOTE_MAX && (ns.length < 2 || spanOf(ns) <= MAX_SPAN);
 
-// True when the left-hand group sits above the right-hand group.
+// True when the left-hand group sits above the right-hand group at one onset.
 const crossed = (groups) => groups.L.length > 0 && groups.R.length > 0 &&
   groups.L[groups.L.length - 1].midi > groups.R[0].midi;
+
+function activeBounds(active) {
+  if (!active.length) return null;
+  let min = active[0].midi;
+  let max = active[0].midi;
+  for (let i = 1; i < active.length; i++) {
+    const m = active[i].midi;
+    if (m < min) min = m;
+    if (m > max) max = m;
+  }
+  return { min, max };
+}
+
+// Semitones by which assigning `ns` to `hand` crosses over notes currently held
+// by the opposite hand (0 when no crossing occurs).
+function activeCrossAmount(hand, ns, activeL, activeR) {
+  if (!ns.length) return 0;
+  if (hand === 'L') {
+    const r = activeBounds(activeR);
+    return r ? Math.max(0, ns[ns.length - 1].midi - r.min) : 0;
+  }
+  const l = activeBounds(activeL);
+  return l ? Math.max(0, l.max - ns[0].midi) : 0;
+}
+
+// Blend a hand's rolling anchor back toward its natural register home over rests.
+function decayedAnchor(last, t, home) {
+  if (!last) return home;
+  const w = Math.exp(-Math.max(0, t - last.time) / ANCHOR_DECAY_S);
+  return home + (last.pitch - home) * w;
+}
+
+// Cost of assigning a single-hand chord `ns` at time `t` to `hand` ('L' or 'R').
+function singleHandCost(hand, ns, t, lastL, lastR, activeL, activeR) {
+  const med = middlePitch(ns);
+  const home = hand === 'L' ? HOME_L : HOME_R;
+  const lastSelf = hand === 'L' ? lastL : lastR;
+  const lastOther = hand === 'L' ? lastR : lastL;
+  const activeSelf = hand === 'L' ? activeL : activeR;
+
+  // Gentle register prior.
+  let cost = Math.abs(med - home) * 0.22;
+
+  // Temporal continuity + phrase hysteresis.
+  if (lastSelf) {
+    const gap = Math.max(0, t - lastSelf.time);
+    const recency = Math.exp(-gap / ANCHOR_DECAY_S);
+    const dist = Math.abs(med - lastSelf.pitch);
+    cost += dist * 0.65 * recency;
+    if (gap <= HYSTERESIS_GAP_S && dist <= HYSTERESIS_RANGE) {
+      cost -= 3.5 * recency;
+    }
+  } else {
+    // Unplaced hand pays a neutral register distance so a lone bass note
+    // followed by a treble note cleanly activates the right hand.
+    cost += Math.abs(med - home) * 0.45;
+  }
+
+  // Hard-ish penalty for crossing currently held notes on the opposite hand.
+  const crossAmt = activeCrossAmount(hand, ns, activeL, activeR);
+  if (crossAmt > 0) {
+    cost += 30 + crossAmt * 2.0;
+  }
+
+  // Soft anti-crossover against the opposite hand's very recent position
+  // (guards staggered alternating arpeggios outside CHORD_WINDOW).
+  if (lastOther) {
+    const otherGap = Math.max(0, t - lastOther.time);
+    const otherRecency = Math.exp(-otherGap / RECENT_CROSS_DECAY_S);
+    const recentCross = hand === 'L'
+      ? Math.max(0, ns[ns.length - 1].midi - lastOther.pitch)
+      : Math.max(0, lastOther.pitch - ns[0].midi);
+    if (recentCross > 0) {
+      cost += recentCross * 2.5 * otherRecency;
+    }
+  }
+
+  // Penalise forcing a hand that is already holding notes to stretch past MAX_SPAN.
+  const selfBounds = activeBounds(activeSelf);
+  if (selfBounds) {
+    const combinedMin = Math.min(selfBounds.min, ns[0].midi);
+    const combinedMax = Math.max(selfBounds.max, ns[ns.length - 1].midi);
+    const combinedSpan = combinedMax - combinedMin;
+    if (combinedSpan > MAX_SPAN) {
+      cost += 12 + (combinedSpan - MAX_SPAN) * 1.5;
+    }
+  }
+
+  return cost;
+}
 
 export function splitHands(notes) {
   const byTrack = new Map();
@@ -153,18 +324,8 @@ export function splitHands(notes) {
     if (!byTrack.has(n.track)) byTrack.set(n.track, []);
     byTrack.get(n.track).push(n);
   }
-  // The staff each track gives us. A title that names a hand is direct
-  // evidence. When no title in the file names one, a track's own register
-  // stands in: a file that keeps one voice per track is telling us where the
-  // hands are, and an accompaniment that climbs over middle C still belongs to
-  // the left hand (see registerSide).
-  const namedSide = new Map();
-  for (const [track, ns] of byTrack) namedSide.set(track, nameSide(ns[0].trackName));
-  const titled = [...namedSide.values()].some(Boolean);
-  const trackSide = new Map();
-  for (const [track, ns] of byTrack) {
-    trackSide.set(track, namedSide.get(track) || (titled ? null : registerSide(ns, byTrack.size)));
-  }
+
+  const { trackSide, namedSide, titled } = inferTrackSides(byTrack);
 
   // Two tracks sounding one key at one instant is one note, and the split reads
   // onsets, so the duplicates merge here. The tracks are read first on purpose:
@@ -173,77 +334,133 @@ export function splitHands(notes) {
   const out = dedup(notes);
   const chords = groupChords(out);
 
+  let lastL = null;
+  let lastR = null;
+  let activeL = [];
+  let activeR = [];
+
   for (const chord of chords) {
+    const t = chord.time;
+    activeL = activeL.filter((x) => x.time + (x.duration || 0) > t + ACTIVE_EPS);
+    activeR = activeR.filter((x) => x.time + (x.duration || 0) > t + ACTIVE_EPS);
+
     const ns = chord.notes; // pitch-ordered
     const n = ns.length;
     let staff = ns.map((x) => trackSide.get(x.track));
+    const hasExplicitStaff = ns.some((x) => Boolean(namedSide.get(x.track)));
+
     // An inferred staff speaks for the chord only when it covers every note.
     // On a chord it covers in part, the notes it misses would follow the
     // nearer staff, and a bass note sounding under a right-hand melody would
-    // cross to the right hand. The register decides such a chord instead.
-    if (!titled && !staff.every(Boolean)) staff = staff.map(() => null);
+    // cross to the right hand. The stateful model decides such a chord instead.
+    if (!hasExplicitStaff && !staff.every(Boolean)) {
+      staff = staff.map(() => null);
+    }
+
+    let assigned = false;
     if (staff.some(Boolean)) {
-      // The file names a staff for at least one note of this chord. Keep every
-      // note with its own staff, unless a staff group is beyond one hand.
+      // The file names (or cleanly infers) a staff for this chord. Keep every
+      // note with its own staff, unless a staff group is beyond one hand or
+      // causes an accidental crossing.
       const groups = staffGroups(ns, staff);
-      if (crossed(groups)) {
-        // The named staves put the left hand above the right. No MIDI mark says
-        // this is a real crossing, so the register decides instead.
+      // For inferred staves, also refuse an active-note crossover when it does
+      // not involve pulling a pure bass note (< C4) onto the right hand.
+      const inferredActiveCross = !hasExplicitStaff && (
+        (groups.L.length > 0 && groups.L[groups.L.length - 1].midi >= MIDDLE_C &&
+          activeCrossAmount('L', groups.L, activeL, activeR) > 0) ||
+        (groups.R.length > 0 && groups.R[0].midi < MIDDLE_C &&
+          activeCrossAmount('R', groups.R, activeL, activeR) > 0)
+      );
+      if (crossed(groups) || inferredActiveCross) {
+        // The staves put the left hand above the right. Fall back to the
+        // stateful continuity & register rules so the hands do not cross.
         staff = ns.map(() => null);
       } else if (fitsHand(groups.L) && fitsHand(groups.R)) {
         for (const x of groups.L) x.hand = 'L';
         for (const x of groups.R) x.hand = 'R';
-        continue;
+        assigned = true;
       }
     }
 
-    const straddles = ns[0].midi < MIDDLE_C && ns[n - 1].midi >= MIDDLE_C;
-    const fitsOne = n <= NOTE_MAX && spanOf(ns) <= MAX_SPAN;
-    if (fitsOne && !staff.some(Boolean)) {
-      // No staff name, so the chord's own register decides. A chord that
-      // straddles middle C stays on one hand, which keeps an octave whole: an
-      // octave C3-C4 belongs to the left hand, and middle C alone to the right.
-      const med = median(ns.map((x) => x.midi));
-      const hand = med < MIDDLE_C || (straddles && med === MIDDLE_C) ? 'L' : 'R';
-      for (const x of ns) x.hand = hand;
-      continue;
-    }
-
-    // Wide or dense chord: divide between the hands. Prefer a division that
-    // both hands can reach, and inside that set keep each note with its staff.
-    // Fall back to the smallest span when no division is reachable.
-    let best = null;
-    let fallback = null;
-    for (let k = 1; k < n; k++) {
-      const lo = ns.slice(0, k);
-      const hi = ns.slice(k);
-      if (lo.length > NOTE_MAX || hi.length > NOTE_MAX) continue;
-      const maxSpan = Math.max(spanOf(lo), spanOf(hi));
-      const gap = hi[0].midi - lo[lo.length - 1].midi;
-      const splitPitch = (hi[0].midi + lo[lo.length - 1].midi) / 2;
-      const base =
-        maxSpan * 1.0 +
-        Math.abs(lo.length - hi.length) * 0.4 -
-        Math.min(gap, 6) * 0.3 +
-        Math.abs(splitPitch - MIDDLE_C) * 0.02;
-      if (!fallback || base < fallback.score) fallback = { k, score: base };
-      if (maxSpan > MAX_SPAN) continue;
-      let wrongStaff = 0;
-      for (let i = 0; i < n; i++) {
-        if (staff[i] && staff[i] !== (i < k ? 'L' : 'R')) wrongStaff++;
+    if (!assigned) {
+      const straddles = ns[0].midi < MIDDLE_C && ns[n - 1].midi >= MIDDLE_C;
+      const fitsOne = n <= NOTE_MAX && spanOf(ns) <= MAX_SPAN;
+      if (fitsOne && !staff.some(Boolean)) {
+        const costL = singleHandCost('L', ns, t, lastL, lastR, activeL, activeR);
+        const costR = singleHandCost('R', ns, t, lastL, lastR, activeL, activeR);
+        let hand;
+        if (Math.abs(costL - costR) < 1e-6) {
+          // Exact tie (e.g. cold start on middle C or symmetric straddle):
+          // keep an octave/straddle on the left, middle C alone on the right.
+          const med = median(ns.map((x) => x.midi));
+          hand = med < MIDDLE_C || (straddles && med === MIDDLE_C) ? 'L' : 'R';
+        } else {
+          hand = costL < costR ? 'L' : 'R';
+        }
+        for (const x of ns) x.hand = hand;
+        assigned = true;
       }
-      const score = base + wrongStaff * 8;
-      if (!best || score < best.score) best = { k, score };
-    }
-    const pick = best || fallback;
-    if (pick) {
-      for (let i = 0; i < n; i++) ns[i].hand = i < pick.k ? 'L' : 'R';
-      continue;
     }
 
-    // More than ten notes at once (rare rolled cluster): split by count.
-    const half = Math.ceil(n / 2);
-    for (let i = 0; i < n; i++) ns[i].hand = i < half ? 'L' : 'R';
+    if (!assigned) {
+      // Wide or dense chord: divide between the hands. Prefer a division that
+      // both hands can reach, keeping each note with its staff and anchored to
+      // recent hand positions without crossing currently held notes.
+      const lTarget = decayedAnchor(lastL, t, HOME_L);
+      const rTarget = decayedAnchor(lastR, t, HOME_R);
+      let best = null;
+      let fallback = null;
+      for (let k = 1; k < n; k++) {
+        const lo = ns.slice(0, k);
+        const hi = ns.slice(k);
+        if (lo.length > NOTE_MAX || hi.length > NOTE_MAX) continue;
+        const maxSpan = Math.max(spanOf(lo), spanOf(hi));
+        const gap = hi[0].midi - lo[lo.length - 1].midi;
+        const anchorCost =
+          (Math.abs(middlePitch(lo) - lTarget) + Math.abs(middlePitch(hi) - rTarget)) * 0.08;
+        const activeCross =
+          (activeCrossAmount('L', lo, activeL, activeR) > 0 ? 12 : 0) +
+          (activeCrossAmount('R', hi, activeL, activeR) > 0 ? 12 : 0);
+        const base =
+          maxSpan * 1.0 +
+          Math.abs(lo.length - hi.length) * 0.4 -
+          Math.min(gap, 6) * 0.3 +
+          anchorCost +
+          activeCross;
+        if (!fallback || base < fallback.score) fallback = { k, score: base };
+        if (maxSpan > MAX_SPAN) continue;
+        let wrongStaff = 0;
+        for (let i = 0; i < n; i++) {
+          if (staff[i] && staff[i] !== (i < k ? 'L' : 'R')) wrongStaff++;
+        }
+        const score = base + wrongStaff * 8;
+        if (!best || score < best.score) best = { k, score };
+      }
+      const pick = best || fallback;
+      if (pick) {
+        for (let i = 0; i < n; i++) ns[i].hand = i < pick.k ? 'L' : 'R';
+      } else {
+        // More than ten notes at once (rare rolled cluster): split by count.
+        const half = Math.ceil(n / 2);
+        for (let i = 0; i < n; i++) ns[i].hand = i < half ? 'L' : 'R';
+      }
+    }
+
+    // Update rolling anchors and active-note sets for subsequent chords.
+    const lNotes = ns.filter((x) => x.hand === 'L');
+    const rNotes = ns.filter((x) => x.hand === 'R');
+    if (lNotes.length) {
+      lastL = { pitch: middlePitch(lNotes), time: t };
+      for (const x of lNotes) {
+        if ((x.duration || 0) > 0) activeL.push(x);
+      }
+    }
+    if (rNotes.length) {
+      lastR = { pitch: middlePitch(rNotes), time: t };
+      for (const x of rNotes) {
+        if ((x.duration || 0) > 0) activeR.push(x);
+      }
+    }
   }
   return out;
 }

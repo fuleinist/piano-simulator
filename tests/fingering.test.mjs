@@ -4,7 +4,7 @@
 // is the left hand and the upper staff is the right hand, whatever the pitch and
 // whatever the clef. A MIDI track stands in for a staff, so a track that names
 // its hand must keep all of its notes, and only a file with no staff evidence
-// may fall back to the register at middle C.
+// may fall back to the register and continuity rules.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -38,6 +38,19 @@ test('a LilyPond staff title names a hand: up is right and down is left', () => 
   ]);
   assert.deepEqual(at(out, 66), ['R']);
   assert.deepEqual(at(out, 50), ['L']);
+});
+
+test('dotted hand abbreviations resolve in track titles', () => {
+  const out = splitHands([
+    note({ midi: 45, time: 0, track: 0, trackName: 'Piano R.H.' }),
+    note({ midi: 72, time: 1, track: 1, trackName: 'Piano L.H.' }),
+    note({ midi: 47, time: 2, track: 2, trackName: 'm.d.' }),
+    note({ midi: 74, time: 3, track: 3, trackName: 'm.s.' }),
+  ]);
+  assert.deepEqual(at(out, 45), ['R']);
+  assert.deepEqual(at(out, 72), ['L']);
+  assert.deepEqual(at(out, 47), ['R']);
+  assert.deepEqual(at(out, 74), ['L']);
 });
 
 test('a left-hand octave stays whole when the right hand sounds with it', () => {
@@ -198,4 +211,85 @@ test('a doubled bass line does not move the track that carries it', () => {
   const right = out.filter((n) => n.hand === 'R');
   assert.ok(right.length, 'the melody still plays');
   assert.ok(right.every((n) => n.track === 2), 'only the melody track reaches the right hand');
+});
+
+// --- Continuity, anti-crossover, and relative register ------------------
+
+test('a right-hand melody dipping below middle C stays on the right hand', () => {
+  // Single-track piece: LH anchors in the bass while RH descends D4 -> C4 -> B3 -> A3.
+  const out = splitHands([
+    note({ midi: 43, time: 0.0, duration: 1.5 }),
+    note({ midi: 64, time: 0.0, duration: 0.2 }),
+    note({ midi: 62, time: 0.25, duration: 0.2 }),
+    note({ midi: 60, time: 0.5, duration: 0.2 }),
+    note({ midi: 59, time: 0.75, duration: 0.2 }),
+    note({ midi: 57, time: 1.0, duration: 0.2 }),
+  ]);
+  assert.deepEqual(at(out, 43), ['L']);
+  assert.deepEqual(at(out, 59), ['R'], 'B3 stays on the right hand instead of flipping to L');
+  assert.deepEqual(at(out, 57), ['R'], 'A3 stays on the right hand while L holds G2');
+});
+
+test('a left-hand accompaniment climbing above middle C stays on the left hand', () => {
+  // Single-track piece: RH anchors high while LH arpeggios climb G3 -> C4 -> E4.
+  const out = splitHands([
+    note({ midi: 55, time: 0.0, duration: 0.2 }),
+    note({ midi: 79, time: 0.0, duration: 1.2 }),
+    note({ midi: 60, time: 0.25, duration: 0.2 }),
+    note({ midi: 64, time: 0.5, duration: 0.2 }),
+  ]);
+  assert.deepEqual(at(out, 79), ['R']);
+  assert.deepEqual(at(out, 60), ['L']);
+  assert.deepEqual(at(out, 64), ['L'], 'E4 stays with the rising left-hand line');
+});
+
+test('staggered onsets do not cross over a note held by the other hand', () => {
+  // LH holds E4 (64) while a lower note C4 (60) enters 150 ms later:
+  // assigning C4 to R would cross R underneath the held L hand.
+  const out = splitHands([
+    note({ midi: 64, time: 0.0, duration: 1.0, track: 0, trackName: 'Piano left' }),
+    note({ midi: 60, time: 0.15, duration: 0.3, track: 1, trackName: 'Track 2' }),
+  ]);
+  assert.deepEqual(at(out, 64), ['L']);
+  assert.deepEqual(at(out, 60), ['L'], 'avoids crossing R underneath held L');
+});
+
+test('two unnamed tracks in the same high register divide relatively', () => {
+  // High-register duet: both tracks sit above middle C, separated by > an octave.
+  const notes = [];
+  for (let i = 0; i < 4; i++) {
+    notes.push(note({ midi: 64 + i, time: i * 0.25, track: 0, trackName: 'Part 1' }));
+    notes.push(note({ midi: 79 + i, time: i * 0.25, track: 1, trackName: 'Part 2' }));
+  }
+  const out = splitHands(notes);
+  assert.ok(out.filter((n) => n.track === 0).every((n) => n.hand === 'L'), 'lower treble track takes L');
+  assert.ok(out.filter((n) => n.track === 1).every((n) => n.hand === 'R'), 'upper treble track takes R');
+});
+
+test('a partially named file infers the unnamed single-hand partner track', () => {
+  const out = splitHands([
+    note({ midi: 45, time: 0.0, track: 1, trackName: 'Bass' }),
+    note({ midi: 72, time: 0.0, track: 0, trackName: 'Piano' }),
+    note({ midi: 58, time: 0.5, track: 0, trackName: 'Piano' }),
+    note({ midi: 76, time: 1.0, track: 0, trackName: 'Piano' }),
+  ]);
+  assert.deepEqual(at(out, 45), ['L']);
+  assert.deepEqual(out.filter((n) => n.track === 0).map((n) => n.hand), ['R', 'R', 'R']);
+});
+
+test('wide-chord splitting follows recent hand positions instead of pulling to middle C', () => {
+  // Both hands play high in the treble, then hit a wide 4-note chord spanning 20 semitones.
+  const out = splitHands([
+    note({ midi: 67, time: 0.0, duration: 0.2 }),
+    note({ midi: 84, time: 0.0, duration: 0.2 }),
+    note({ midi: 67, time: 0.3, duration: 0.3 }),
+    note({ midi: 71, time: 0.3, duration: 0.3 }),
+    note({ midi: 83, time: 0.3, duration: 0.3 }),
+    note({ midi: 87, time: 0.3, duration: 0.3 }),
+  ]);
+  const chord = out.filter((n) => Math.abs(n.time - 0.3) < 0.01);
+  assert.deepEqual(
+    chord.map((n) => [n.midi, n.hand]),
+    [[67, 'L'], [71, 'L'], [83, 'R'], [87, 'R']],
+  );
 });
