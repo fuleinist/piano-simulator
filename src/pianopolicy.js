@@ -147,10 +147,10 @@ export function cyclePianoModel(id) {
 /**
  * Pure proportion constants derived from `src/layout.js`.
  *
- * Every mesh inside the `-Z` falling-bar highway (`x in [-26, 26]`,
- * `z in [-23, -3.5]`) must remain below `BAR_CLEARANCE_Y` (`0.82 < 0.85`,
- * where note bars glide at `y = 1.1 +/- 0.25`) so note bars stay unobstructed
- * across all five camera presets, including `top` and `perform`.
+ * The Concert Grand closed lid and interior stay at or below `barClearanceY`
+ * (`0.82 < 0.85`, where note bars glide at `y = 1.1 +/- 0.25`). The Upright
+ * rises into a full studio upper cabinet behind the nameboard while note bars
+ * render as a foreground overlay above both bodies in all five camera presets.
  */
 export const PIANO_DIMS = Object.freeze({
   floorY: -8.5,
@@ -187,7 +187,7 @@ export const PIANO_DIMS = Object.freeze({
   feltZ: KEY_BACK_Z - 0.05,
   feltY: 0.03,
 
-  // Concert Grand proportions.
+  // Concert Grand proportions (closed S-curved lid stays <= barClearanceY).
   grand: Object.freeze({
     rimLeftX: -(BOARD_W / 2 + 1.4), // -27.4
     rimRightX: BOARD_W / 2 + 1.4, // +27.4
@@ -196,7 +196,11 @@ export const PIANO_DIMS = Object.freeze({
     rimTrebleZ: -10.6,
     rimWallThickness: 1.05,
     rimBottomY: -1.72,
-    rimTopY: 0.74,
+    rimTopY: 0.56,
+    lidOverhang: 0.14,
+    lidBottomY: 0.60,
+    lidTopY: 0.78,
+    lidPanelTopY: 0.81,
     soundboardY: -0.52,
     harpY: -0.10,
     trebleStringY: 0.22,
@@ -215,16 +219,21 @@ export const PIANO_DIMS = Object.freeze({
     hammerCount: 88,
   }),
 
-  // Upright Piano proportions (compact studio console silhouette keeping the
-  // -Z bar highway clear below barClearanceY in top and perform presets).
+  // Upright Piano proportions (full studio upright silhouette with upper
+  // paneled cabinet, music desk ledge, and overhanging beveled top lid).
   upright: Object.freeze({
     cabinetHalfW: BOARD_W / 2 + 1.35, // 27.35
-    cabinetFrontZ: KEY_BACK_Z - 0.18, // -3.38
+    cabinetFrontZ: KEY_BACK_Z - 0.18, // -3.38 (lower case front)
+    upperFrontZ: KEY_BACK_Z - 1.05, // -4.25 (upper case front behind nameboard)
     cabinetBackZ: -10.55,
     cabinetBottomY: -8.5,
-    cabinetTopY: 0.60,
-    lidTopY: 0.75,
-    lidOverhang: 0.22,
+    lowerTopY: 0.56,
+    cabinetTopY: 5.45,
+    lidTopY: 5.75,
+    lidOverhang: 0.28,
+    musicDeskY: 1.44,
+    musicDeskW: 34.0,
+    musicDeskFrontZ: KEY_BACK_Z - 0.30, // -3.50 (stays behind key backs)
     consoleLegX: BOARD_W / 2 - 0.6, // 25.4
     consoleLegZ: KEY_FRONT_Z - 1.15, // +2.05
     toeBlockFrontZ: KEY_FRONT_Z - 0.35,

@@ -16,6 +16,7 @@ import {
 } from '../src/pianopolicy.js';
 import { Piano } from '../src/piano.js';
 import { createWhiteKeyGeometry, createBlackKeyGeometry } from '../src/piano/keys.js';
+import { Bars, BAR_RENDER_ORDER } from '../src/bars.js';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 
@@ -71,7 +72,7 @@ test('normalisePianoColor validates and normalises 6-digit hex colours', () => {
   assert.equal(normalisePianoColor(123456), null);
 });
 
-test('pure geometry proportions align with src/layout.js and bar/pedal clearance', () => {
+test('pure geometry proportions align with src/layout.js and model clearances', () => {
   assert.equal(PIANO_DIMS.boardW, BOARD_W);
   assert.equal(PIANO_DIMS.keyBackZ, KEY_BACK_Z);
   assert.equal(PIANO_DIMS.keyFrontZ, KEY_FRONT_Z);
@@ -79,6 +80,18 @@ test('pure geometry proportions align with src/layout.js and bar/pedal clearance
   assert.ok(PIANO_DIMS.barClearanceY < 0.85, 'bar clearance ceiling must stay below note bars');
   // Pedal lane sits at X_MIN - 2.2 = -28.2.
   assert.ok(-PIANO_DIMS.caseHalfW > -28.0, 'case must stay clear of pedal lane');
+
+  // Grand closed lid stack fits below barClearanceY.
+  assert.ok(PIANO_DIMS.grand.rimTopY < PIANO_DIMS.grand.lidTopY);
+  assert.ok(PIANO_DIMS.grand.lidTopY <= PIANO_DIMS.barClearanceY);
+  assert.ok(PIANO_DIMS.grand.lidPanelTopY <= PIANO_DIMS.barClearanceY);
+
+  // Upright upper case rises to full studio upright height behind the keys.
+  assert.ok(PIANO_DIMS.upright.cabinetTopY >= 4.5 && PIANO_DIMS.upright.cabinetTopY <= 6.5,
+    `upright cabinetTopY=${PIANO_DIMS.upright.cabinetTopY} must read as a full studio upright`);
+  assert.ok(PIANO_DIMS.upright.lidTopY > PIANO_DIMS.upright.cabinetTopY);
+  assert.ok(PIANO_DIMS.upright.upperFrontZ < KEY_BACK_Z, 'upright upper cabinet stays behind key backs');
+  assert.ok(PIANO_DIMS.upright.musicDeskFrontZ < KEY_BACK_Z, 'upright music desk stays behind key backs');
 });
 
 test('white key lip and tapered black key preserve exact layout.js contact planes', () => {
@@ -132,7 +145,25 @@ test('white key lip and tapered black key preserve exact layout.js contact plane
   blackGeo.dispose();
 });
 
-test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT contract, and bar clearance', () => {
+function meshWorldBox(obj) {
+  const box = new THREE.Box3();
+  if (obj.isInstancedMesh) {
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    const instMat = new THREE.Matrix4();
+    const instBox = new THREE.Box3();
+    for (let i = 0; i < obj.count; i++) {
+      obj.getMatrixAt(i, instMat);
+      instMat.premultiply(obj.matrixWorld);
+      instBox.copy(obj.geometry.boundingBox).applyMatrix4(instMat);
+      box.union(instBox);
+    }
+  } else {
+    box.setFromObject(obj);
+  }
+  return box;
+}
+
+test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT contract, and model clearances', () => {
   const scene = new THREE.Scene();
   const piano = new Piano(scene);
   assert.equal(piano.keys.size, 88);
@@ -162,9 +193,10 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
     assert.ok(stats.bodyTriangles >= budget.minBodyTriangles,
       `${model} bodyTriangles ${stats.bodyTriangles} < ${budget.minBodyTriangles}`);
 
-    // Verify no ShaderMaterial, MRT null, floor contact, and strict -Z bar-highway clearance.
+    // Verify no ShaderMaterial, MRT null, floor contact, and model-specific clearances.
     piano.group.updateMatrixWorld(true);
     let minY = Infinity;
+    const byName = new Map();
     const box = new THREE.Box3();
     const instMat = new THREE.Matrix4();
     const instBox = new THREE.Box3();
@@ -173,15 +205,18 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       if (!(obj.isMesh || obj.isInstancedMesh)) return;
       assert.notEqual(obj.material.type, 'ShaderMaterial', `${model}:${obj.name} uses banned ShaderMaterial`);
       assert.equal(obj.material.mrtNode, null, `${model}:${obj.name} must keep mrtNode = null`);
+      if (obj.name) byName.set(obj.name, obj);
 
       const checkBox = (b, label) => {
         minY = Math.min(minY, b.min.y);
-        // Does this mesh enter the -Z falling-bar highway corridor (x in [-26, 26], z in [-23, -3.5])?
-        const inBarX = b.max.x > -BOARD_W / 2 && b.min.x < BOARD_W / 2;
-        const inBarZ = b.max.z > -23.0 && b.min.z < -3.5;
-        if (inBarX && inBarZ) {
-          assert.ok(b.max.y <= PIANO_DIMS.barClearanceY + 1e-3,
-            `${model}:${label} rises to y=${b.max.y.toFixed(3)} inside -Z bar highway (max ${PIANO_DIMS.barClearanceY})`);
+        if (model === 'grand') {
+          // Grand body and closed lid remain strictly at or below barClearanceY in the -Z corridor.
+          const inBarX = b.max.x > -BOARD_W / 2 && b.min.x < BOARD_W / 2;
+          const inBarZ = b.max.z > -23.0 && b.min.z < -3.5;
+          if (inBarX && inBarZ) {
+            assert.ok(b.max.y <= PIANO_DIMS.barClearanceY + 1e-3,
+              `${model}:${label} rises to y=${b.max.y.toFixed(3)} inside -Z bar highway (max ${PIANO_DIMS.barClearanceY})`);
+          }
         }
       };
 
@@ -201,9 +236,125 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
 
     assert.ok(minY >= PIANO_DIMS.floorY - 0.05 && minY <= PIANO_DIMS.floorY + 0.15,
       `${model} lowest point y=${minY.toFixed(3)} should rest on floorY=${PIANO_DIMS.floorY}`);
+
+    if (model === 'grand') {
+      const lid = byName.get('grand:lid');
+      const lidLip = byName.get('grand:lidLip');
+      const lidPanel = byName.get('grand:lidPanel');
+      const lidHinges = byName.get('grand:lidHinges');
+      const rim = byName.get('grand:outerRim');
+      assert.ok(lid, 'grand must include closed top lid');
+      assert.ok(lidLip, 'grand must include thin lid lip');
+      assert.ok(lidPanel, 'grand must include raised inner lid panel');
+      assert.ok(lidHinges && lidHinges.count === 3, 'grand must have 3 bass-spine brass lid hinges and no prop stick');
+      assert.equal(byName.has('grand:brassHardware'), false, 'grand must not retain folded prop stick hardware');
+
+      // Interior hardware remains present beneath the closed lid.
+      for (const part of ['grand:soundboard', 'grand:harpFrame', 'grand:trebleStrings', 'grand:bassStrings']) {
+        assert.ok(byName.has(part), `grand interior missing ${part}`);
+      }
+
+      const lidBox = meshWorldBox(lid);
+      const panelBox = meshWorldBox(lidPanel);
+      const rimBox = meshWorldBox(rim);
+      assert.ok(lidBox.min.y >= rimBox.max.y - 0.02, 'grand lid rests on top of outer rim');
+      assert.ok(lidBox.max.y <= PIANO_DIMS.barClearanceY + 1e-3, `grand lid top ${lidBox.max.y} > barClearanceY`);
+      assert.ok(panelBox.max.y <= PIANO_DIMS.barClearanceY + 1e-3, `grand lidPanel top ${panelBox.max.y} > barClearanceY`);
+      assert.ok(lidBox.max.x > rimBox.max.x + 0.05 && lidBox.min.x < rimBox.min.x - 0.05,
+        'grand lid overhangs rim horizontally');
+      assert.ok(lidBox.max.z < PIANO_DIMS.feltZ, 'grand lid clears crimson backrail felt and keys');
+
+      // Verify the lid follows the S-curved grand silhouette rather than a flat rectangle:
+      // bass tail extends far into -Z, while treble side (x > 18) stops much closer to the keyboard.
+      const pos = lid.geometry.attributes.position;
+      let bassMinZ = Infinity;
+      let trebleMinZ = Infinity;
+      const v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(lid.matrixWorld);
+        if (v.x < -12) bassMinZ = Math.min(bassMinZ, v.z);
+        if (v.x > 18) trebleMinZ = Math.min(trebleMinZ, v.z);
+      }
+      assert.ok(bassMinZ < -23.5, `grand lid bass tail z=${bassMinZ.toFixed(2)} must cover curved tail`);
+      assert.ok(trebleMinZ > -14.5 && trebleMinZ - bassMinZ > 9.0,
+        `grand lid must follow S-curve (trebleMinZ=${trebleMinZ.toFixed(2)}, bassMinZ=${bassMinZ.toFixed(2)})`);
+    } else {
+      const upperCab = byName.get('upright:upperCabinet');
+      const upperPanels = byName.get('upright:upperFrontPanels');
+      const upperSides = byName.get('upright:upperSidePanels');
+      const moldings = byName.get('upright:frontMoldings');
+      const topLid = byName.get('upright:topLid');
+      const lidHinges = byName.get('upright:lidHinges');
+      const musicDesk = byName.get('upright:musicDesk');
+      const cheekStrips = byName.get('upright:cheekStrips');
+      assert.ok(upperCab, 'upright must include upper cabinet');
+      assert.ok(upperPanels && upperPanels.count === 3, 'upright must include 3 upper recessed front panels');
+      assert.ok(upperSides && upperSides.count === 2, 'upright must include upper side panels');
+      assert.ok(moldings && moldings.count >= 12, 'upright front moldings must frame both lower and upper panels');
+      assert.ok(topLid, 'upright must include beveled top lid');
+      assert.ok(lidHinges && lidHinges.count >= 3, 'upright must include brass lid hinges');
+      assert.ok(musicDesk, 'upright must include narrow music desk ledge');
+      assert.ok(cheekStrips, 'upright must include cheek/arm transition strips');
+
+      // Lower architectural parts and hardware remain intact.
+      for (const part of [
+        'upright:cabinet', 'upright:frontPanels', 'upright:sidePanels',
+        'upright:consoleLegs', 'upright:toeBlocks', 'upright:casters',
+        'upright:pedalAlcove', 'upright:pedalEscutcheon',
+      ]) {
+        assert.ok(byName.has(part), `upright lower case missing ${part}`);
+      }
+
+      const upperBox = meshWorldBox(upperCab);
+      const lidBox = meshWorldBox(topLid);
+      const deskBox = meshWorldBox(musicDesk);
+      const stripBox = meshWorldBox(cheekStrips);
+      assert.ok(upperBox.max.y >= 4.5 && upperBox.max.y <= 6.5,
+        `upright upper cabinet top y=${upperBox.max.y.toFixed(2)} must reach realistic studio height`);
+      assert.ok(lidBox.max.y > upperBox.max.y + 0.15, 'upright top lid sits cleanly above upper cabinet');
+      assert.ok(lidBox.max.x > upperBox.max.x + 0.15 && lidBox.min.x < upperBox.min.x - 0.15,
+        'upright top lid overhangs upper cabinet');
+      assert.ok(upperBox.max.z < KEY_BACK_Z, 'upright upper cabinet stays behind keys');
+      assert.ok(lidBox.max.z < KEY_BACK_Z, 'upright top lid stays behind keys');
+      assert.ok(deskBox.max.z < KEY_BACK_Z, 'upright music desk stays behind keys');
+      assert.ok(stripBox.max.z < KEY_BACK_Z, 'upright cheek strips stay behind keys');
+    }
   }
 
   piano.dispose();
+});
+
+test('note bars and pedal bars render as a foreground overlay above both piano bodies', () => {
+  const scene = new THREE.Scene();
+  const bars = new Bars(scene);
+  bars.load(
+    [{ midi: 60, time: 1.0, duration: 0.6, velocity: 0.8, hand: 'R' }],
+    { damper: [[0.5, 2.0]] },
+  );
+  bars.update(0.8);
+
+  assert.ok(bars.mesh, 'note bar InstancedMesh created');
+  assert.equal(bars.mesh.material.depthTest, false, 'note bars must disable depthTest so upright cabinet never hides them');
+  assert.equal(bars.mesh.material.depthWrite, false, 'note bars must disable depthWrite');
+  assert.ok(bars.mesh.renderOrder >= BAR_RENDER_ORDER && bars.mesh.renderOrder > 0,
+    `note bars renderOrder=${bars.mesh.renderOrder} must render above piano body (0)`);
+  assert.ok(bars.mesh.renderOrder < 15, 'note bars must render below key labels (15..16)');
+
+  assert.ok(bars.pedalMesh, 'pedal bar InstancedMesh created');
+  assert.equal(bars.pedalMesh.material.depthTest, false, 'pedal bars must disable depthTest');
+  assert.equal(bars.pedalMesh.material.depthWrite, false, 'pedal bars must disable depthWrite');
+  assert.ok(bars.pedalMesh.renderOrder >= BAR_RENDER_ORDER);
+
+  // Landing strip and pedal rail guides also overlay the piano body beneath the bars.
+  const guides = [...bars.group.children, ...bars.pedalGroup.children]
+    .filter((obj) => obj !== bars.mesh && obj !== bars.pedalMesh && obj.isMesh);
+  assert.ok(guides.length >= 2, 'landing strip and pedal rail guides exist');
+  for (const g of guides) {
+    assert.equal(g.material.depthTest, false, 'bar guide must disable depthTest');
+    assert.equal(g.material.depthWrite, false, 'bar guide must disable depthWrite');
+    assert.ok(g.renderOrder > 0 && g.renderOrder < bars.mesh.renderOrder,
+      'bar guide must render above piano body and below bar meshes');
+  }
 });
 
 test('setModel disposes replaced body geometries and keeps state consistent', () => {

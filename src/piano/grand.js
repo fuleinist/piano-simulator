@@ -1,7 +1,7 @@
 // Concert Grand piano 3D body builder.
 // Procedural geometry only (no external assets, no custom GLSL shaders).
-// Every interior element and rim top stays strictly below PIANO_DIMS.barClearanceY
-// so the -Z falling note bars remain unobstructed across all 5 camera presets.
+// Includes the bentwood S-curved rim, interior soundboard/harp/strings, and a
+// closed beveled S-curved top lid that stays at or below PIANO_DIMS.barClearanceY.
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -101,20 +101,72 @@ export function buildGrandBody(materials) {
     return mesh;
   };
 
-  // 1. Beveled S-curved bentwood outer rim (hollow shell).
+  // 1. Beveled S-curved bentwood outer rim (hollow shell lowered slightly to host closed lid).
+  const rimBevel = 0.05;
+  const rimDepth = d.rimTopY - d.rimBottomY - rimBevel * 2;
   const outerRim = grandRimShape(0);
   outerRim.holes.push(grandRimShape(d.rimWallThickness));
   const rimGeo = new THREE.ExtrudeGeometry(outerRim, {
-    depth: 2.34,
+    depth: rimDepth,
     bevelEnabled: true,
-    bevelThickness: 0.05,
+    bevelThickness: rimBevel,
     bevelSize: 0.04,
     bevelSegments: 2,
     curveSegments: 24,
   });
   const rimMesh = addMesh(rimGeo, materials.body, 'grand:outerRim');
   rimMesh.rotation.x = -Math.PI / 2;
-  rimMesh.position.y = -1.67;
+  rimMesh.position.y = d.rimBottomY + rimBevel;
+
+  // 1b. Thin recessed dark-wood lid lip / seam reveal seated on top of the bentwood rim.
+  const lidLipDepth = d.lidBottomY - d.rimTopY + 0.01;
+  const lidLip = addMesh(
+    new THREE.ExtrudeGeometry(grandRimShape(-0.04), {
+      depth: lidLipDepth,
+      bevelEnabled: false,
+      curveSegments: 24,
+    }),
+    materials.darkWood,
+    'grand:lidLip',
+  );
+  lidLip.rotation.x = -Math.PI / 2;
+  lidLip.position.y = d.rimTopY - 0.01;
+
+  // 1c. Closed beveled S-curved top lid overhanging the rim cleanly (stays <= barClearanceY).
+  const lidBevel = 0.04;
+  const lidDepth = d.lidTopY - d.lidBottomY - lidBevel * 2;
+  const lidMesh = addMesh(
+    new THREE.ExtrudeGeometry(grandRimShape(-d.lidOverhang), {
+      depth: lidDepth,
+      bevelEnabled: true,
+      bevelThickness: lidBevel,
+      bevelSize: 0.04,
+      bevelSegments: 2,
+      curveSegments: 24,
+    }),
+    materials.body,
+    'grand:lid',
+  );
+  lidMesh.rotation.x = -Math.PI / 2;
+  lidMesh.position.y = d.lidBottomY + lidBevel;
+
+  // 1d. Subtle raised S-curved inner lid panel / edge highlight line (top <= 0.81 <= barClearanceY).
+  const panelBevel = 0.01;
+  const panelDepth = Math.max(0.01, (d.lidPanelTopY - d.lidTopY) - panelBevel - 0.005);
+  const lidPanel = addMesh(
+    new THREE.ExtrudeGeometry(grandRimShape(0.65), {
+      depth: panelDepth,
+      bevelEnabled: true,
+      bevelThickness: panelBevel,
+      bevelSize: 0.03,
+      bevelSegments: 1,
+      curveSegments: 24,
+    }),
+    materials.body,
+    'grand:lidPanel',
+  );
+  lidPanel.rotation.x = -Math.PI / 2;
+  lidPanel.position.y = d.lidTopY + 0.005;
 
   // 2. Stepped inner rim ledge framing the soundboard.
   const innerRim = grandRimShape(d.rimWallThickness - 0.04);
@@ -347,14 +399,15 @@ export function buildGrandBody(materials) {
   group.add(hammers);
 
   // 15. Sculpted curved cheek arms flanking the 88 keys (instanced pair).
-  const cheekGeo = track(new RoundedBoxGeometry(PIANO_DIMS.cheekW, 2.42, 7.6, 2, 0.10));
+  const cheekH = d.lidBottomY - d.rimBottomY;
+  const cheekGeo = track(new RoundedBoxGeometry(PIANO_DIMS.cheekW, cheekH, 7.6, 2, 0.10));
   const cheeks = new THREE.InstancedMesh(cheekGeo, materials.body, 2);
   cheeks.name = 'grand:cheeks';
   cheeks.castShadow = true;
   cheeks.receiveShadow = true;
   const cheekX = PIANO_DIMS.caseHalfW - PIANO_DIMS.cheekW / 2;
   for (let i = 0; i < 2; i++) {
-    dummy.position.set(i === 0 ? -cheekX : cheekX, -0.50, -0.15);
+    dummy.position.set(i === 0 ? -cheekX : cheekX, d.rimBottomY + cheekH / 2, -0.15);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -363,26 +416,20 @@ export function buildGrandBody(materials) {
   cheeks.instanceMatrix.needsUpdate = true;
   group.add(cheeks);
 
-  // 16. Brass lid hinges along the bass spine + folded treble lid prop rod (instanced).
+  // 16. Brass lid hinges along the bass spine (closed lid: no prop stick).
   const hwGeo = track(new THREE.CylinderGeometry(0.075, 0.075, 1.0, 8));
-  const hw = new THREE.InstancedMesh(hwGeo, materials.brass, 4);
-  hw.name = 'grand:brassHardware';
   const hingeZs = [-6.6, -13.4, -20.0];
-  for (let i = 0; i < 3; i++) {
-    dummy.position.set(d.rimLeftX - 0.04, 0.56, hingeZs[i]);
+  const lidHinges = new THREE.InstancedMesh(hwGeo, materials.brass, hingeZs.length);
+  lidHinges.name = 'grand:lidHinges';
+  for (let i = 0; i < hingeZs.length; i++) {
+    dummy.position.set(d.rimLeftX - d.lidOverhang - 0.03, d.lidBottomY + 0.02, hingeZs[i]);
     dummy.rotation.set(Math.PI / 2, 0, 0);
-    dummy.scale.set(1, 1.1, 1);
+    dummy.scale.set(1, 1.15, 1);
     dummy.updateMatrix();
-    hw.setMatrixAt(i, dummy.matrix);
+    lidHinges.setMatrixAt(i, dummy.matrix);
   }
-  // Folded brass lid prop stick resting along treble inner rim.
-  dummy.position.set(d.rimRightX - 1.32, 0.44, -7.2);
-  dummy.rotation.set(Math.PI / 2, 0, 0);
-  dummy.scale.set(0.9, 5.2, 0.9);
-  dummy.updateMatrix();
-  hw.setMatrixAt(3, dummy.matrix);
-  hw.instanceMatrix.needsUpdate = true;
-  group.add(hw);
+  lidHinges.instanceMatrix.needsUpdate = true;
+  group.add(lidHinges);
 
   // 17-20. Three tapered concert legs with capitals, brass ferrules & casters reaching floorY.
   const legCount = d.legPositions.length;
