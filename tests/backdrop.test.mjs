@@ -63,9 +63,9 @@ test('a scene without a sun takes the key light as its sun', () => {
   }
 });
 
-test('the plate hangs five times deeper than the old floor', () => {
+test('the plate sits at realistic piano floor height below the keys', () => {
   assert.equal(PLATE_DROP, 5);
-  assert.equal(PLATE_Y, -8.5);
+  assert.equal(PLATE_Y, -31);
 });
 
 test('the sky holds the fog colour up to its horizon, then fades to the top colour', () => {

@@ -161,8 +161,8 @@ export function buildKeyboardAssembly(materials) {
 
 /**
  * Build the shared keybed, dark key-gap floor, crimson backrail felt strip,
- * contoured front keyslip, dark nameboard (preserving KeyLabels contrast),
- * brass maker inlay, and fallboard hinge accents.
+ * contoured front keyslip, inner keyboard cheek blocks, dark nameboard
+ * (preserving KeyLabels contrast), and fallboard hinge accents.
  */
 export function buildSharedKeybed(materials) {
   const group = new THREE.Group();
@@ -180,13 +180,13 @@ export function buildSharedKeybed(materials) {
     return mesh;
   };
 
-  // Main keybed structural slab beneath the keys.
+  // Main keybed structural slab beneath the keys (~120 mm thick).
   const keybedDepth = PIANO_DIMS.keybedFrontZ - PIANO_DIMS.keybedBackZ;
   const keybedH = PIANO_DIMS.keybedTopY - PIANO_DIMS.keybedBottomY;
   const keybedMidZ = (PIANO_DIMS.keybedFrontZ + PIANO_DIMS.keybedBackZ) / 2;
   const keybedMidY = (PIANO_DIMS.keybedTopY + PIANO_DIMS.keybedBottomY) / 2;
   add(
-    new RoundedBoxGeometry(PIANO_DIMS.caseW, keybedH, keybedDepth, 2, 0.08),
+    new RoundedBoxGeometry(PIANO_DIMS.caseW, keybedH, keybedDepth, 2, 0.16),
     materials.body,
     0, keybedMidY, keybedMidZ,
     'piano:keybedSlab',
@@ -211,42 +211,60 @@ export function buildSharedKeybed(materials) {
   );
 
   // Contoured front keyslip rail below the white-key overhang lip.
-  const slipH = 0.52;
+  const slipH = 2.1;
   add(
-    new RoundedBoxGeometry(BOARD_W + 0.36, slipH, 0.34, 2, 0.045),
+    new RoundedBoxGeometry(BOARD_W + 0.36, slipH, 0.86, 2, 0.09),
     materials.body,
     0, PIANO_DIMS.keyslipTopY - slipH / 2, PIANO_DIMS.keyslipZ,
     'piano:keyslip',
   );
 
-  // Clean dark nameboard & fallboard rail behind KEY_BACK_Z so KeyLabels
+  // Inner keyboard cheek blocks (~82 mm wide) flanking A0 and C8 inside the outer cheek arms.
+  const kbTopY = 0.78;
+  const kbH = kbTopY - PIANO_DIMS.keybedTopY;
+  const kbFrontZ = PIANO_DIMS.keybedFrontZ - 0.18;
+  const kbBackZ = KEY_BACK_Z - 1.2;
+  const kbDepth = kbFrontZ - kbBackZ;
+  const kbGeo = new RoundedBoxGeometry(PIANO_DIMS.keyblockW + 0.08, kbH, kbDepth, 2, 0.10);
+  geometries.push(kbGeo);
+  const keyblocks = new THREE.InstancedMesh(kbGeo, materials.body, 2);
+  keyblocks.name = 'piano:keyblocks';
+  keyblocks.castShadow = true;
+  keyblocks.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  const kbX = BOARD_W / 2 + PIANO_DIMS.keyblockW / 2;
+  for (let i = 0; i < 2; i++) {
+    dummy.position.set(
+      i === 0 ? -kbX : kbX,
+      PIANO_DIMS.keybedTopY + kbH / 2,
+      (kbFrontZ + kbBackZ) / 2,
+    );
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    keyblocks.setMatrixAt(i, dummy.matrix);
+  }
+  keyblocks.instanceMatrix.needsUpdate = true;
+  group.add(keyblocks);
+
+  // Clean dark nameboard & lower fallboard rail behind KEY_BACK_Z so KeyLabels
   // letters stay legible over every body finish (including Pearl White).
   const nbH = PIANO_DIMS.nameboardTopY - PIANO_DIMS.keybedTopY;
   add(
-    new RoundedBoxGeometry(BOARD_W + 0.16, nbH, 0.92, 2, 0.05),
+    new RoundedBoxGeometry(BOARD_W + 0.16, nbH, 1.12, 2, 0.06),
     materials.nameboard,
     0, PIANO_DIMS.keybedTopY + nbH / 2, PIANO_DIMS.nameboardZ,
     'piano:nameboard',
   );
 
-  // Subtle brass maker-name accent strip on the vertical nameboard face.
-  add(
-    new THREE.BoxGeometry(4.2, 0.09, 0.03),
-    materials.brass,
-    0, 0.32, KEY_BACK_Z - 0.10,
-    'piano:brandInlay',
-    { cast: false, receive: false },
-  );
-
   // Two brass fallboard hinge pins near the cheek ends (instanced: 1 draw call).
-  const hingeGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.72, 8);
+  const hingeGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.9, 8);
   hingeGeo.rotateZ(Math.PI / 2);
   geometries.push(hingeGeo);
   const hinges = new THREE.InstancedMesh(hingeGeo, materials.brass, 2);
   hinges.name = 'piano:fallboardHinges';
-  const dummy = new THREE.Object3D();
   for (let i = 0; i < 2; i++) {
-    dummy.position.set(i === 0 ? -25.1 : 25.1, PIANO_DIMS.nameboardTopY + 0.01, KEY_BACK_Z - 0.96);
+    dummy.position.set(i === 0 ? -25.1 : 25.1, PIANO_DIMS.nameboardTopY + 0.01, KEY_BACK_Z - 1.05);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();

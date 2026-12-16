@@ -16,7 +16,9 @@ import {
 } from '../src/pianopolicy.js';
 import { Piano } from '../src/piano.js';
 import { createWhiteKeyGeometry, createBlackKeyGeometry } from '../src/piano/keys.js';
-import { Bars, BAR_RENDER_ORDER } from '../src/bars.js';
+import { Bars, BAR_RENDER_ORDER, PEDAL_X0 } from '../src/bars.js';
+import { PLATE_Y, MAX_DISTANCE, cameraFar } from '../src/backdroppolicy.js';
+import { PRESETS, FOLLOW_LIMIT, presetView } from '../src/scene.js';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 
@@ -72,31 +74,54 @@ test('normalisePianoColor validates and normalises 6-digit hex colours', () => {
   assert.equal(normalisePianoColor(123456), null);
 });
 
-test('pure geometry proportions align with src/layout.js and model clearances', () => {
+test('pure geometry proportions align with src/layout.js and realistic piano dimensions', () => {
   assert.equal(PIANO_DIMS.boardW, BOARD_W);
   assert.equal(PIANO_DIMS.keyBackZ, KEY_BACK_Z);
   assert.equal(PIANO_DIMS.keyFrontZ, KEY_FRONT_Z);
-  // Falling note bars glide at y = 1.1 +/- 0.25 -> bottom at 0.85.
-  assert.ok(PIANO_DIMS.barClearanceY < 0.85, 'bar clearance ceiling must stay below note bars');
-  // Pedal lane sits at X_MIN - 2.2 = -28.2.
-  assert.ok(-PIANO_DIMS.caseHalfW > -28.0, 'case must stay clear of pedal lane');
 
-  // Grand open lid hinge/pose and upright music desk bounds.
-  assert.ok(PIANO_DIMS.grand.lidHingeY >= PIANO_DIMS.grand.rimTopY);
-  assert.ok(PIANO_DIMS.grand.lidOpenAngle > 0.2 && PIANO_DIMS.grand.lidOpenAngle < Math.PI / 2,
-    `grand lidOpenAngle=${PIANO_DIMS.grand.lidOpenAngle} must raise the lid clearly`);
-  assert.ok(PIANO_DIMS.grand.lidMaxY <= 15.0, 'grand open lid ceiling stays <= 15');
-  assert.ok(PIANO_DIMS.grand.musicDeskW >= 28 && PIANO_DIMS.grand.musicDeskW <= 34);
-  assert.ok(PIANO_DIMS.grand.musicDeskH >= 2 && PIANO_DIMS.grand.musicDeskH <= 3);
-  assert.ok(PIANO_DIMS.grand.musicDeskFrontZ < PIANO_DIMS.nameboardZ,
+  // Key tops sit ~730 mm (~31 u) above floorY, matching the stage/backdrop floor plate.
+  assert.equal(PIANO_DIMS.floorY, PLATE_Y, 'piano floorY must match backdrop PLATE_Y');
+  const keyHeightU = -PIANO_DIMS.floorY;
+  assert.ok(keyHeightU >= 29.5 && keyHeightU <= 32.5,
+    `key top height above floor=${keyHeightU} u must match real ~730 mm (~31 u)`);
+
+  // Widened case and upright lid overhang must stay strictly clear of the pedal lane.
+  assert.ok(-PIANO_DIMS.caseHalfW > PIANO_DIMS.pedalLaneClearX,
+    'grand case left edge stays right of pedalLaneClearX');
+  assert.ok(PIANO_DIMS.pedalLaneClearX > PEDAL_X0,
+    `pedalLaneClearX=${PIANO_DIMS.pedalLaneClearX} stays right of PEDAL_X0=${PEDAL_X0}`);
+  assert.ok(-(PIANO_DIMS.upright.cabinetHalfW + PIANO_DIMS.upright.lidOverhang) > PEDAL_X0,
+    'upright lid overhang clears pedal lane');
+
+  // Grand realistic C3X-class proportions (~1490 W x 1860 D x 1830 open H mm).
+  const g = PIANO_DIMS.grand;
+  assert.ok(g.rimRightX - g.rimLeftX >= 60 && g.rimRightX - g.rimLeftX <= 66,
+    `grand rim width=${g.rimRightX - g.rimLeftX} u matches ~1490 mm`);
+  assert.ok(PIANO_DIMS.keybedFrontZ - g.rimTailZ >= 76 && PIANO_DIMS.keybedFrontZ - g.rimTailZ <= 82,
+    `grand depth=${PIANO_DIMS.keybedFrontZ - g.rimTailZ} u matches ~1860 mm`);
+  assert.ok(g.lidHingeY >= g.rimTopY);
+  assert.ok(g.lidOpenAngle > 0.45 && g.lidOpenAngle < 0.9,
+    `grand lidOpenAngle=${g.lidOpenAngle} must raise the lid to a concert-open pose`);
+  assert.ok(g.lidMaxY >= 44.0 && g.lidMaxY <= 50.0,
+    `grand lidMaxY=${g.lidMaxY} matches ~1830 mm open height above floor`);
+  assert.ok(g.musicDeskW >= 28 && g.musicDeskW <= 36);
+  assert.ok(g.musicDeskH >= 8 && g.musicDeskH <= 13);
+  assert.ok(g.musicDeskFrontZ < PIANO_DIMS.nameboardZ,
     'grand music desk stays behind nameboard key labels');
 
-  // Upright upper case rises to full studio upright height behind the keys.
-  assert.ok(PIANO_DIMS.upright.cabinetTopY >= 4.5 && PIANO_DIMS.upright.cabinetTopY <= 6.5,
-    `upright cabinetTopY=${PIANO_DIMS.upright.cabinetTopY} must read as a full studio upright`);
-  assert.ok(PIANO_DIMS.upright.lidTopY > PIANO_DIMS.upright.cabinetTopY);
-  assert.ok(PIANO_DIMS.upright.upperFrontZ < KEY_BACK_Z, 'upright upper cabinet stays behind key backs');
-  assert.ok(PIANO_DIMS.upright.musicDeskFrontZ < KEY_BACK_Z, 'upright music desk stays behind key backs');
+  // Upright realistic U1-class proportions (~1530 W x 620 D x 1235 H mm).
+  const u = PIANO_DIMS.upright;
+  assert.ok(u.cabinetTopY >= 18.0 && u.cabinetTopY <= 23.0,
+    `upright cabinetTopY=${u.cabinetTopY} must reach full U1-class studio height`);
+  assert.ok(u.lidTopY > u.cabinetTopY);
+  const uprightH = u.lidTopY - PIANO_DIMS.floorY;
+  assert.ok(uprightH >= 50.5 && uprightH <= 54.5,
+    `upright total height=${uprightH} u matches ~1210-1250 mm`);
+  const uprightD = PIANO_DIMS.keybedFrontZ - u.cabinetBackZ;
+  assert.ok(uprightD >= 24.5 && uprightD <= 28.0,
+    `upright depth=${uprightD} u matches ~620 mm`);
+  assert.ok(u.upperFrontZ < KEY_BACK_Z, 'upright upper cabinet stays behind key backs');
+  assert.ok(u.musicDeskFrontZ < KEY_BACK_Z, 'upright music desk stays behind key backs');
 });
 
 test('white key lip and tapered black key preserve exact layout.js contact planes', () => {
@@ -168,6 +193,34 @@ function meshWorldBox(obj) {
   return box;
 }
 
+function projectBoxNDC(box, view, aspect) {
+  const cam = new THREE.PerspectiveCamera(view.fov ?? 45, aspect, 0.1, cameraFar());
+  cam.position.set(view.pos[0], view.pos[1], view.pos[2]);
+  cam.lookAt(view.target[0], view.target[1], view.target[2]);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const xs = [box.min.x, box.max.x];
+  const ys = [box.min.y, box.max.y];
+  const zs = [box.min.z, box.max.z];
+  const corner = new THREE.Vector3();
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        corner.set(x, y, z).project(cam);
+        minX = Math.min(minX, corner.x);
+        maxX = Math.max(maxX, corner.x);
+        minY = Math.min(minY, corner.y);
+        maxY = Math.max(maxY, corner.y);
+      }
+    }
+  }
+  return { minX, maxX, minY, maxY };
+}
+
 test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT contract, and model clearances', () => {
   const scene = new THREE.Scene();
   const piano = new Piano(scene);
@@ -198,9 +251,9 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
     assert.ok(stats.bodyTriangles >= budget.minBodyTriangles,
       `${model} bodyTriangles ${stats.bodyTriangles} < ${budget.minBodyTriangles}`);
 
-    // Verify no ShaderMaterial, MRT null, floor contact, and model-specific clearances.
+    // Verify no ShaderMaterial, MRT null, floor contact, and realistic model bounds.
     piano.group.updateMatrixWorld(true);
-    let minY = Infinity;
+    const totalBox = new THREE.Box3();
     const byName = new Map();
     const box = new THREE.Box3();
     const instMat = new THREE.Matrix4();
@@ -212,45 +265,41 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.equal(obj.material.mrtNode, null, `${model}:${obj.name} must keep mrtNode = null`);
       if (obj.name) byName.set(obj.name, obj);
 
-      const elevatedGrandParts = new Set([
-        'grand:lid', 'grand:lidUnderside', 'grand:propStick', 'grand:musicDesk',
-      ]);
-      const checkBox = (b, label) => {
-        minY = Math.min(minY, b.min.y);
-        if (model === 'grand' && !elevatedGrandParts.has(obj.name)) {
-          // Grand rim and exposed interior remain strictly at or below barClearanceY in the -Z corridor.
-          const inBarX = b.max.x > -BOARD_W / 2 && b.min.x < BOARD_W / 2;
-          const inBarZ = b.max.z > -23.0 && b.min.z < -3.5;
-          if (inBarX && inBarZ) {
-            assert.ok(b.max.y <= PIANO_DIMS.barClearanceY + 1e-3,
-              `${model}:${label} rises to y=${b.max.y.toFixed(3)} inside -Z bar highway (max ${PIANO_DIMS.barClearanceY})`);
-          }
-        }
-      };
-
       if (obj.isInstancedMesh) {
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
         for (let i = 0; i < obj.count; i++) {
           obj.getMatrixAt(i, instMat);
           instMat.premultiply(obj.matrixWorld);
           instBox.copy(obj.geometry.boundingBox).applyMatrix4(instMat);
-          checkBox(instBox, `${obj.name}[${i}]`);
+          totalBox.union(instBox);
         }
       } else {
         box.setFromObject(obj);
-        checkBox(box, obj.name || 'mesh');
+        totalBox.union(box);
       }
     });
 
+    const minY = totalBox.min.y;
+    const totalW = totalBox.max.x - totalBox.min.x;
+    const totalD = totalBox.max.z - totalBox.min.z;
+    const totalH = totalBox.max.y - totalBox.min.y;
+
     assert.ok(minY >= PIANO_DIMS.floorY - 0.05 && minY <= PIANO_DIMS.floorY + 0.15,
       `${model} lowest point y=${minY.toFixed(3)} should rest on floorY=${PIANO_DIMS.floorY}`);
+    assert.ok(totalBox.min.x > PEDAL_X0 + 0.5,
+      `${model} left edge x=${totalBox.min.x.toFixed(2)} must stay clear of pedal lane at ${PEDAL_X0}`);
 
     if (model === 'grand') {
+      assert.ok(totalW >= 62 && totalW <= 67, `grand width=${totalW.toFixed(2)} u matches ~1490 mm`);
+      assert.ok(totalD >= 77 && totalD <= 82, `grand depth=${totalD.toFixed(2)} u matches ~1860 mm`);
+      assert.ok(totalH >= 75 && totalH <= 81, `grand open height=${totalH.toFixed(2)} u matches ~1830 mm`);
+
       const lidPivot = piano._body.group.getObjectByName('grand:lidPivot');
       const lid = byName.get('grand:lid');
       const lidUnderside = byName.get('grand:lidUnderside');
       const propStick = byName.get('grand:propStick');
       const musicDesk = byName.get('grand:musicDesk');
+      const fallboard = byName.get('grand:fallboard');
       const lidHinges = byName.get('grand:lidHinges');
       const rim = byName.get('grand:outerRim');
       assert.ok(lidPivot, 'grand must hinge its open lid on grand:lidPivot');
@@ -259,6 +308,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.notEqual(lidUnderside.material, lid.material, 'grand open lid underside uses a distinct material');
       assert.ok(propStick, 'grand must include treble-side prop stick supporting the open lid');
       assert.ok(musicDesk, 'grand must include raised upright music desk and ledge');
+      assert.ok(fallboard, 'grand must include curved open fallboard behind the keys');
       assert.ok(lidHinges && lidHinges.count === 3, 'grand must have 3 bass-spine brass lid hinges');
       assert.equal(byName.has('grand:lidLip'), false, 'no flat closed lid lip may seal the rim');
       assert.equal(byName.has('grand:lidPanel'), false, 'no flat closed lid panel may cover the rim');
@@ -274,13 +324,13 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
         assert.equal(obj.visible, true, `grand interior ${part} must stay visible`);
       }
 
-      // Verify bass-spine hinge location and open angle.
+      // Verify bass-spine hinge location and concert-open angle.
       assert.ok(Math.abs(lidPivot.position.x - PIANO_DIMS.grand.rimLeftX) < 0.05,
         `grand lid hinge x=${lidPivot.position.x} must sit on bass spine ${PIANO_DIMS.grand.rimLeftX}`);
       assert.ok(Math.abs(lidPivot.position.y - PIANO_DIMS.grand.lidHingeY) < 0.05,
         `grand lid hinge y=${lidPivot.position.y} must sit near rim top`);
-      assert.ok(lidPivot.rotation.z > 0.25 && lidPivot.rotation.z < 1.0,
-        `grand lid open angle=${lidPivot.rotation.z} must lift the wing open`);
+      assert.ok(lidPivot.rotation.z > 0.45 && lidPivot.rotation.z < 0.9,
+        `grand lid open angle=${lidPivot.rotation.z} must lift the wing to realistic open pose`);
 
       const lidBox = meshWorldBox(lid);
       const undersideBox = meshWorldBox(lidUnderside);
@@ -288,14 +338,17 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const deskBox = meshWorldBox(musicDesk);
       const rimBox = meshWorldBox(rim);
 
-      assert.ok(lidBox.min.y >= rimBox.max.y - 0.1 && lidBox.min.y <= rimBox.max.y + 0.15,
+      const closedRimH = rimBox.max.y - PIANO_DIMS.floorY;
+      assert.ok(closedRimH >= 39.5 && closedRimH <= 44.0,
+        `grand rim height above floor=${closedRimH.toFixed(2)} u matches ~950-1010 mm closed profile`);
+      assert.ok(lidBox.min.y >= rimBox.max.y - 0.15 && lidBox.min.y <= rimBox.max.y + 0.25,
         `grand open lid hinge base y=${lidBox.min.y.toFixed(2)} sits along rim top`);
-      assert.ok(lidBox.max.y > 10.0 && lidBox.max.y <= 15.0,
-        `grand open lid tip y=${lidBox.max.y.toFixed(2)} must stay raised and <= 15`);
-      assert.ok(undersideBox.max.y > 10.0 && undersideBox.max.y <= 15.0,
-        `grand lid underside y=${undersideBox.max.y.toFixed(2)} stays <= 15`);
-      assert.ok(lidBox.max.z <= -3.4 && undersideBox.max.z <= -3.4,
-        `grand open lid max.z=${lidBox.max.z.toFixed(2)} must stay behind z = -3.4`);
+      assert.ok(lidBox.max.y >= 44.0 && lidBox.max.y <= PIANO_DIMS.grand.lidMaxY,
+        `grand open lid tip y=${lidBox.max.y.toFixed(2)} reaches ~1830 mm above floor`);
+      assert.ok(undersideBox.max.y >= 41.0 && undersideBox.max.y <= PIANO_DIMS.grand.lidMaxY,
+        `grand lid underside y=${undersideBox.max.y.toFixed(2)} stays aligned with lid`);
+      assert.ok(lidBox.max.z <= -10.0 && undersideBox.max.z <= -10.0,
+        `grand open lid max.z=${lidBox.max.z.toFixed(2)} sits cleanly behind raised music desk`);
       assert.ok(lidBox.max.z < PIANO_DIMS.feltZ, 'grand open lid clears crimson backrail felt and keys');
 
       // Verify the open lid keeps the S-curved grand silhouette and rises toward the treble tip:
@@ -313,34 +366,44 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
           trebleMaxY = Math.max(trebleMaxY, v.y);
         }
       }
-      assert.ok(bassMinZ < -23.5, `grand lid bass tail z=${bassMinZ.toFixed(2)} must cover curved tail`);
-      assert.ok(trebleMinZ > -14.5 && trebleMinZ - bassMinZ > 9.0,
+      assert.ok(bassMinZ < -72.0, `grand lid bass tail z=${bassMinZ.toFixed(2)} must cover full-length tail`);
+      assert.ok(trebleMinZ > -42.0 && trebleMinZ - bassMinZ > 35.0,
         `grand lid must follow S-curve (trebleMinZ=${trebleMinZ.toFixed(2)}, bassMinZ=${bassMinZ.toFixed(2)})`);
-      assert.ok(trebleMaxY > 10.0 && trebleMaxY <= 15.0,
-        `grand lid treble tip y=${trebleMaxY.toFixed(2)} must be raised open and <= 15`);
+      assert.ok(trebleMaxY >= 44.0 && trebleMaxY <= PIANO_DIMS.grand.lidMaxY,
+        `grand lid treble tip y=${trebleMaxY.toFixed(2)} must be raised to realistic open height`);
 
       // Verify prop stick connects treble rim to raised lid underside.
-      assert.ok(propBox.min.x > 8 && propBox.max.x > 18,
+      assert.ok(propBox.min.x > 12 && propBox.max.x > 24,
         `grand prop stick x=[${propBox.min.x.toFixed(2)}, ${propBox.max.x.toFixed(2)}] must sit on treble side`);
-      assert.ok(propBox.min.y <= rimBox.max.y + 0.05 && propBox.min.y >= PIANO_DIMS.grand.soundboardY,
+      assert.ok(propBox.min.y <= rimBox.max.y + 0.1 && propBox.min.y >= PIANO_DIMS.grand.soundboardY,
         `grand prop stick base y=${propBox.min.y.toFixed(2)} must rest on treble inner rim`);
-      assert.ok(propBox.max.y > 10.0 && propBox.max.y <= lidBox.max.y + 0.05,
+      assert.ok(propBox.max.y > 36.0 && propBox.max.y <= lidBox.max.y + 0.1,
         `grand prop stick top y=${propBox.max.y.toFixed(2)} must reach raised lid underside`);
-      assert.ok(propBox.max.z <= -3.4, `grand prop stick stays behind z = -3.4 (max.z=${propBox.max.z.toFixed(2)})`);
+      assert.ok(propBox.max.z < KEY_BACK_Z, `grand prop stick stays behind keys (max.z=${propBox.max.z.toFixed(2)})`);
 
-      // Verify raised upright music desk & ledge stay centred and clear keys, nameboard labels, and lid.
+      // Verify raised arched music desk & ledge stay centred and clear keys, nameboard labels, and lid.
       const deskW = deskBox.max.x - deskBox.min.x;
       const deskH = deskBox.max.y - deskBox.min.y;
       assert.ok(Math.abs((deskBox.min.x + deskBox.max.x) / 2) < 0.05, 'grand music desk is centred');
-      assert.ok(deskW >= 28 && deskW <= 34, `grand music desk width=${deskW.toFixed(2)} in 28..34`);
-      assert.ok(deskH >= 2 && deskH <= 3, `grand music desk height=${deskH.toFixed(2)} in 2..3`);
-      assert.ok(deskBox.max.y > PIANO_DIMS.nameboardTopY + 1.8, 'grand music desk rises above nameboard');
-      assert.ok(deskBox.max.z <= -4.2 && deskBox.max.z < KEY_BACK_Z,
+      assert.ok(deskW >= 30 && deskW <= 35, `grand music desk width=${deskW.toFixed(2)} in 30..35`);
+      assert.ok(deskH >= 8.5 && deskH <= 12.5, `grand music desk height=${deskH.toFixed(2)} in 8.5..12.5`);
+      assert.ok(deskBox.max.y > PIANO_DIMS.grand.rimTopY + 8.0, 'grand music desk rises prominently above rim');
+      assert.ok(deskBox.max.z <= -5.2 && deskBox.max.z < KEY_BACK_Z,
         `grand music desk max.z=${deskBox.max.z.toFixed(2)} must clear keys and nameboard labels`);
-      const lidYAtDeskLeft = lidPivot.position.y + (deskBox.min.x - lidPivot.position.x) * Math.tan(lidPivot.rotation.z);
-      assert.ok(deskBox.max.y < lidYAtDeskLeft - 0.5,
-        `grand music desk top y=${deskBox.max.y.toFixed(2)} clears open lid y=${lidYAtDeskLeft.toFixed(2)}`);
+      assert.ok(deskBox.min.z > lidBox.max.z + 1.0,
+        `grand music desk min.z=${deskBox.min.z.toFixed(2)} clears folded-back open lid max.z=${lidBox.max.z.toFixed(2)}`);
+
+      // Verify hammers sit recessed below the cast-iron harp and string plane.
+      const hammersBox = meshWorldBox(byName.get('grand:hammers'));
+      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.harpY,
+        `grand hammers top y=${hammersBox.max.y.toFixed(2)} must stay recessed below harpY=${PIANO_DIMS.grand.harpY}`);
+      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.trebleStringY - 1.0,
+        `grand hammers top y=${hammersBox.max.y.toFixed(2)} must stay beneath string plane`);
     } else {
+      assert.ok(totalW >= 63.5 && totalW <= 66.5, `upright width=${totalW.toFixed(2)} u matches ~1520-1540 mm`);
+      assert.ok(totalD >= 25.0 && totalD <= 28.0, `upright depth=${totalD.toFixed(2)} u matches ~620 mm`);
+      assert.ok(totalH >= 51.0 && totalH <= 54.5, `upright height=${totalH.toFixed(2)} u matches ~1210-1250 mm`);
+
       const upperCab = byName.get('upright:upperCabinet');
       const upperPanels = byName.get('upright:upperFrontPanels');
       const upperSides = byName.get('upright:upperSidePanels');
@@ -355,8 +418,8 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(moldings && moldings.count >= 12, 'upright front moldings must frame both lower and upper panels');
       assert.ok(topLid, 'upright must include beveled top lid');
       assert.ok(lidHinges && lidHinges.count >= 3, 'upright must include brass lid hinges');
-      assert.ok(musicDesk, 'upright must include narrow music desk ledge');
-      assert.ok(cheekStrips, 'upright must include cheek/arm transition strips');
+      assert.ok(musicDesk, 'upright must include studio music desk ledge');
+      assert.ok(cheekStrips, 'upright must include open fallboard and cheek transition strips');
 
       // Lower architectural parts and hardware remain intact.
       for (const part of [
@@ -371,15 +434,77 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const lidBox = meshWorldBox(topLid);
       const deskBox = meshWorldBox(musicDesk);
       const stripBox = meshWorldBox(cheekStrips);
-      assert.ok(upperBox.max.y >= 4.5 && upperBox.max.y <= 6.5,
-        `upright upper cabinet top y=${upperBox.max.y.toFixed(2)} must reach realistic studio height`);
-      assert.ok(lidBox.max.y > upperBox.max.y + 0.15, 'upright top lid sits cleanly above upper cabinet');
-      assert.ok(lidBox.max.x > upperBox.max.x + 0.15 && lidBox.min.x < upperBox.min.x - 0.15,
+      assert.ok(upperBox.max.y >= 18.5 && upperBox.max.y <= 22.0,
+        `upright upper cabinet top y=${upperBox.max.y.toFixed(2)} must reach realistic U1 studio height`);
+      assert.ok(lidBox.max.y > upperBox.max.y + 1.0, 'upright top lid sits cleanly above upper cabinet');
+      assert.ok(lidBox.max.x > upperBox.max.x + 0.5 && lidBox.min.x < upperBox.min.x - 0.5,
         'upright top lid overhangs upper cabinet');
       assert.ok(upperBox.max.z < KEY_BACK_Z, 'upright upper cabinet stays behind keys');
       assert.ok(lidBox.max.z < KEY_BACK_Z, 'upright top lid stays behind keys');
       assert.ok(deskBox.max.z < KEY_BACK_Z, 'upright music desk stays behind keys');
       assert.ok(stripBox.max.z < KEY_BACK_Z, 'upright cheek strips stay behind keys');
+    }
+
+    // Verify no camera preset's effective live camera sits inside the piano bounding box.
+    for (const presetName of Object.keys(PRESETS)) {
+      const live = presetView(presetName, 16 / 9, 0);
+      const p = new THREE.Vector3(...live.pos);
+      assert.equal(totalBox.containsPoint(p), false,
+        `live camera preset "${presetName}" [${live.pos.map((n) => n.toFixed(1))}] must stay outside ${model} body`);
+    }
+
+    // Live projection guard (including VIEW_LIFT and followX): front, side, and perform
+    // must frame all 8 corners of the full instrument Box3 inside NDC [-0.90, 0.90] at
+    // 16:9 and [-0.94, 0.94] at 4:3, both at followX = 0 and at +/-FOLLOW_LIMIT.
+    const keysBox = new THREE.Box3(
+      new THREE.Vector3(-26, -0.6, -3.4),
+      new THREE.Vector3(26, 0.6, 4.2),
+    );
+    for (const presetName of ['front', 'side', 'perform']) {
+      const preset = PRESETS[presetName];
+      const baseLive = presetView(presetName, 16 / 9, 0);
+      const dist = Math.hypot(
+        baseLive.pos[0] - baseLive.target[0],
+        baseLive.pos[1] - baseLive.target[1],
+        baseLive.pos[2] - baseLive.target[2],
+      );
+      assert.ok(dist <= MAX_DISTANCE,
+        `${presetName} distance=${dist.toFixed(1)} must fit within MAX_DISTANCE=${MAX_DISTANCE}`);
+      const polar = Math.acos((baseLive.pos[1] - baseLive.target[1]) / dist);
+      assert.ok(polar <= 1.48,
+        `${presetName} polarAngle=${polar.toFixed(3)} must stay within OrbitControls maxPolarAngle (1.48)`);
+
+      const shifts = preset.follow ? [0, -FOLLOW_LIMIT, FOLLOW_LIMIT] : [0];
+      for (const fx of shifts) {
+        for (const [aspect, limit, label] of [[16 / 9, 0.90, '16:9'], [4 / 3, 0.94, '4:3']]) {
+          const live = presetView(presetName, aspect, fx);
+          const ndc = projectBoxNDC(totalBox, live, aspect);
+          const maxCoord = Math.max(Math.abs(ndc.minX), Math.abs(ndc.maxX), Math.abs(ndc.minY), Math.abs(ndc.maxY));
+          assert.ok(maxCoord <= limit,
+            `${model} live ${presetName} (fx=${fx}, ${label}) projects outside +/-${limit}: ` +
+            `x[${ndc.minX.toFixed(2)}, ${ndc.maxX.toFixed(2)}] y[${ndc.minY.toFixed(2)}, ${ndc.maxY.toFixed(2)}]`);
+        }
+      }
+    }
+
+    // Top view (live lifted camera): safe clearance above open grand lid (>= 12 u)
+    // while keeping keys readable (>= 1.10 NDC span at 16:9).
+    const topLive = presetView('top', 16 / 9, 0);
+    assert.ok(topLive.pos[1] - totalBox.max.y >= 12,
+      `top preset y=${topLive.pos[1]} must sit >= 12 u above ${model} max.y=${totalBox.max.y.toFixed(2)}`);
+    const topKeys = projectBoxNDC(keysBox, topLive, 16 / 9);
+    const topKeysSpan = topKeys.maxX - topKeys.minX;
+    assert.ok(topKeysSpan >= 1.10,
+      `top keys NDC x span=${topKeysSpan.toFixed(3)} must stay >= 1.10 (half-width >= 0.55) at 16:9`);
+
+    // Front & perform live keyboard readability (>= 0.62 NDC x span at 16:9, >= 0.80 at 4:3).
+    for (const presetName of ['front', 'perform']) {
+      const k16 = projectBoxNDC(keysBox, presetView(presetName, 16 / 9, 0), 16 / 9);
+      const k4 = projectBoxNDC(keysBox, presetView(presetName, 4 / 3, 0), 4 / 3);
+      assert.ok(k16.maxX - k16.minX >= 0.62,
+        `${presetName} keys 16:9 NDC x span=${(k16.maxX - k16.minX).toFixed(3)} must stay >= 0.62`);
+      assert.ok(k4.maxX - k4.minX >= 0.80,
+        `${presetName} keys 4:3 NDC x span=${(k4.maxX - k4.minX).toFixed(3)} must stay >= 0.80`);
     }
   }
 

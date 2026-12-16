@@ -31,11 +31,11 @@ export function cameraFar(fogFar = FOG_FAR, maxDistance = MAX_DISTANCE, referenc
   return Math.ceil(fogFar * (maxDistance / reference) * 1.5 / 100) * 100;
 }
 
-/** The old floor's depth below the keys, the reference for the plate's drop. */
-export const FLOOR_Y = -1.7;
-/** How many times deeper than the floor the plate hangs. */
+/** Reference vertical unit below the keys, paired with PLATE_DROP for PLATE_Y. */
+export const FLOOR_Y = -6.2;
+/** Multiplier placing the stage floor and backdrop plate at real piano floor height. */
 export const PLATE_DROP = 5;
-/** The plate's height: the ground the scenes are drawn on. */
+/** The plate's height: the ground the scenes and piano rest on (-31.0 u ≈ -728.5 mm). */
 export const PLATE_Y = FLOOR_Y * PLATE_DROP;
 
 /**

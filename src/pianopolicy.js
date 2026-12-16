@@ -6,6 +6,7 @@ import {
   BOARD_W, WHITE_W, WHITE_LEN, WHITE_H, BLACK_W, BLACK_LEN, BLACK_TOP,
   KEY_FRONT_Z, KEY_BACK_Z,
 } from './layout.js';
+import { PLATE_Y } from './backdroppolicy.js';
 
 /** Available 3D piano body models in cycle order. */
 export const PIANO_MODELS = Object.freeze(['grand', 'upright']);
@@ -145,25 +146,25 @@ export function cyclePianoModel(id) {
 }
 
 /**
- * Pure proportion constants derived from `src/layout.js`.
+ * Pure proportion constants derived from `src/layout.js` (1 u = 23.5 mm).
  *
- * The Concert Grand outer rim and interior stay at or below `barClearanceY`
- * (`0.82 < 0.85`, where note bars glide at `y = 1.1 +/- 0.25`) while its open
- * S-curved lid rises on the bass-spine hinge (capped <= 15 to fit all camera
- * presets) with a treble prop stick and upright music desk. The Upright rises
- * into a full studio upper cabinet behind the nameboard, and note bars render
- * as a foreground overlay above both bodies in all five camera presets.
+ * Key tops sit at y = 0 and rest 31.0 u (~728.5 mm) above `floorY = PLATE_Y`.
+ * The Concert Grand matches Yamaha C3X-class proportions (~1490 mm wide,
+ * ~1860 mm deep, ~1010 mm closed height, ~1830 mm open-lid height) and the
+ * Studio Upright matches Yamaha U1-class proportions (~1530 mm wide, ~620 mm
+ * deep, ~1235 mm tall). Note bars render as a foreground overlay above both
+ * bodies in all five camera presets.
  */
 export const PIANO_DIMS = Object.freeze({
-  floorY: -8.5,
-  barClearanceY: 0.82,
-  pedalLaneClearX: -(BOARD_W / 2) - 1.6, // stays right of pedal lane at X_MIN - 2.2
+  floorY: PLATE_Y, // -31.0 u (~728.5 mm below key tops at y = 0)
+  pedalLaneClearX: -(BOARD_W / 2) - 7.0, // -33.0: clears widened case, right of pedal lane at -34.2
 
-  // Shared keyboard & keybed dimensions.
+  // Shared keyboard & keybed dimensions (1 u = 23.5 mm).
   boardW: BOARD_W,
-  caseHalfW: BOARD_W / 2 + 1.4, // 27.4 (clears pedal lane at -28.2)
-  caseW: BOARD_W + 2.8, // 54.8
-  cheekW: 1.32,
+  caseHalfW: BOARD_W / 2 + 5.7, // 31.7 (caseW = 63.4 u = 1490 mm)
+  caseW: BOARD_W + 11.4, // 63.4
+  keyblockW: 3.5, // ~82 mm inner cheek block beside A0 and C8
+  cheekW: 2.2, // ~52 mm outer sculpted cheek arm (keyblockW + cheekW = 5.7)
   keyGap: WHITE_W * 0.06,
   whiteKeyW: WHITE_W * 0.94,
   whiteKeyLipH: 0.16,
@@ -179,83 +180,83 @@ export const PIANO_DIMS = Object.freeze({
   keyFrontZ: KEY_FRONT_Z,
   keyBackZ: KEY_BACK_Z,
   keybedTopY: -0.56,
-  keybedBottomY: -1.72,
-  keybedFrontZ: KEY_FRONT_Z + 0.44,
-  keybedBackZ: KEY_BACK_Z - 1.05,
-  keyslipZ: KEY_FRONT_Z + 0.26,
+  keybedBottomY: -5.66, // 5.10 u (~120 mm) realistic keybed thickness
+  keybedFrontZ: KEY_FRONT_Z + 1.0, // +4.2
+  keybedBackZ: KEY_BACK_Z - 2.6, // -5.8
+  keyslipZ: KEY_FRONT_Z + 0.56, // +3.76
   keyslipTopY: -0.52,
-  nameboardZ: KEY_BACK_Z - 0.56,
-  nameboardTopY: 0.62,
+  nameboardZ: KEY_BACK_Z - 0.56, // -3.76
+  nameboardTopY: 0.90,
   feltZ: KEY_BACK_Z - 0.05,
   feltY: 0.03,
 
-  // Concert Grand proportions (open S-curved lid hinged along bass spine with
-  // treble prop stick, exposed interior, and raised upright music desk).
+  // Concert Grand proportions (Yamaha C3X-class: ~1490 W x 1860 D x 1830 open H mm).
   grand: Object.freeze({
-    rimLeftX: -(BOARD_W / 2 + 1.4), // -27.4
-    rimRightX: BOARD_W / 2 + 1.4, // +27.4
-    rimFrontZ: KEY_BACK_Z - 0.4, // -3.6
-    rimTailZ: -24.4,
-    rimTrebleZ: -10.6,
-    rimWallThickness: 1.05,
-    rimBottomY: -1.72,
-    rimTopY: 0.56,
-    lidOverhang: 0.14,
-    lidHingeX: -(BOARD_W / 2 + 1.4), // -27.4 (bass spine hinge axis)
-    lidHingeY: 0.58,
-    lidThickness: 0.20,
-    lidOpenAngle: 0.314, // ~18.0 deg compressed open pose (fits y <= 15 across presets)
-    lidSpanScale: 0.80, // matches Y-compressed case proportions while keeping a full-width wing
-    lidMaxY: 15.0,
-    propBaseX: 20.0,
-    propBaseY: 0.38,
-    propBaseZ: -12.57,
-    propLidOrigX: 24.8,
-    propTopZ: -10.2,
-    musicDeskW: 30.0,
-    musicDeskH: 2.6,
-    musicDeskTilt: 0.24, // ~13.8 deg backward tilt
-    musicDeskBaseY: 0.56,
-    musicDeskFrontZ: KEY_BACK_Z - 1.04, // -4.24 (clears keys, felt, and nameboard labels)
-    soundboardY: -0.52,
-    harpY: -0.10,
-    trebleStringY: 0.22,
-    bassStringY: 0.31,
+    rimLeftX: -(BOARD_W / 2 + 5.7), // -31.7
+    rimRightX: BOARD_W / 2 + 5.7, // +31.7
+    rimFrontZ: KEY_BACK_Z - 1.3, // -4.5
+    rimTailZ: -74.5, // keybedFrontZ (+4.2) to tail (-74.5) = 78.7 u (~1850-1860 mm)
+    rimTrebleZ: -25.0,
+    rimWallThickness: 1.6, // ~38 mm bentwood rim wall
+    rimBottomY: -5.66,
+    rimTopY: 10.2, // ~968 mm above floor (closed lid top ~1003 mm)
+    fallboardTopY: 7.6, // ~179 mm open curved fallboard behind keys
+    lidOverhang: 0.25,
+    lidFrontZ: -12.5, // starts behind raised music desk; front flap folds back on lid
+    lidHingeX: -(BOARD_W / 2 + 5.7), // -31.7 (bass spine hinge axis)
+    lidHingeY: 10.35,
+    lidThickness: 1.45, // ~34 mm lid thickness
+    lidOpenAngle: 0.57, // ~32.7 deg realistic concert-open lid pose (~1830 mm above floor)
+    lidSpanScale: 1.0, // full 1:1 grand lid width
+    lidMaxY: 48.0, // ~1856 mm ceiling (actual tip ~46.7 u = 1826 mm above floor)
+    propBaseX: 27.2,
+    propBaseY: 8.6,
+    propBaseZ: -27.0,
+    propLidOrigX: 25.8,
+    propTopZ: -24.5,
+    musicDeskW: 32.0, // ~752 mm
+    musicDeskH: 10.2, // ~240 mm
+    musicDeskTilt: 0.28, // ~16.0 deg backward tilt
+    musicDeskBaseY: 10.2,
+    musicDeskFrontZ: KEY_BACK_Z - 2.3, // -5.5 (behind keys, felt, and nameboard labels)
+    soundboardY: 3.6,
+    harpY: 5.8,
+    trebleStringY: 6.55,
+    bassStringY: 6.95,
     legPositions: Object.freeze([
-      Object.freeze([-23.2, -1.2]),
-      Object.freeze([23.2, -1.2]),
-      Object.freeze([-13.5, -20.2]),
+      Object.freeze([-25.5, -5.5]),
+      Object.freeze([25.5, -5.5]),
+      Object.freeze([-14.5, -64.0]),
     ]),
-    lyreZ: -3.8,
-    pedalBoxY: -7.55,
-    pedalSpacing: 1.65,
-    trebleStringCount: 54,
+    lyreZ: -11.5,
+    pedalBoxY: -28.9, // sits cleanly above floorY = -31.0
+    pedalSpacing: 2.65, // ~62 mm centre-to-centre
+    trebleStringCount: 56,
     bassStringCount: 24,
-    tuningPinCount: 108,
+    tuningPinCount: 120,
     hammerCount: 88,
   }),
 
-  // Upright Piano proportions (full studio upright silhouette with upper
-  // paneled cabinet, music desk ledge, and overhanging beveled top lid).
+  // Studio Upright proportions (Yamaha U1-class: ~1530 W x 620 D x 1234 H mm).
   upright: Object.freeze({
-    cabinetHalfW: BOARD_W / 2 + 1.35, // 27.35
-    cabinetFrontZ: KEY_BACK_Z - 0.18, // -3.38 (lower case front)
-    upperFrontZ: KEY_BACK_Z - 1.05, // -4.25 (upper case front behind nameboard)
-    cabinetBackZ: -10.55,
-    cabinetBottomY: -8.5,
+    cabinetHalfW: BOARD_W / 2 + 5.7, // 31.7 (63.4 u body; 65.1 u = 1530 mm with lid overhang)
+    cabinetFrontZ: KEY_BACK_Z - 1.4, // -4.6 (lower case front recessed under keybed)
+    upperFrontZ: KEY_BACK_Z - 3.1, // -6.3 (upper case front behind fallboard)
+    cabinetBackZ: -21.8, // keybedFrontZ (+4.2) to rear lid edge (-22.2) = 26.4 u (~620 mm)
+    cabinetBottomY: PLATE_Y,
     lowerTopY: 0.56,
-    cabinetTopY: 5.45,
-    lidTopY: 5.75,
-    lidOverhang: 0.28,
-    musicDeskY: 1.44,
-    musicDeskW: 34.0,
-    musicDeskFrontZ: KEY_BACK_Z - 0.30, // -3.50 (stays behind key backs)
-    consoleLegX: BOARD_W / 2 - 0.6, // 25.4
-    consoleLegZ: KEY_FRONT_Z - 1.15, // +2.05
-    toeBlockFrontZ: KEY_FRONT_Z - 0.35,
-    pedalZ: KEY_BACK_Z - 0.22,
-    pedalY: -7.65,
-    pedalSpacing: 1.65,
+    cabinetTopY: 20.0, // 51.0 u (~1199 mm) above floor
+    lidTopY: 21.5, // 52.5 u (~1234 mm) above floor
+    lidOverhang: 0.85, // ~20 mm side/front lid overhang
+    musicDeskY: 6.4, // ~150 mm above key tops
+    musicDeskW: 40.0, // ~940 mm wide studio music ledge
+    musicDeskFrontZ: KEY_BACK_Z - 0.55, // -3.75 (strictly behind KEY_BACK_Z, projects cleanly from fallboard)
+    consoleLegX: 29.8,
+    consoleLegZ: KEY_FRONT_Z - 0.6, // +2.6
+    toeBlockFrontZ: KEY_FRONT_Z + 0.8, // +4.0
+    pedalZ: KEY_BACK_Z - 1.5, // -4.7
+    pedalY: -28.6, // ~56 mm above floorY = -31.0
+    pedalSpacing: 2.65, // ~62 mm centre-to-centre
   }),
 
   // Live pedal animation constants.

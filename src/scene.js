@@ -18,15 +18,61 @@ import { PostFx } from './postfx.js';
 // keyboard.
 export const PRESETS = {
   // pos.x/z equal target.x/z: the view direction is exactly (0, -1, 0).
-  top: { pos: [0, 46, 0], target: [0, 0, 0] },
-  perform: { pos: [0, 34, 30], target: [0, 1, -1] },
-  front: { pos: [0, 7, 33], target: [0, 1.5, 0], follow: true },
-  side: { pos: [36, 15, 20], target: [0, 1, 0], follow: true },
-  close: { pos: [6, 13, 15], target: [4, 0.5, 1], follow: true },
+  top: { pos: [0, 60, 0], target: [0, 0, 0] },
+  perform: { pos: [0, 36, 103], target: [0, -9, -21] },
+  front: { pos: [0, 9, 112], target: [0, -5, -18], follow: true },
+  side: { pos: [66, 32, 108], target: [4, -14, -18], follow: true },
+  close: { pos: [6, 16, 20], target: [4, 0.5, 0.5], follow: true },
 };
 
 // How far a following preset may slide from its anchor, in scene units.
-const FOLLOW_LIMIT = 22;
+export const FOLLOW_LIMIT = 12;
+
+const CAMERA_FOV = 45;
+
+/** The screen axes of the view, for a step across the picture. */
+function screenAxes(dir) {
+  const view = dir.clone().normalize();
+  const right = new THREE.Vector3().crossVectors(view, new THREE.Vector3(0, 1, 0));
+  // A straight-down view gives no right vector, so pick the key axis.
+  if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
+  right.normalize();
+  const up = new THREE.Vector3().crossVectors(right, view).normalize();
+  return { right, up };
+}
+
+/** The height of the window at the focus distance, in scene units. */
+function visibleHeight(distance, fov = CAMERA_FOV) {
+  return 2 * distance * Math.tan(THREE.MathUtils.degToRad(fov / 2));
+}
+
+/** The world vector that moves the view up the screen by VIEW_LIFT. */
+function viewLift(pos, target, fov = CAMERA_FOV) {
+  const dir = new THREE.Vector3().subVectors(target, pos).normalize();
+  const { up } = screenAxes(dir);
+  return up.multiplyScalar(visibleHeight(pos.distanceTo(target), fov) * VIEW_LIFT);
+}
+
+/**
+ * Effective live camera `{ pos, target, fov }` for a preset after applying
+ * any clamped `followX` shift and the `VIEW_LIFT` screen-up offset used by
+ * `Scene.setPreset()` and `Scene.update()`.
+ */
+export function presetView(name, _aspect = 16 / 9, followX = 0) {
+  const key = PRESETS[name] ? name : 'top';
+  const p = PRESETS[key];
+  const shift = p.follow ? THREE.MathUtils.clamp(followX, -FOLLOW_LIMIT, FOLLOW_LIMIT) : 0;
+  const pos = new THREE.Vector3(p.pos[0] + shift, p.pos[1], p.pos[2]);
+  const target = new THREE.Vector3(p.target[0] + shift, p.target[1], p.target[2]);
+  const lift = viewLift(pos, target, CAMERA_FOV);
+  pos.add(lift);
+  target.add(lift);
+  return {
+    pos: [pos.x, pos.y, pos.z],
+    target: [target.x, target.y, target.z],
+    fov: CAMERA_FOV,
+  };
+}
 
 // The vertical axis of the scene, for a pan.
 const UP = new THREE.Vector3(0, 1, 0);
@@ -154,7 +200,7 @@ export class Scene {
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     const c = key.shadow.camera;
-    c.left = -44; c.right = 44; c.top = 34; c.bottom = -34; c.near = 1; c.far = 160;
+    c.left = -85; c.right = 85; c.top = 85; c.bottom = -85; c.near = 1; c.far = 260;
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
     key.shadow.radius = 4;
@@ -173,7 +219,7 @@ export class Scene {
 
   _floor() {
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(320, 320),
+      new THREE.PlaneGeometry(640, 640),
       new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.55, metalness: 0.25 })
     );
     floor.rotation.x = -Math.PI / 2;
@@ -459,25 +505,17 @@ export class Scene {
 
   /** The screen axes of the view, for a step across the picture. */
   _screenAxes(dir) {
-    const view = dir.clone().normalize();
-    const right = new THREE.Vector3().crossVectors(view, new THREE.Vector3(0, 1, 0));
-    // A straight-down view gives no right vector, so pick the key axis.
-    if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
-    right.normalize();
-    const up = new THREE.Vector3().crossVectors(right, view).normalize();
-    return { right, up };
+    return screenAxes(dir);
   }
 
   /** The height of the window at the focus distance, in scene units. */
   _visibleHeight(distance) {
-    return 2 * distance * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    return visibleHeight(distance, this.camera.fov);
   }
 
   /** The world vector that moves the view up the screen by VIEW_LIFT. */
   _lift(pos, target) {
-    const dir = new THREE.Vector3().subVectors(target, pos).normalize();
-    const { up } = this._screenAxes(dir);
-    return up.multiplyScalar(this._visibleHeight(pos.distanceTo(target)) * VIEW_LIFT);
+    return viewLift(pos, target, this.camera.fov);
   }
 
   render(recording = false) {
