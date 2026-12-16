@@ -19,6 +19,7 @@ import { internetArchive } from './sources/internetarchive.js';
 import { musicBox, upcomingSpan } from './framing.js';
 import { knobToSpeed, formatSpeed } from './speed.js';
 import { KeyFx } from './fx.js';
+import { KeyLabels } from './keylabels.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
@@ -46,10 +47,17 @@ if (navigator.audioSession) navigator.audioSession.type = 'playback';
 const recorder = new Recorder(canvas, scene);
 const preview = new FramePreview(scene, $('framePreview'));
 const score = new ScoreView({ root: $('score'), svg: $('scoreSvg') });
+// Note-name letters on the fallboard and finger-number badges on the keybed,
+// shown for the keys that are sounding. The toggle starts checked.
+const keyLabels = new KeyLabels(scene.scene);
+keyLabels.setVisible($('labelsToggle').checked);
 
 // The paper takes the notes of every piece the player loads, and the bar lines
 // that the file's own time signatures define.
-player.onLoad = (p) => score.setSong({ notes: p.notes, bars: p.barlines, meta: p.scoreMeta });
+player.onLoad = (p) => {
+  score.setSong({ notes: p.notes, bars: p.barlines, meta: p.scoreMeta });
+  keyLabels.load(p.notes);
+};
 // The toggle starts checked, so the paper starts on screen.
 score.setVisible($('scoreToggle').checked);
 
@@ -414,6 +422,7 @@ $('handsToggle').addEventListener('change', (e) => hands.setVisible(e.target.che
 $('barsToggle').addEventListener('change', (e) => bars.setVisible(e.target.checked));
 $('pedalsToggle').addEventListener('change', (e) => bars.setPedalsVisible(e.target.checked));
 $('scoreToggle').addEventListener('change', (e) => score.setVisible(e.target.checked));
+$('labelsToggle').addEventListener('change', (e) => keyLabels.setVisible(e.target.checked));
 
 // --- View ----------------------------------------------------------------
 document.querySelectorAll('[data-view]').forEach((b) => {
@@ -519,6 +528,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyL': $('loopToggle').checked = player.loop = !player.loop; break;
     case 'KeyM': $('scoreToggle').checked = !$('scoreToggle').checked; score.setVisible($('scoreToggle').checked); break;
     case 'KeyP': $('pedalsToggle').checked = !$('pedalsToggle').checked; bars.setPedalsVisible($('pedalsToggle').checked); break;
+    case 'KeyK': $('labelsToggle').checked = !$('labelsToggle').checked; keyLabels.setVisible($('labelsToggle').checked); break;
     case 'KeyB': scene.backdrop.cycle(); setBackdrop(scene.backdrop.id); break;
     case 'KeyF': setFx(fx.settings.cycle()); break;
     case 'KeyR': preview.clear(); recorder.toggle(); break;
@@ -591,6 +601,7 @@ function frame() {
   // The point size comes from the camera and the drawing buffer this frame.
   fx.update(dt, scene.camera, scene.renderer);
   score.update(player.time);
+  keyLabels.update(player.time);
   // The damper pedal lifts the dampers, so the bus slows the keys' decay
   // while it is down. The same reading feeds the pedal label below.
   const down = player.pedalState.active();
@@ -622,7 +633,7 @@ frame();
 
 // Debug/test handle (harmless in production).
 window.__piano = {
-  player, scene, piano, bars, hands, recorder, preview, score, THREE, picker, store, panel, search, fx,
+  player, scene, piano, bars, hands, recorder, preview, score, keyLabels, THREE, picker, store, panel, search, fx,
   postfx: scene.postfx,
   library: () => ({ ready: libraryReady, records, currentEntry }),
 };
