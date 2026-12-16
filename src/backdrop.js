@@ -339,8 +339,25 @@ export class Backdrop {
     this._applyWorldUniforms(world.id);
     if (this._outgoing) this._outgoing.group.visible = world === this._outgoing;
     if (this._current) this._current.group.visible = world === this._current;
-    this.renderer.setRenderTarget(target);
-    this.renderer.render(this.planeScene, this.camera);
+    // A world built at a larger scale than cameraFar() reaches may declare the
+    // far plane it needs. Raise the camera's far for this pass only, then put
+    // the stage camera back before the main scene renders.
+    const cam = this.camera;
+    const baseFar = cam ? cam.far : 0;
+    const worldFar = cam && Number.isFinite(world.renderFar) && world.renderFar > baseFar ? world.renderFar : 0;
+    if (worldFar) {
+      cam.far = worldFar;
+      cam.updateProjectionMatrix();
+    }
+    try {
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.planeScene, this.camera);
+    } finally {
+      if (worldFar) {
+        cam.far = baseFar;
+        cam.updateProjectionMatrix();
+      }
+    }
   }
 
   render() {

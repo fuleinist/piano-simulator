@@ -32,13 +32,13 @@ const SKY_RADIUS = 560;
 
 // Gigantic Gargantua framing: the world's physical radii are multiplied by
 // BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The stage
-// camera's 800-unit far plane (cameraFar()) caps BH_SCALE: the disc outer
-// rim must stay inside the farthest orbit camera (z = 150, MAX_DISTANCE)
-// minus the far plane, i.e. 125 + 150 + 148 * BH_SCALE <= 800, so
-// BH_SCALE <= 3.55 at BH_DISTANCE 1. A 100x size at 10x distance puts the
-// camera inside the event horizon (shadow radius 2000 vs camera distance
-// 1362) and past the far plane, rendering a black frame.
-const BH_SCALE = 3.3;
+// camera's 800-unit far plane (cameraFar()) is too short for this world at
+// this scale, so the world raises the camera's far plane for its own render
+// pass through `renderFar` (see Backdrop._renderWorld) and restores it before
+// the stage draws. The camera must stay outside the event horizon for the
+// depth-written shadow to cull correctly (shadow radius < camera-to-hole
+// distance at every preset: 132 vs 164 at the closest, `close`).
+const BH_SCALE = 6.6;
 const BH_DISTANCE = 1.0;
 
 // Black hole placement in plate coordinates:
@@ -60,6 +60,9 @@ const RS = 7.7 * BH_SCALE;
 const SHADOW_RADIUS = (Math.sqrt(27) / 2) * RS;
 const DISC_INNER = SHADOW_RADIUS * 1.19; // clamped outside shadow to avoid z-fighting
 const DISC_OUTER = 148.0 * BH_SCALE;
+// Far plane this world needs for its own pass: the disc's farthest rim seen
+// from the farthest orbit camera (z = 150, MAX_DISTANCE), plus a margin.
+const RENDER_FAR = Math.ceil((BH_Y + DISC_OUTER + 150) * 1.15 / 100) * 100;
 const KERR_SPIN = 0.65;
 const FLOW_SPEED = 4.6;
 const RING_PLANE_SIZE = SHADOW_RADIUS * 5.2;
@@ -520,9 +523,15 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const outerFalloff = float(1.0).sub(smoothstep(0.28, 1.0, rNorm));
   const radialEnv = innerFalloff.mul(outerFalloff);
 
+  // Fade the surface out as it approaches the camera: at this scale the
+  // annulus reaches around the viewer, and where the plane crosses the near
+  // clip plane the cut reads as a straight seam across the sky.
+  const camDist = length(cameraPosition.sub(positionWorld));
+  const nearFade = smoothstep(6.0, 48.0, camDist);
+
   // Concentric shear filaments + turbulent plasma density.
   const bands = sin(rNorm.mul(26.0).add(plasma.mul(5.5)).add(t.mul(0.65))).mul(0.16).add(0.84);
-  const density = clamp(radialEnv.mul(float(0.45).add(plasma.mul(0.85))).mul(bands), 0.0, 1.0);
+  const density = clamp(radialEnv.mul(float(0.45).add(plasma.mul(0.85))).mul(bands), 0.0, 1.0).mul(nearFade);
   const heat = clamp(float(1.0).sub(rNorm).mul(0.82).add(plasma.sub(0.36).mul(0.46)), 0.0, 1.0);
   const col = plasmaColor(heat).toVar();
 
@@ -534,7 +543,7 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const spotRad = r.sub(spotR).div(SHADOW_RADIUS * 0.34);
   const spotPulse = sin(t.mul(1.3)).mul(0.28).add(0.72);
   const spot = exp(spotAngle.div(0.055).mul(spotAngle.div(0.055)).add(spotRad.mul(spotRad)).negate())
-    .mul(spotPulse).mul(radialEnv);
+    .mul(spotPulse).mul(radialEnv).mul(nearFade);
   col.addAssign(vec3(1.85, 1.65, 1.32).mul(spot).mul(1.15));
 
   // Relativistic Doppler beaming: beta = sqrt(rs / (2 r)), tangential velocity in world space.
@@ -555,7 +564,7 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const grav = sqrt(max(float(1.0).sub(float(1.5 * RS).div(r)), 0.08));
   col.mulAssign(mix(float(1.0), pow(grav, 1.25), 0.65));
 
-  const cBase = toSRGB(toneFit(col.mul(density.mul(1.15).add(0.10)), u.uExposure));
+  const cBase = toSRGB(toneFit(col.mul(density.mul(1.15).add(float(0.10).mul(nearFade))), u.uExposure));
   const alpha = clamp(density.mul(0.96).add(spot.mul(0.35)), 0.0, 1.0);
   return vec4(cBase, alpha);
 }
@@ -755,6 +764,8 @@ export class BlackholeWorld extends World {
 
   constructor(options = {}) {
     super(options);
+    // Far plane this world needs for its own render pass (see Backdrop._renderWorld).
+    this.renderFar = RENDER_FAR;
     this._shadowMat = null;
     this._discMat = null;
     this._jetMat = null;
