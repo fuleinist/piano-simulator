@@ -147,10 +147,12 @@ export function cyclePianoModel(id) {
 /**
  * Pure proportion constants derived from `src/layout.js`.
  *
- * The Concert Grand closed lid and interior stay at or below `barClearanceY`
- * (`0.82 < 0.85`, where note bars glide at `y = 1.1 +/- 0.25`). The Upright
- * rises into a full studio upper cabinet behind the nameboard while note bars
- * render as a foreground overlay above both bodies in all five camera presets.
+ * The Concert Grand outer rim and interior stay at or below `barClearanceY`
+ * (`0.82 < 0.85`, where note bars glide at `y = 1.1 +/- 0.25`) while its open
+ * S-curved lid rises on the bass-spine hinge (capped <= 15 to fit all camera
+ * presets) with a treble prop stick and upright music desk. The Upright rises
+ * into a full studio upper cabinet behind the nameboard, and note bars render
+ * as a foreground overlay above both bodies in all five camera presets.
  */
 export const PIANO_DIMS = Object.freeze({
   floorY: -8.5,
@@ -187,7 +189,8 @@ export const PIANO_DIMS = Object.freeze({
   feltZ: KEY_BACK_Z - 0.05,
   feltY: 0.03,
 
-  // Concert Grand proportions (closed S-curved lid stays <= barClearanceY).
+  // Concert Grand proportions (open S-curved lid hinged along bass spine with
+  // treble prop stick, exposed interior, and raised upright music desk).
   grand: Object.freeze({
     rimLeftX: -(BOARD_W / 2 + 1.4), // -27.4
     rimRightX: BOARD_W / 2 + 1.4, // +27.4
@@ -198,9 +201,22 @@ export const PIANO_DIMS = Object.freeze({
     rimBottomY: -1.72,
     rimTopY: 0.56,
     lidOverhang: 0.14,
-    lidBottomY: 0.60,
-    lidTopY: 0.78,
-    lidPanelTopY: 0.81,
+    lidHingeX: -(BOARD_W / 2 + 1.4), // -27.4 (bass spine hinge axis)
+    lidHingeY: 0.58,
+    lidThickness: 0.20,
+    lidOpenAngle: 0.314, // ~18.0 deg compressed open pose (fits y <= 15 across presets)
+    lidSpanScale: 0.80, // matches Y-compressed case proportions while keeping a full-width wing
+    lidMaxY: 15.0,
+    propBaseX: 20.0,
+    propBaseY: 0.38,
+    propBaseZ: -12.57,
+    propLidOrigX: 24.8,
+    propTopZ: -10.2,
+    musicDeskW: 30.0,
+    musicDeskH: 2.6,
+    musicDeskTilt: 0.24, // ~13.8 deg backward tilt
+    musicDeskBaseY: 0.56,
+    musicDeskFrontZ: KEY_BACK_Z - 1.04, // -4.24 (clears keys, felt, and nameboard labels)
     soundboardY: -0.52,
     harpY: -0.10,
     trebleStringY: 0.22,

@@ -1,7 +1,8 @@
 // Concert Grand piano 3D body builder.
 // Procedural geometry only (no external assets, no custom GLSL shaders).
-// Includes the bentwood S-curved rim, interior soundboard/harp/strings, and a
-// closed beveled S-curved top lid that stays at or below PIANO_DIMS.barClearanceY.
+// Includes the bentwood S-curved rim, exposed interior soundboard/harp/strings,
+// a hinged open S-curved top lid with visible dark-wood underside and treble
+// prop stick, and a raised upright music desk above the nameboard.
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -43,6 +44,53 @@ function bentsideZAtX(x) {
   const u = (t - 0.32) / 0.68;
   const smooth = u * u * (3 - 2 * u);
   return THREE.MathUtils.lerp(-21.7, -9.2, smooth);
+}
+
+/**
+ * Upright Concert Grand music desk with a backward-tilted panel and projecting
+ * lower shelf/retainer lip extruded cleanly along X.
+ * Local coordinates: X centred in [-width/2, +width/2], Y in [0, height],
+ * Z <= 0 with the front edge of the ledge at Z = 0.
+ */
+function createGrandMusicDeskGeometry(width, height, tilt) {
+  const bevel = 0.025;
+  const h = Math.max(0.6, height - bevel * 2);
+  const ledgeDepth = 0.58;
+  const ledgeH = 0.14;
+  const lipH = 0.14;
+  const lipT = 0.12;
+  const panelT = 0.18;
+  const backShift = Math.tan(tilt) * (h - ledgeH);
+
+  // Side profile in (z_local, y_local): z = 0 at ledge front, negative toward -Z.
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(0, ledgeH + lipH);
+  shape.lineTo(-lipT, ledgeH + lipH);
+  shape.lineTo(-lipT, ledgeH);
+  shape.lineTo(-ledgeDepth, ledgeH);
+  shape.lineTo(-ledgeDepth - backShift, h);
+  shape.lineTo(-ledgeDepth - backShift - panelT, h);
+  shape.lineTo(-ledgeDepth - panelT, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: width - bevel * 2,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 1,
+    curveSegments: 1,
+  });
+  // Map shape (z, y, x) -> Three.js (x, y, z) with X centred, Y >= 0, Z <= 0.
+  geo.rotateY(-Math.PI / 2);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const cx = (bb.min.x + bb.max.x) / 2;
+  geo.translate(-cx, -bb.min.y, -bb.max.z);
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  return geo;
 }
 
 /** Shared sculpted brass pedal blade geometry extending along +Z from pivot at Z=0. */
@@ -101,7 +149,7 @@ export function buildGrandBody(materials) {
     return mesh;
   };
 
-  // 1. Beveled S-curved bentwood outer rim (hollow shell lowered slightly to host closed lid).
+  // 1. Beveled S-curved bentwood outer rim (hollow shell framing the open interior).
   const rimBevel = 0.05;
   const rimDepth = d.rimTopY - d.rimBottomY - rimBevel * 2;
   const outerRim = grandRimShape(0);
@@ -118,55 +166,79 @@ export function buildGrandBody(materials) {
   rimMesh.rotation.x = -Math.PI / 2;
   rimMesh.position.y = d.rimBottomY + rimBevel;
 
-  // 1b. Thin recessed dark-wood lid lip / seam reveal seated on top of the bentwood rim.
-  const lidLipDepth = d.lidBottomY - d.rimTopY + 0.01;
-  const lidLip = addMesh(
-    new THREE.ExtrudeGeometry(grandRimShape(-0.04), {
-      depth: lidLipDepth,
-      bevelEnabled: false,
-      curveSegments: 24,
-    }),
-    materials.darkWood,
-    'grand:lidLip',
-  );
-  lidLip.rotation.x = -Math.PI / 2;
-  lidLip.position.y = d.rimTopY - 0.01;
+  // 1b. Open S-curved top lid hinged along the bass spine (left side, x = lidHingeX)
+  // in a compressed open pose that stays <= lidMaxY (15) across all camera presets.
+  const lidPivot = new THREE.Group();
+  lidPivot.name = 'grand:lidPivot';
+  lidPivot.position.set(d.lidHingeX, d.lidHingeY, 0);
+  lidPivot.rotation.z = d.lidOpenAngle;
+  group.add(lidPivot);
 
-  // 1c. Closed beveled S-curved top lid overhanging the rim cleanly (stays <= barClearanceY).
   const lidBevel = 0.04;
-  const lidDepth = d.lidTopY - d.lidBottomY - lidBevel * 2;
-  const lidMesh = addMesh(
-    new THREE.ExtrudeGeometry(grandRimShape(-d.lidOverhang), {
-      depth: lidDepth,
-      bevelEnabled: true,
-      bevelThickness: lidBevel,
-      bevelSize: 0.04,
-      bevelSegments: 2,
-      curveSegments: 24,
-    }),
-    materials.body,
-    'grand:lid',
-  );
-  lidMesh.rotation.x = -Math.PI / 2;
-  lidMesh.position.y = d.lidBottomY + lidBevel;
+  const lidDepth = Math.max(0.04, d.lidThickness - lidBevel * 2);
+  const lidGeo = track(new THREE.ExtrudeGeometry(grandRimShape(-d.lidOverhang), {
+    depth: lidDepth,
+    bevelEnabled: true,
+    bevelThickness: lidBevel,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+    curveSegments: 24,
+  }));
+  lidGeo.rotateX(-Math.PI / 2);
+  lidGeo.translate(-d.lidHingeX, lidBevel, 0);
+  lidGeo.scale(d.lidSpanScale, 1, 1);
+  lidGeo.computeVertexNormals();
+  const lidMesh = new THREE.Mesh(lidGeo, materials.body);
+  lidMesh.name = 'grand:lid';
+  lidMesh.castShadow = true;
+  lidMesh.receiveShadow = true;
+  lidPivot.add(lidMesh);
 
-  // 1d. Subtle raised S-curved inner lid panel / edge highlight line (top <= 0.81 <= barClearanceY).
-  const panelBevel = 0.01;
-  const panelDepth = Math.max(0.01, (d.lidPanelTopY - d.lidTopY) - panelBevel - 0.005);
-  const lidPanel = addMesh(
-    new THREE.ExtrudeGeometry(grandRimShape(0.65), {
-      depth: panelDepth,
-      bevelEnabled: true,
-      bevelThickness: panelBevel,
-      bevelSize: 0.03,
-      bevelSegments: 1,
-      curveSegments: 24,
-    }),
-    materials.body,
-    'grand:lidPanel',
+  // 1c. Visible dark-wood inner underside panel framed by the lacquered lid edge.
+  const undersideGeo = track(new THREE.ExtrudeGeometry(grandRimShape(0.45), {
+    depth: 0.03,
+    bevelEnabled: false,
+    curveSegments: 24,
+  }));
+  undersideGeo.rotateX(-Math.PI / 2);
+  undersideGeo.translate(-d.lidHingeX, -0.02, 0);
+  undersideGeo.scale(d.lidSpanScale, 1, 1);
+  undersideGeo.computeVertexNormals();
+  const lidUnderside = new THREE.Mesh(undersideGeo, materials.darkWood);
+  lidUnderside.name = 'grand:lidUnderside';
+  lidUnderside.castShadow = false;
+  lidUnderside.receiveShadow = true;
+  lidPivot.add(lidUnderside);
+
+  // 1d. Tapered prop stick from the treble inner rim ledge to the open lid underside.
+  const propLocalX = (d.propLidOrigX - d.lidHingeX) * d.lidSpanScale;
+  const propLocalY = -0.01;
+  const cosOpen = Math.cos(d.lidOpenAngle);
+  const sinOpen = Math.sin(d.lidOpenAngle);
+  vStart.set(d.propBaseX, d.propBaseY, d.propBaseZ);
+  vEnd.set(
+    d.lidHingeX + propLocalX * cosOpen - propLocalY * sinOpen,
+    d.lidHingeY + propLocalX * sinOpen + propLocalY * cosOpen,
+    d.propTopZ,
   );
-  lidPanel.rotation.x = -Math.PI / 2;
-  lidPanel.position.y = d.lidTopY + 0.005;
+  vDir.subVectors(vEnd, vStart);
+  const propLen = vDir.length();
+  qRot.setFromUnitVectors(up, vDir.normalize());
+  const propStick = addMesh(
+    new THREE.CylinderGeometry(0.16, 0.24, propLen, 10),
+    materials.body,
+    'grand:propStick',
+  );
+  propStick.position.copy(vStart).addScaledVector(vDir, propLen / 2);
+  propStick.quaternion.copy(qRot);
+
+  // 1e. Raised upright music desk panel and projecting ledge behind the nameboard.
+  const musicDesk = addMesh(
+    createGrandMusicDeskGeometry(d.musicDeskW, d.musicDeskH, d.musicDeskTilt),
+    materials.body,
+    'grand:musicDesk',
+  );
+  musicDesk.position.set(0, d.musicDeskBaseY, d.musicDeskFrontZ);
 
   // 2. Stepped inner rim ledge framing the soundboard.
   const innerRim = grandRimShape(d.rimWallThickness - 0.04);
@@ -399,7 +471,7 @@ export function buildGrandBody(materials) {
   group.add(hammers);
 
   // 15. Sculpted curved cheek arms flanking the 88 keys (instanced pair).
-  const cheekH = d.lidBottomY - d.rimBottomY;
+  const cheekH = d.lidHingeY - d.rimBottomY;
   const cheekGeo = track(new RoundedBoxGeometry(PIANO_DIMS.cheekW, cheekH, 7.6, 2, 0.10));
   const cheeks = new THREE.InstancedMesh(cheekGeo, materials.body, 2);
   cheeks.name = 'grand:cheeks';
@@ -416,13 +488,13 @@ export function buildGrandBody(materials) {
   cheeks.instanceMatrix.needsUpdate = true;
   group.add(cheeks);
 
-  // 16. Brass lid hinges along the bass spine (closed lid: no prop stick).
+  // 16. Brass lid hinges along the bass spine supporting the raised open lid.
   const hwGeo = track(new THREE.CylinderGeometry(0.075, 0.075, 1.0, 8));
   const hingeZs = [-6.6, -13.4, -20.0];
   const lidHinges = new THREE.InstancedMesh(hwGeo, materials.brass, hingeZs.length);
   lidHinges.name = 'grand:lidHinges';
   for (let i = 0; i < hingeZs.length; i++) {
-    dummy.position.set(d.rimLeftX - d.lidOverhang - 0.03, d.lidBottomY + 0.02, hingeZs[i]);
+    dummy.position.set(d.lidHingeX - d.lidOverhang - 0.03, d.lidHingeY, hingeZs[i]);
     dummy.rotation.set(Math.PI / 2, 0, 0);
     dummy.scale.set(1, 1.15, 1);
     dummy.updateMatrix();
