@@ -1,18 +1,24 @@
 import * as THREE from 'three';
 import { MidiBusState } from './midibuspolicy.js';
 
-// The bus that feeds the backdrop shaders.
+// The bus that supplies neutral idle uniforms to the backdrop shaders.
 //
-// The policy in src/midibuspolicy.js holds the state; this wrapper owns the
-// one texture the shaders sample: 88 bytes, one per key, laid out along the
-// keyboard. Every frame the policy runs, the floats are copied into the
-// uniforms, and the texture is re-uploaded only when a byte actually changed.
+// Background animations run purely on their own ambient clocks without
+// reacting to key drops or the sustain pedal. This wrapper keeps the shared
+// 88x1 zero-filled texture and neutral idle uniform contract (`uEnergy = 0`,
+// `uPitchBalance = 0.5`, `uSustain = 0`) so every backdrop world compiles and
+// renders cleanly with zero key-drop reaction and zero per-frame texture uploads.
+
+const IDLE_ENERGY = 0;
+const IDLE_PITCH_BALANCE = 0.5;
+const IDLE_SUSTAIN = 0;
 
 export class MidiBus {
   constructor() {
     this.state = new MidiBusState();
-    // One byte per key, read straight from the state buffer: no copy, no
-    // per-frame allocation.
+    this.state.dirty = false;
+    // One byte per key, read straight from the zero-filled state buffer:
+    // no copy, no per-frame allocation, and no key-drop uploads.
     this.keyTexture = new THREE.DataTexture(
       this.state.keyBytes, 88, 1, THREE.RedFormat, THREE.UnsignedByteType,
     );
@@ -20,41 +26,35 @@ export class MidiBus {
     this.keyTexture.minFilter = THREE.LinearFilter;
     this.keyTexture.generateMipmaps = false;
     this.uniforms = {
-      uEnergy: { value: this.state.energy },
-      uPitchBalance: { value: this.state.pitchBalance },
-      uSustain: { value: this.state.sustain },
+      uEnergy: { value: IDLE_ENERGY },
+      uPitchBalance: { value: IDLE_PITCH_BALANCE },
+      uSustain: { value: IDLE_SUSTAIN },
       uKeyTexture: { value: this.keyTexture },
     };
   }
 
-  /** A key goes down: the bus carries it to the policy and the shaders. */
-  onPress(midi, velocity) {
-    this.state.onPress(midi, velocity);
-  }
+  /** Key drops do not drive background animations. */
+  onPress() {}
 
-  /** The damper pedal, from the pedal state. */
-  setSustain(down) {
-    this.state.setSustain(down);
-  }
+  /** Damper pedal state does not drive background animations. */
+  setSustain() {}
 
   /**
-   * One frame: run the policy, copy the floats into the uniforms, and mark
-   * the texture for upload only when the policy says a byte changed.
+   * One frame: keep backdrop MIDI uniforms pinned to their neutral idle values
+   * so background animations never react to key drops and never upload textures.
    */
-  update(dt) {
-    this.state.update(dt);
-    this.uniforms.uEnergy.value = this.state.energy;
-    this.uniforms.uPitchBalance.value = this.state.pitchBalance;
-    this.uniforms.uSustain.value = this.state.sustain;
-    if (this.state.dirty) this.keyTexture.needsUpdate = true;
+  update() {
+    this.uniforms.uEnergy.value = IDLE_ENERGY;
+    this.uniforms.uPitchBalance.value = IDLE_PITCH_BALANCE;
+    this.uniforms.uSustain.value = IDLE_SUSTAIN;
   }
 
-  /** Copy the current MIDI scalar state into a set of TSL uniform nodes. */
+  /** Copy neutral idle MIDI scalar state into a set of TSL uniform nodes. */
   bindUniforms(uniforms) {
     if (!uniforms) return;
-    uniforms.uEnergy.value = this.state.energy;
-    uniforms.uPitchBalance.value = this.state.pitchBalance;
-    uniforms.uSustain.value = this.state.sustain;
+    uniforms.uEnergy.value = IDLE_ENERGY;
+    uniforms.uPitchBalance.value = IDLE_PITCH_BALANCE;
+    uniforms.uSustain.value = IDLE_SUSTAIN;
   }
 
   dispose() {

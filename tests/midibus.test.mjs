@@ -142,33 +142,22 @@ test('the bus is one 88x1 texture reading the state buffer directly', () => {
   assert.deepEqual(Object.keys(bus.uniforms), ['uEnergy', 'uPitchBalance', 'uSustain', 'uKeyTexture']);
 });
 
-test('the texture uploads only when a byte moved', () => {
+test('key drops and sustain leave backdrop uniforms idle and never upload the key texture', () => {
   const bus = new MidiBus();
-  bus.update(0.016); // no press: nothing moved
+  bus.update(0.016);
   assert.equal(bus.keyTexture.version, 0);
-  bus.onPress(60, 0.9);
-  bus.update(0.016);
-  assert.ok(bus.keyTexture.version >= 1, 'the strike uploads');
-  bus.update(60); // the key decays to silence: one more upload
-  assert.ok(bus.keyTexture.version >= 2);
-  const quiet = bus.keyTexture.version;
-  bus.update(0.016);
-  bus.update(0.016);
-  assert.equal(bus.keyTexture.version, quiet, 'a settled keyboard uploads nothing');
-});
-
-test('the uniforms copy the policy state every frame', () => {
-  const bus = new MidiBus();
   bus.onPress(21, 0.3);
+  bus.onPress(60, 0.9);
   bus.onPress(108, 1.0);
   bus.setSustain(true);
+  bus.update(0.016);
   bus.update(0.25);
-  assert.equal(bus.uniforms.uEnergy.value, bus.state.energy);
-  assert.equal(bus.uniforms.uPitchBalance.value, bus.state.pitchBalance);
-  assert.equal(bus.uniforms.uSustain.value, bus.state.sustain);
+  assert.equal(bus.keyTexture.version, 0, 'key drops must not trigger texture uploads for backdrops');
+  assert.equal(bus.state.keyBytes.every((b) => b === 0), true, 'key strip remains all zeros');
+  assert.equal(bus.uniforms.uEnergy.value, 0);
+  assert.equal(bus.uniforms.uPitchBalance.value, 0.5);
+  assert.equal(bus.uniforms.uSustain.value, 0);
   assert.equal(bus.uniforms.uKeyTexture.value, bus.keyTexture);
-  assert.ok(bus.state.energy > 0);
-  assert.ok(bus.state.pitchBalance > 0.5, 'the balance leans towards the top of the keyboard');
 });
 
 test('disposing the bus disposes its texture', () => {
@@ -192,22 +181,27 @@ test('main.js feeds the bus every frame', () => {
   );
 });
 
-test('bindUniforms copies scalar MIDI state into TSL uniform nodes without breaking plain uniforms', () => {
+test('bindUniforms pins TSL uniform nodes to neutral idle values even after key drops', () => {
   const bus = new MidiBus();
   const tslUniforms = createUniforms({ keyTexture: bus.keyTexture });
+  tslUniforms.uEnergy.value = 0.8;
+  tslUniforms.uPitchBalance.value = 0.9;
+  tslUniforms.uSustain.value = 1.0;
+
   bus.onPress(21, 0.3);
   bus.onPress(108, 1.0);
   bus.setSustain(true);
   bus.update(0.25);
   bus.bindUniforms(tslUniforms);
-  assert.equal(tslUniforms.uEnergy.value, bus.state.energy);
-  assert.equal(tslUniforms.uPitchBalance.value, bus.state.pitchBalance);
-  assert.equal(tslUniforms.uSustain.value, bus.state.sustain);
+
+  assert.equal(tslUniforms.uEnergy.value, 0);
+  assert.equal(tslUniforms.uPitchBalance.value, 0.5);
+  assert.equal(tslUniforms.uSustain.value, 0);
   assert.equal(tslUniforms.uKeyTexture.value, bus.keyTexture);
-  // Plain uniforms remain intact.
-  assert.equal(bus.uniforms.uEnergy.value, bus.state.energy);
-  assert.equal(bus.uniforms.uPitchBalance.value, bus.state.pitchBalance);
-  assert.equal(bus.uniforms.uSustain.value, bus.state.sustain);
+  // Plain uniforms remain pinned to neutral idle values as well.
+  assert.equal(bus.uniforms.uEnergy.value, 0);
+  assert.equal(bus.uniforms.uPitchBalance.value, 0.5);
+  assert.equal(bus.uniforms.uSustain.value, 0);
 });
 
 test('scene.js hands the bus to the backdrop', () => {
