@@ -116,6 +116,32 @@
       <label class="toggle"><input id="loopToggle" type="checkbox" /><span>Loop</span></label>
     </section>
     <section>
+      <h2>Piano</h2>
+      <!-- Body style and lacquer/wood finish. G switches between Grand and Upright. -->
+      <div class="piano-model-row" role="group" aria-label="Piano body style">
+        <button type="button" class="btn small active" data-piano-model="grand" aria-pressed="true">Grand</button>
+        <button type="button" class="btn small" data-piano-model="upright" aria-pressed="false">Upright</button>
+      </div>
+      <div class="piano-swatches" role="group" aria-label="Piano finish">
+        <button type="button" class="piano-swatch active" data-piano-finish="ebony" aria-pressed="true"
+                aria-label="Ebony Gloss" title="Ebony Gloss" style="--swatch:#0c0c10"></button>
+        <button type="button" class="piano-swatch" data-piano-finish="white" aria-pressed="false"
+                aria-label="Pearl White" title="Pearl White" style="--swatch:#f0eee9"></button>
+        <button type="button" class="piano-swatch" data-piano-finish="walnut" aria-pressed="false"
+                aria-label="Polished Walnut" title="Polished Walnut" style="--swatch:#4a2c1a"></button>
+        <button type="button" class="piano-swatch" data-piano-finish="mahogany" aria-pressed="false"
+                aria-label="Mahogany" title="Mahogany" style="--swatch:#521b18"></button>
+        <button type="button" class="piano-swatch" data-piano-finish="oak" aria-pressed="false"
+                aria-label="Satin Oak" title="Satin Oak" style="--swatch:#b58d5c"></button>
+        <button type="button" class="piano-swatch" data-piano-finish="midnight" aria-pressed="false"
+                aria-label="Midnight Blue" title="Midnight Blue" style="--swatch:#142038"></button>
+      </div>
+      <label class="piano-colour" for="pianoColor">Colour
+        <input id="pianoColor" type="color" value="#0c0c10" aria-label="Custom colour of the piano body" />
+      </label>
+      <p class="hint hint-fine">G switches between grand and upright</p>
+    </section>
+    <section>
       <h2>Backdrop</h2>
       <!-- The ground under the piano. B cycles through the nine in order. -->
       <div class="backdrop-grid" role="group" aria-label="Backdrop under the piano">
