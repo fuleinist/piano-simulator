@@ -3,7 +3,7 @@
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
 // golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, the Milky Way,
-// a sand sea, an oil-paint flow-field, swirling night vortices, or a concert
+// a sand sea, an oil-paint flow-field, a relativistic black hole, or a concert
 // stage. Each scene also carries the colours the stage must take on, so the
 // fog, the lights and the reflections agree with the ground the piano sits over.
 //
@@ -220,25 +220,25 @@ export const BACKDROPS = {
     shadowColor: 0x0c0a12,
     sun: [24, 24, -30],
   },
-  swirl: {
-    label: 'Swirl',
-    // Nocturnal vortices: Milky Way darkness keeps the note bars clear while
-    // moonlight from the upper left balances a warm front fill on the keys.
-    fog: 0x050816,
-    key: { color: 0xb4c8ff, intensity: 2.25, pos: [-18, 22, -40] },
-    hemi: { sky: 0x465c9c, ground: 0x060916, intensity: 0.65 },
-    rim: { color: 0x6a8cff, intensity: 1.25, pos: [24, 18, 28] },
-    warm: { color: 0xffc888, intensity: 66 },
+  blackhole: {
+    label: 'Blackhole',
+    // Relativistic black hole: deep obsidian cosmos keeps falling note bars
+    // high-contrast while warm amber accretion light rims the piano silhouette.
+    fog: 0x04050c,
+    key: { color: 0xffd2a0, intensity: 2.3, pos: [14, 20, -42] },
+    hemi: { sky: 0x4e5d8c, ground: 0x0b0706, intensity: 0.62 },
+    rim: { color: 0xff9a44, intensity: 1.35, pos: [-22, 16, 28] },
+    warm: { color: 0xffb870, intensity: 64 },
     environmentIntensity: 0.52,
     background: {
-      top: 0x02040b,
-      mid: 0x0a132c,
-      bottom: 0x050816,
+      top: 0x020308,
+      mid: 0x060814,
+      bottom: 0x04050c,
       stars: true,
-      glow: { x: 0.22, y: 0.84, rx: 0.24, ry: 0.14, color: 0x9ebcff, strength: 0.34, disc: 0.018 },
+      glow: { x: 0.50, y: 0.78, rx: 0.34, ry: 0.14, color: 0xffa858, strength: 0.32, disc: 0 },
     },
     shadow: 0,
-    sun: [-18, 22, -40],
+    sun: [14, 20, -42],
   },
   stage: {
     label: 'Stage',
@@ -263,7 +263,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -416,11 +416,11 @@ export const WORLD_BUDGETS = Object.freeze({
     /** No particle systems. */
     particles: 0,
   }),
-  swirl: Object.freeze({
-    /** 3D nocturnal vortex: night sky dome and 2–3 nested twisting spiral tubes. */
-    objects: 20,
-    /** Upper bound across sky dome and high-tier nested vortex tubes. */
-    triangles: 80000,
+  blackhole: Object.freeze({
+    /** 3D black hole: sky dome, shadow sphere, photon ring, lensing arch, accretion disc, polar jets, and blackbody star shells. */
+    objects: 16,
+    /** Upper bound across sky dome, shadow sphere, accretion disc, jets, and instanced star shells at tier 0. */
+    triangles: 40000,
     /** No particle systems. */
     particles: 0,
   }),

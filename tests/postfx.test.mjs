@@ -154,7 +154,7 @@ test('PostFx logs one warning, stays off, and falls back to direct render if pip
 
 test('bright backdrop world elements register selective MRT bloomEmissive outputs without altering bloom-off mrtNode', () => {
   const u = createUniforms();
-  for (const id of ['stage', 'ocean', 'swirl', 'stars']) {
+  for (const id of ['stage', 'ocean', 'blackhole', 'stars']) {
     const world = createWorld(id, { uniforms: u });
     world.build();
     const emissiveMeshes = [];

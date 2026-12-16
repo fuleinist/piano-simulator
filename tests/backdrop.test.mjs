@@ -19,14 +19,14 @@ function worldCost(id) {
   return c;
 }
 
-const SCENES = ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
+const SCENES = ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
 
-test('the backdrop cycle runs off, clouds, ocean, beach, stars, dunes, impasto, swirl, stage and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
+test('the backdrop cycle runs off, clouds, ocean, beach, stars, dunes, impasto, blackhole, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
   let id = 'off';
   const walk = [];
   for (let i = 0; i < BACKDROP_ORDER.length; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage', 'off']);
+  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {

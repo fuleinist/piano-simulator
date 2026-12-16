@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -155,7 +155,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('swirl'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
+  assert.deepEqual(costOf('blackhole'), { fbm: 3, vnoise: 3, loops: 0, textures: 0 });
   assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
 
   // Calling twice on the same world instance must not accumulate counts.
@@ -333,18 +333,28 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(i2.objects < i0.objects && i2.triangles < i0.triangles / 3, 'impasto tier 2 reduces slabs and triangles');
   impasto.dispose();
 
-  // Swirl: tier 2 drops outer tube & lowers tube resolution, disposing replaced geometries.
-  const swirl = buildHeadlessWorld('swirl', u);
-  const sw0 = swirl.budget();
-  const sw0Geos = [];
-  swirl.group.traverse((o) => { if (o.isMesh && o.name.startsWith('swirl:tube:')) sw0Geos.push(o.geometry); });
-  let swDisposed = 0;
-  for (const g of sw0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { swDisposed += 1; orig(); }; }
-  swirl.setTier(2);
-  const sw2 = swirl.budget();
-  assert.equal(swDisposed, sw0Geos.length, 'swirl disposes replaced tube geometries on tier change');
-  assert.ok(sw2.objects < sw0.objects && sw2.triangles < sw0.triangles / 4, 'swirl tier 2 drops outer tube and triangles');
-  swirl.dispose();
+  // Blackhole: tier 2 drops polar jets & far star shell and lowers shadow/disc resolution, disposing replaced geometries.
+  const blackhole = buildHeadlessWorld('blackhole', u);
+  const bh0 = blackhole.budget();
+  const bh0Geos = new Set();
+  blackhole.group.traverse((o) => {
+    if ((o.isMesh || o.isInstancedMesh) && (
+      o.name === 'blackhole:shadow' || o.name === 'blackhole:disc' ||
+      o.name.startsWith('blackhole:jet:') || o.name.startsWith('blackhole:stars:')
+    )) {
+      bh0Geos.add(o.geometry);
+    }
+  });
+  let bhDisposed = 0;
+  for (const g of bh0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { bhDisposed += 1; orig(); }; }
+  blackhole.setTier(2);
+  const bh2 = blackhole.budget();
+  const bh2Names = [];
+  blackhole.group.traverse((o) => { if (o.name) bh2Names.push(o.name); });
+  assert.equal(bhDisposed, bh0Geos.size, 'blackhole disposes replaced tier geometries on tier change');
+  assert.ok(!bh2Names.some((n) => n.startsWith('blackhole:jet:') || n === 'blackhole:stars:far'), 'blackhole tier 2 drops jets and far star shell');
+  assert.ok(bh2.objects < bh0.objects && bh2.triangles < bh0.triangles / 3, 'blackhole tier 2 reduces objects and triangles');
+  blackhole.dispose();
 
   // Stage: tier 2 halves floor segments & haze puffs and drops outer beams, disposing replaced geometries.
   const stage = buildHeadlessWorld('stage', u);
@@ -390,7 +400,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
-    swirl: ['uEnergy', 'uSustain', 'uKeyTexture'],
+    blackhole: [],
     stage: ['uEnergy', 'uKeyTexture'],
   };
 
