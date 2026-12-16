@@ -32,27 +32,26 @@ const SKY_RADIUS = 560;
 
 // Gigantic Gargantua framing: the world's physical radii are multiplied by
 // BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The hole is
-// 100x the base size (1x = shadow radius 20, rs 7.7) and the stage (camera +
-// piano) sits 50x further from it than the base standoff (125 -> 6250). On
-// screen the shadow radius is 2000 u at ~6362 from the front camera, ~3.7x
-// the base black hole's angular size (R/d 0.31, camera well outside the
-// event horizon), with the whole shadow and photon ring inside the frame.
+// 500x the base size (1x = shadow radius 20, rs 7.7) and the stage (camera +
+// piano) sits 250x further from it than the base standoff (125 -> 31,250).
+// Shadow radius 10,000 u at ~31,362 from the front camera (R/d 0.32, camera
+// outside the event horizon).
 //
 // The stage camera's 800-unit far plane (cameraFar()) is far too short at
 // this scale, so the world raises the camera's far plane for its own render
 // pass through `renderFar` (see Backdrop._renderWorld) and restores it before
 // the stage draws.
-const BH_SCALE = 100.0;
-const BH_DISTANCE = 50.0;
+const BH_SCALE = 500.0;
+const BH_DISTANCE = 250.0;
 
 // Black hole placement in plate coordinates:
 //   plate (BH_X, 125 * BH_DISTANCE, 7) -> world (BH_X, PLATE_Y + 7, -BH_Y).
-// Right of frame: the lateral offset keeps the hole at the same right-of-
-// centre framing as the near scale. At the front preset the camera sits
-// 125 * BH_DISTANCE + 112 = 6362 behind the plane; half the frame width
-// there is 0.4142 * 16/9 * 6362 = 4684 units, so +1920 lands the centre
-// near NDC x 0.41 with the whole shadow inside the frame.
-const BH_X = 1920.0;
+// Right of frame: the lateral offset scales with the standoff and is then
+// pushed a further 20% right relative to centre. At the front preset the
+// camera sits 125 * BH_DISTANCE + 112 = 31,362 behind the plane; half the
+// frame width there is 0.4142 * 16/9 * 31,362 = 23,098 units, so +17,400
+// lands the centre near NDC x 0.75.
+const BH_X = 17400.0;
 const BH_Y = 125.0 * BH_DISTANCE;
 // Lower the hole in plate coordinates as the standoff grows so the whole
 // shadow and photon ring sit inside the front frame below the top edge.
