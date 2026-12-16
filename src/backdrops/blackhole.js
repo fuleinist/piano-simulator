@@ -33,19 +33,24 @@ const SKY_RADIUS = 560;
 // Gigantic Gargantua framing: the world's physical radii are multiplied by
 // BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The stage
 // camera's 800-unit far plane (cameraFar()) caps BH_SCALE: the disc outer
-// rim must stay inside camera z = 150 (MAX_DISTANCE) minus the far plane,
-// i.e. 125 + 150 + 148 * BH_SCALE <= 800, so BH_SCALE <= 3.55 at BH_DISTANCE 1.
-// Pushing the hole 10x farther back while growing it 100x would put the
-// camera inside the event horizon (shadow radius 2000 > camera distance 1362)
-// and past the far plane, rendering a black frame.
-const BH_SCALE = 2.6;
+// rim must stay inside the farthest orbit camera (z = 150, MAX_DISTANCE)
+// minus the far plane, i.e. 125 + 150 + 148 * BH_SCALE <= 800, so
+// BH_SCALE <= 3.55 at BH_DISTANCE 1. A 100x size at 10x distance puts the
+// camera inside the event horizon (shadow radius 2000 vs camera distance
+// 1362) and past the far plane, rendering a black frame.
+const BH_SCALE = 3.3;
 const BH_DISTANCE = 1.0;
 
 // Black hole placement in plate coordinates:
 //   plate (0, 125, 7) -> world (0, PLATE_Y + 7 = -24, -125),
 // framing the piano across front/perform/side while the wide outer accretion
 // disc sweeps cleanly beneath the keyboard in top view.
-const BH_X = 0.0;
+// Right of frame: a +X plate offset (screen right) puts the hole in the right
+// half of the front view, leaving dark sky beside the piano like the reference.
+// At the front preset the camera sits 237 behind the origin; half the frame
+// width there is 0.4142 * 16/9 * 237 = 174.5 units, so +70 lands the centre
+// near NDC x 0.40 with the whole shadow inside the frame.
+const BH_X = 70.0;
 const BH_Y = 125.0 * BH_DISTANCE;
 const BH_Z = 7.0;
 const BH_WORLD = [BH_X, PLATE_Y + BH_Z, -BH_Y];
