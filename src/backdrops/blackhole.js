@@ -31,28 +31,32 @@ import {
 const SKY_RADIUS = 560;
 
 // Gigantic Gargantua framing: the world's physical radii are multiplied by
-// BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The stage
-// camera's 800-unit far plane (cameraFar()) is too short for this world at
+// BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The hole is
+// 100x the base size (1x = shadow radius 20, rs 7.7) and the stage (camera +
+// piano) sits 50x further from it than the base standoff (125 -> 6250). On
+// screen the shadow radius is 2000 u at ~6362 from the front camera, ~3.7x
+// the base black hole's angular size (R/d 0.31, camera well outside the
+// event horizon), with the whole shadow and photon ring inside the frame.
+//
+// The stage camera's 800-unit far plane (cameraFar()) is far too short at
 // this scale, so the world raises the camera's far plane for its own render
 // pass through `renderFar` (see Backdrop._renderWorld) and restores it before
-// the stage draws. The camera must stay outside the event horizon for the
-// depth-written shadow to cull correctly (shadow radius < camera-to-hole
-// distance at every preset: 132 vs 164 at the closest, `close`).
-const BH_SCALE = 6.6;
-const BH_DISTANCE = 1.0;
+// the stage draws.
+const BH_SCALE = 100.0;
+const BH_DISTANCE = 50.0;
 
 // Black hole placement in plate coordinates:
-//   plate (0, 125, 7) -> world (0, PLATE_Y + 7 = -24, -125),
-// framing the piano across front/perform/side while the wide outer accretion
-// disc sweeps cleanly beneath the keyboard in top view.
-// Right of frame: a +X plate offset (screen right) puts the hole in the right
-// half of the front view, leaving dark sky beside the piano like the reference.
-// At the front preset the camera sits 237 behind the origin; half the frame
-// width there is 0.4142 * 16/9 * 237 = 174.5 units, so +70 lands the centre
-// near NDC x 0.40 with the whole shadow inside the frame.
-const BH_X = 70.0;
+//   plate (BH_X, 125 * BH_DISTANCE, 7) -> world (BH_X, PLATE_Y + 7, -BH_Y).
+// Right of frame: the lateral offset keeps the hole at the same right-of-
+// centre framing as the near scale. At the front preset the camera sits
+// 125 * BH_DISTANCE + 112 = 6362 behind the plane; half the frame width
+// there is 0.4142 * 16/9 * 6362 = 4684 units, so +1920 lands the centre
+// near NDC x 0.41 with the whole shadow inside the frame.
+const BH_X = 1920.0;
 const BH_Y = 125.0 * BH_DISTANCE;
-const BH_Z = 7.0;
+// Lower the hole in plate coordinates as the standoff grows so the whole
+// shadow and photon ring sit inside the front frame below the top edge.
+const BH_Z = 7.0 - 377.0;
 const BH_WORLD = [BH_X, PLATE_Y + BH_Z, -BH_Y];
 
 // Geometric scale in scene units (r_s = 7.7 => r_shadow = sqrt(27)/2 * r_s = 20.0).
@@ -65,11 +69,18 @@ const DISC_OUTER = 148.0 * BH_SCALE;
 const RENDER_FAR = Math.ceil((BH_Y + DISC_OUTER + 150) * 1.15 / 100) * 100;
 const KERR_SPIN = 0.65;
 const FLOW_SPEED = 4.6;
+// On-screen orbital tempo: physical Keplerian omega falls as 1/BH_SCALE, so
+// the disc would look frozen at large scale. Multiply angular rates by the
+// size ratio (SHADOW_RADIUS / 20) to keep physical ratios, then by this
+// constant so the orbit is clearly visible in a few seconds at any scale.
+const ORBIT_TEMPO = 8.0;
+const ORBITAL_RATE = BH_SCALE * ORBIT_TEMPO;
+const RING_ORBIT_PERIOD_S = 5.0;
 const RING_PLANE_SIZE = SHADOW_RADIUS * 5.2;
 const LENS_RADIUS = SHADOW_RADIUS * 3.1;
-const JET_LENGTH = 118.0;
-const JET_BASE_R = 1.6;
-const JET_TIP_R = 9.5;
+const JET_LENGTH = 118.0 * BH_SCALE;
+const JET_BASE_R = 1.6 * BH_SCALE;
+const JET_TIP_R = 9.5 * BH_SCALE;
 
 // Cinematic tilted equatorial frame: tilted slightly toward the viewer around
 // world X so the disc opens into a dramatic ellipse, with a gentle roll around Z.
@@ -270,6 +281,17 @@ function buildPhotonRingFragment(ctx, u, vUvNode = uv()) {
   const shimmerNoise = ctx.vnoise(vec2(az.mul(9.0).sub(u.uTime.mul(0.24)), float(0.35).add(u.uTime.mul(0.08))));
   const shimmer = float(0.76).add(shimmerNoise.mul(0.48));
 
+  // Orbiting hot spots: the lensed images of clumps orbiting at the photon
+  // orbit circle the ring, with slight period differences between the 1x, 2x
+  // and higher-order images (Beaming + lensing make them brighten and dim).
+  const phi = az.mul(6.2831853);
+  const orbitPhase = u.uTime.mul(6.2831853 / RING_ORBIT_PERIOD_S);
+  const knotA = exp(cos(phi.sub(orbitPhase)).sub(1.0).mul(9.0));
+  const knotB = exp(cos(phi.sub(orbitPhase.add(2.35))).sub(1.0).mul(15.0)).mul(0.72);
+  const knotC = exp(cos(phi.sub(orbitPhase.mul(0.71).sub(4.1))).sub(1.0).mul(12.0)).mul(0.5);
+  const knots = knotA.add(knotB).add(knotC);
+  const orbiting = float(0.55).add(knots.mul(0.85));
+
   const rPh = float(SHADOW_RADIUS * 1.03);
   const ringDelta = d.sub(rPh).div(SHADOW_RADIUS * 0.042);
   const ring = exp(ringDelta.mul(ringDelta).negate());
@@ -281,7 +303,7 @@ function buildPhotonRingFragment(ctx, u, vUvNode = uv()) {
   const einstein = exp(einsteinDelta.mul(einsteinDelta).negate()).mul(0.085);
   const edgeFade = float(1.0).sub(smoothstep(RING_PLANE_SIZE * 0.36, RING_PLANE_SIZE * 0.49, d));
 
-  const strength = ring.mul(1.75).add(halo).add(einstein).mul(shimmer).mul(edgeFade);
+  const strength = ring.mul(1.75).add(halo).add(einstein).mul(shimmer).mul(orbiting).mul(edgeFade);
   const ringLin = mix(vec3(1.15, 0.68, 0.28), vec3(1.85, 1.78, 1.68), ring).mul(strength);
   const cBase = toSRGB(toneFit(ringLin, u.uExposure));
   return vec4(cBase, clamp(strength, 0.0, 1.0));
@@ -310,10 +332,17 @@ function createPhotonRingMaterial(u) {
   })();
   mat.colorNode = Fn(() => buildPhotonRingFragment(createContext(u, false), u, vUv))();
   setBloomEmissive(mat, Fn(() => {
-    const d = length(vUv.sub(0.5)).mul(RING_PLANE_SIZE);
+    const p = vUv.sub(0.5);
+    const d = length(p).mul(RING_PLANE_SIZE);
     const rPh = float(SHADOW_RADIUS * 1.03);
     const delta = d.sub(rPh).div(SHADOW_RADIUS * 0.055);
-    const g = exp(delta.mul(delta).negate()).mul(2.1);
+    const phi = atan(p.y, p.x);
+    const orbitPhase = u.uTime.mul(6.2831853 / RING_ORBIT_PERIOD_S);
+    const knotA = exp(cos(phi.sub(orbitPhase)).sub(1.0).mul(9.0));
+    const knotB = exp(cos(phi.sub(orbitPhase.add(2.35))).sub(1.0).mul(15.0)).mul(0.72);
+    const knotC = exp(cos(phi.sub(orbitPhase.mul(0.71).sub(4.1))).sub(1.0).mul(12.0)).mul(0.5);
+    const orbiting = float(0.55).add(knotA.add(knotB).add(knotC).mul(0.85));
+    const g = exp(delta.mul(delta).negate()).mul(2.1).mul(orbiting);
     return vec4(vec3(1.0, 0.80, 0.46).mul(g), clamp(g, 0.0, 1.0));
   })());
   return mat;
@@ -351,10 +380,17 @@ function buildLensArchFragment(ctx, u, vUvNode = uv(), vViewSin = float(0.25)) {
     .add(vec2(archT.mul(3.2).sub(u.uTime.mul(0.18)), float(2.1)));
   const n = ctx.fbm(flowP);
 
+  // Orbiting hot spots: lensed images of clumps circling the photon orbit
+  // travel the ring, brightening and dimming the arches as they pass.
+  const orbitPhase = u.uTime.mul(6.2831853 / RING_ORBIT_PERIOD_S);
+  const archKnot = exp(cos(az.sub(orbitPhase)).sub(1.0).mul(2.4)).mul(0.95)
+    .add(exp(cos(az.sub(orbitPhase.add(2.35))).sub(1.0).mul(3.6)).mul(0.55));
+  const archOrbit = float(0.42).add(archKnot.mul(0.95));
+
   // Subtle Doppler asymmetry matching the approaching/receding sides of the equatorial disc.
   const sideBias = clamp(float(1.0).sub(p.x.div(LENS_RADIUS).mul(0.45)), 0.62, 1.42);
   const heat = clamp(float(1.0).sub(archT).mul(0.88).add(n.sub(0.42).mul(0.45)), 0.0, 1.0);
-  const density = radialBand.mul(polarFade).mul(poleWeight).mul(float(0.42).add(n.mul(0.75)));
+  const density = radialBand.mul(polarFade).mul(poleWeight).mul(float(0.42).add(n.mul(0.75))).mul(archOrbit).mul(1.15);
   const archLin = plasmaColor(heat).mul(density).mul(sideBias).mul(0.92);
 
   const cBase = toSRGB(toneFit(archLin, u.uExposure));
@@ -481,6 +517,11 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const theta = vDisc.y;
   const rNorm = clamp(vDisc.z, 0.0, 1.0);
   const t = u.uTime;
+  // Orbital clock: physical omega falls as 1/BH_SCALE, so advance the orbital
+  // phase on a clock scaled by the size ratio and the orbital tempo. The
+  // Keplerian shear ratios stay physical at every scale; the flow-map rewind
+  // stays on the real clock so its winding per cycle matches the base tuning.
+  const tOrb = t.mul(float(ORBITAL_RATE));
 
   // Keplerian angular velocity + Kerr Lense-Thirring frame dragging (M = rs / 2).
   const M = float(0.5 * RS);
@@ -490,11 +531,12 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const rRef = float(DISC_INNER + (DISC_OUTER - DISC_INNER) * 0.26);
   const rRef3 = rRef.mul(rRef).mul(rRef);
   const omegaRef = sqrt(M.div(rRef3)).add(float(KERR_SPIN * 2.0).mul(M).mul(M).div(rRef3));
-  const rigid = omegaRef.mul(t).mul(FLOW_SPEED);
-  const shear = omega.sub(omegaRef).mul(FLOW_SPEED);
+  const rigid = omegaRef.mul(tOrb).mul(FLOW_SPEED);
+  const shear = omega.sub(omegaRef).mul(FLOW_SPEED).mul(float(ORBITAL_RATE));
 
   // Two half-offset shear phases cross-faded flow-map style (prevents spiral wind-up).
-  const cycle = float(36.0);
+  // Cycle length is real seconds while the angular phase runs on the orbit clock.
+  const cycle = float(36.0 / ORBIT_TEMPO);
   const cy = t.div(cycle);
   const offsetA = fract(cy).sub(0.5).mul(cycle);
   const offsetB = fract(cy.add(0.5)).sub(0.5).mul(cycle);
@@ -529,17 +571,26 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const camDist = length(cameraPosition.sub(positionWorld));
   const nearFade = smoothstep(6.0, 48.0, camDist);
 
-  // Concentric shear filaments + turbulent plasma density.
-  const bands = sin(rNorm.mul(26.0).add(plasma.mul(5.5)).add(t.mul(0.65))).mul(0.16).add(0.84);
-  const density = clamp(radialEnv.mul(float(0.45).add(plasma.mul(0.85))).mul(bands), 0.0, 1.0).mul(nearFade);
-  const heat = clamp(float(1.0).sub(rNorm).mul(0.82).add(plasma.sub(0.36).mul(0.46)), 0.0, 1.0);
-  const col = plasmaColor(heat).toVar();
-
   // Orbiting hot-spot magnetic flare riding just outside the inner ISCO edge.
   const spotR = DISC_INNER * 1.18;
   const spotOmega = Math.sqrt((0.5 * RS) / (spotR * spotR * spotR))
     + (KERR_SPIN * 2.0 * 0.25 * RS * RS) / (spotR * spotR * spotR);
-  const spotAngle = fract(theta.sub(t.mul(spotOmega * FLOW_SPEED)).div(6.2831853).add(0.5)).sub(0.5);
+
+  // Orbiting hot clump near the inner rim: the ISCO edge carries a bright arc
+  // that travels around with the flow (same Keplerian rate as the spot).
+  const rimPhase = theta.sub(tOrb.mul(spotOmega * FLOW_SPEED));
+  const rimKnot = exp(cos(rimPhase).sub(1.0).mul(3.2));
+  const rimBoost = float(0.72).add(rimKnot.mul(0.75));
+  const rimWeight = smoothstep(0.42, 0.06, rNorm);
+
+  // Concentric shear filaments + turbulent plasma density.
+  const bands = sin(rNorm.mul(26.0).add(plasma.mul(5.5)).add(t.mul(0.65))).mul(0.16).add(0.84);
+  const density = clamp(radialEnv.mul(float(0.45).add(plasma.mul(0.85))).mul(bands), 0.0, 1.0)
+    .mul(nearFade).mul(mix(float(1.0), rimBoost, rimWeight));
+  const heat = clamp(float(1.0).sub(rNorm).mul(0.82).add(plasma.sub(0.36).mul(0.46)), 0.0, 1.0);
+  const col = plasmaColor(heat).toVar();
+
+  const spotAngle = fract(theta.sub(tOrb.mul(spotOmega * FLOW_SPEED)).div(6.2831853).add(0.5)).sub(0.5);
   const spotRad = r.sub(spotR).div(SHADOW_RADIUS * 0.34);
   const spotPulse = sin(t.mul(1.3)).mul(0.28).add(0.72);
   const spot = exp(spotAngle.div(0.055).mul(spotAngle.div(0.055)).add(spotRad.mul(spotRad)).negate())
@@ -716,6 +767,10 @@ function createStarShellMaterial(u) {
 }
 
 function createStarShellMesh(spec, count, shellIndex, material) {
+  // Star shells sit behind the hole at the base scale; scale their radii and
+  // sprite sizes with the standoff so they stay a distant backdrop (not
+  // foreground specks over the shadow) at any BH_DISTANCE.
+  const starDist = BH_DISTANCE;
   const geo = new THREE.PlaneGeometry(1, 1);
   const posArr = new Float32Array(count * 4);
   const colArr = new Float32Array(count * 3);
@@ -736,8 +791,8 @@ function createStarShellMesh(spec, count, shellIndex, material) {
     const dy = Math.sin(a) * rxy;
     const dz = z;
 
-    const radius = spec.rMin + rand() * (spec.rMax - spec.rMin);
-    const size = spec.sMin + Math.pow(rand(), 2.2) * (spec.sMax - spec.sMin);
+    const radius = (spec.rMin + rand() * (spec.rMax - spec.rMin)) * starDist;
+    const size = (spec.sMin + Math.pow(rand(), 2.2) * (spec.sMax - spec.sMin)) * starDist;
     const bright = spec.bMin + Math.pow(rand(), 1.8) * (spec.bMax - spec.bMin);
     const kelvin = 2500 + Math.pow(rand(), 2.5) * 22500;
     const [cr, cg, cb] = blackbodyColor(kelvin);
