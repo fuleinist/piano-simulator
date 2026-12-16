@@ -30,20 +30,31 @@ import {
 
 const SKY_RADIUS = 560;
 
+// Gigantic Gargantua framing: the world's physical radii are multiplied by
+// BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The stage
+// camera's 800-unit far plane (cameraFar()) caps BH_SCALE: the disc outer
+// rim must stay inside camera z = 150 (MAX_DISTANCE) minus the far plane,
+// i.e. 125 + 150 + 148 * BH_SCALE <= 800, so BH_SCALE <= 3.55 at BH_DISTANCE 1.
+// Pushing the hole 10x farther back while growing it 100x would put the
+// camera inside the event horizon (shadow radius 2000 > camera distance 1362)
+// and past the far plane, rendering a black frame.
+const BH_SCALE = 2.6;
+const BH_DISTANCE = 1.0;
+
 // Black hole placement in plate coordinates:
 //   plate (0, 125, 7) -> world (0, PLATE_Y + 7 = -24, -125),
 // framing the piano across front/perform/side while the wide outer accretion
 // disc sweeps cleanly beneath the keyboard in top view.
 const BH_X = 0.0;
-const BH_Y = 125.0;
+const BH_Y = 125.0 * BH_DISTANCE;
 const BH_Z = 7.0;
 const BH_WORLD = [BH_X, PLATE_Y + BH_Z, -BH_Y];
 
 // Geometric scale in scene units (r_s = 7.7 => r_shadow = sqrt(27)/2 * r_s = 20.0).
-const RS = 7.7;
+const RS = 7.7 * BH_SCALE;
 const SHADOW_RADIUS = (Math.sqrt(27) / 2) * RS;
 const DISC_INNER = SHADOW_RADIUS * 1.19; // clamped outside shadow to avoid z-fighting
-const DISC_OUTER = 148.0;
+const DISC_OUTER = 148.0 * BH_SCALE;
 const KERR_SPIN = 0.65;
 const FLOW_SPEED = 4.6;
 const RING_PLANE_SIZE = SHADOW_RADIUS * 5.2;
