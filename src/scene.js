@@ -7,7 +7,7 @@ import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
-import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, cameraFar } from './backdroppolicy.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
 
@@ -154,7 +154,7 @@ export class Scene {
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     const c = key.shadow.camera;
-    c.left = -38; c.right = 38; c.top = 28; c.bottom = -28; c.near = 1; c.far = 150;
+    c.left = -44; c.right = 44; c.top = 34; c.bottom = -34; c.near = 1; c.far = 160;
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
     key.shadow.radius = 4;
@@ -177,7 +177,7 @@ export class Scene {
       new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.55, metalness: 0.25 })
     );
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -1.7;
+    floor.position.y = PLATE_Y;
     floor.receiveShadow = true;
     this.scene.add(floor);
     this._floorMesh = floor;

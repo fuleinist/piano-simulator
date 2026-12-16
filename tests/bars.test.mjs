@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
-import { Bars, PPS, MIN_LEN, barLengths } from '../src/bars.js';
+import { Bars, PPS, MIN_LEN, BAR_RENDER_ORDER, barLengths } from '../src/bars.js';
 
 const note = (midi, time, duration) => ({
   midi, time, duration, velocity: 0.7, hand: 'R',
@@ -80,4 +80,16 @@ test('a long note still draws its own length when the key stays free', () => {
   const spans = spansAt([note(60, 5, 3)], 4.9);
   assert.equal(spans.length, 1);
   assert.ok(Math.abs(spans[0].len - 3 * PPS) < 1e-6);
+});
+
+test('note bars draw as a foreground overlay over the piano body', () => {
+  const bars = new Bars(new THREE.Scene());
+  bars.load([note(60, 1, 0.5)], { damper: [[0.5, 1.5]] });
+  bars.update(0.8);
+  assert.equal(bars.mesh.material.depthTest, false);
+  assert.equal(bars.mesh.material.depthWrite, false);
+  assert.equal(bars.mesh.renderOrder, BAR_RENDER_ORDER);
+  assert.equal(bars.pedalMesh.material.depthTest, false);
+  assert.equal(bars.pedalMesh.material.depthWrite, false);
+  assert.equal(bars.pedalMesh.renderOrder, BAR_RENDER_ORDER);
 });

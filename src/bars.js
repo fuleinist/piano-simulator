@@ -32,6 +32,12 @@ const PEDAL_W = 0.44;
 const PEDAL_THICK = 0.07;
 const PEDAL_Y = 0.98; // above the nameboard, below the bars
 
+// Render note bars, pedal bars, and lane guides as a foreground overlay above
+// the piano body (including the upright upper cabinet) and below key labels
+// (renderOrder 15..16) and key press FX (18..21).
+const GUIDE_RENDER_ORDER = 10;
+export const BAR_RENDER_ORDER = 12;
+
 const COLORS = {
   L: new THREE.Color(0x2f9dff),
   R: new THREE.Color(0xffab2e),
@@ -101,10 +107,18 @@ export class Bars {
   _landingStrip() {
     const strip = new THREE.Mesh(
       new THREE.PlaneGeometry(BOARD_W + 2, 0.16),
-      new THREE.MeshBasicMaterial({ color: 0x2a3550, transparent: true, opacity: 0.5, toneMapped: false })
+      new THREE.MeshBasicMaterial({
+        color: 0x2a3550,
+        transparent: true,
+        opacity: 0.5,
+        toneMapped: false,
+        depthTest: false,
+        depthWrite: false,
+      })
     );
     strip.rotation.x = -Math.PI / 2;
     strip.position.set(0, 0.56, BAR_END_Z);
+    strip.renderOrder = GUIDE_RENDER_ORDER;
     this.group.add(strip);
   }
 
@@ -134,10 +148,16 @@ export class Bars {
     for (const d of this.data) d.imp = importance(d, this.velMin, this.velMax);
 
     const geo = new RoundedBoxGeometry(1, 1, 1, 2, 0.12);
-    const mat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
     this.mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, this.data.length));
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = BAR_RENDER_ORDER;
     this.group.add(this.mesh);
 
     this._loadPedals(pedals);
@@ -162,10 +182,16 @@ export class Bars {
     if (!this.pedalSpans.length) return;
 
     const geo = new RoundedBoxGeometry(1, 1, 1, 2, 0.06);
-    const mat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
     this.pedalMesh = new THREE.InstancedMesh(geo, mat, this.pedalSpans.length);
     this.pedalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.pedalMesh.frustumCulled = false;
+    this.pedalMesh.renderOrder = BAR_RENDER_ORDER;
     this.pedalGroup.add(this.pedalMesh);
   }
 
@@ -174,11 +200,12 @@ export class Bars {
     const rail = new THREE.Mesh(
       new THREE.PlaneGeometry(PEDAL_W * 2.4, RUNWAY),
       new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity: 0.1, toneMapped: false, depthWrite: false,
+        color, transparent: true, opacity: 0.1, toneMapped: false, depthTest: false, depthWrite: false,
       })
     );
     rail.rotation.x = -Math.PI / 2;
     rail.position.set(x, PEDAL_Y - 0.04, BAR_END_Z - RUNWAY / 2);
+    rail.renderOrder = GUIDE_RENDER_ORDER;
     this.pedalGroup.add(rail);
   }
 

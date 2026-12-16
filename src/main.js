@@ -20,6 +20,7 @@ import { musicBox, upcomingSpan } from './framing.js';
 import { knobToSpeed, formatSpeed } from './speed.js';
 import { KeyFx } from './fx.js';
 import { KeyLabels } from './keylabels.js';
+import { cyclePianoModel } from './pianopolicy.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
@@ -452,6 +453,40 @@ document.querySelectorAll('[data-orbit]').forEach((b) => {
 $('zoomIn').addEventListener('click', () => scene.zoomBy(0.8));
 $('zoomOut').addEventListener('click', () => scene.zoomBy(1.25));
 
+// --- Piano style & finish -------------------------------------------------
+const pianoColour = $('pianoColor');
+function syncPianoUI() {
+  const st = piano.state();
+  document.querySelectorAll('[data-piano-model]').forEach((b) => {
+    const on = b.dataset.pianoModel === st.model;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('[data-piano-finish]').forEach((b) => {
+    const on = b.dataset.pianoFinish === st.finish;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  if (pianoColour) pianoColour.value = st.color;
+}
+document.querySelectorAll('[data-piano-model]').forEach((b) => {
+  b.addEventListener('click', () => {
+    piano.setModel(b.dataset.pianoModel);
+    syncPianoUI();
+  });
+});
+document.querySelectorAll('[data-piano-finish]').forEach((b) => {
+  b.addEventListener('click', () => {
+    piano.setFinish(b.dataset.pianoFinish);
+    syncPianoUI();
+  });
+});
+pianoColour.addEventListener('input', (e) => {
+  if (piano.setBodyColor(e.target.value)) syncPianoUI();
+  else e.target.value = piano.state().color;
+});
+syncPianoUI();
+
 // --- Key FX ---------------------------------------------------------------
 // The effect on a pressed key. One row of buttons, a colour, and the F key
 // cycles through the effects. Each effect keeps its own colour, so the picker
@@ -530,6 +565,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyP': $('pedalsToggle').checked = !$('pedalsToggle').checked; bars.setPedalsVisible($('pedalsToggle').checked); break;
     case 'KeyK': $('labelsToggle').checked = !$('labelsToggle').checked; keyLabels.setVisible($('labelsToggle').checked); break;
     case 'KeyB': scene.backdrop.cycle(); setBackdrop(scene.backdrop.id); break;
+    case 'KeyG': piano.setModel(cyclePianoModel(piano.state().model)); syncPianoUI(); break;
     case 'KeyF': setFx(fx.settings.cycle()); break;
     case 'KeyR': preview.clear(); recorder.toggle(); break;
     case 'Digit1': scene.setPreset('top'); break;
@@ -588,6 +624,9 @@ const clock = new THREE.Clock();
 // covers the one tick a second that a hidden tab allows a timer.
 setInterval(() => player.pump(), 250);
 
+// Pre-allocated pedal input scratch so the frame loop allocates nothing.
+const pedalInput = { unaCorda: false, sostenuto: false, damper: false };
+
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   player.update(dt);
@@ -597,14 +636,18 @@ function frame() {
   const fit = recorder.recording ? fitBoxes() : { box: null, hold: null };
   scene.setFitBox(fit.box, fit.hold);
   scene.update(dt);
+  // The damper pedal lifts the dampers, so the bus slows the keys' decay
+  // while it is down. The same reading drives the 3D pedals and label below.
+  const down = player.pedalState.active();
+  pedalInput.unaCorda = down.includes('soft');
+  pedalInput.sostenuto = down.includes('sostenuto');
+  pedalInput.damper = down.includes('damper');
+  piano.setPedals(pedalInput);
   piano.update(dt);
   // The point size comes from the camera and the drawing buffer this frame.
   fx.update(dt, scene.camera, scene.renderer);
   score.update(player.time);
   keyLabels.update(player.time);
-  // The damper pedal lifts the dampers, so the bus slows the keys' decay
-  // while it is down. The same reading feeds the pedal label below.
-  const down = player.pedalState.active();
   scene.midiBus.setSustain(down.includes('damper'));
   scene.midiBus.update(dt);
   // A recording needs the backdrop on every frame, not at the phone cadence.

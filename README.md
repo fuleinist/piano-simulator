@@ -8,8 +8,16 @@ A browser piano visualizer for practice and video recording. It loads a MIDI fil
 
 ## Features
 
-### Full 88-key keyboard
-The keyboard spans A0 to C8. It holds 52 white keys and 36 black keys. Each key uses the correct width and offset. A key dips when a note sounds and glows in the color of its hand. The case, nameboard, and grand rim frame the keys.
+### Full 88-key keyboard and 3D piano
+The keyboard spans A0 to C8. It holds 52 white keys and 36 black keys. Each key uses the correct width and offset, with beveled white-key overhang lips, tapered satin-ebony black keys, and a crimson backrail felt strip. A key dips when a note sounds and glows in the color of its hand.
+
+Two procedural 3D piano bodies are available in the **Piano** panel: **Grand** (raised open beveled S-curved top lid hinged along the bass spine with a dark-wood underside, treble prop stick, brass spine hinges, raised upright music desk and ledge, bentwood rim, exposed Sitka spruce soundboard, cast-iron harp, instanced strings, tuning pins, hammers, tapered legs, and a 3-pedal lyre) and **Upright** (full lower and upper vertical paneled cabinet, narrow music desk ledge, beveled overhanging top lid, brass hinges, toe-block console legs, and 3 recessed pedals). Six curated finishes (**Ebony Gloss**, **Pearl White**, **Polished Walnut**, **Mahogany**, **Satin Oak**, **Midnight Blue**) and a custom body colour picker update the case material live without stalling playback. Both models animate all three brass pedals from the piece's MIDI pedal state, and the falling note bars render as a foreground overlay so they stay unobstructed across all five camera presets. Press `G` to switch between Grand and Upright.
+
+| Concert Grand (Ebony Gloss) | Upright (Polished Walnut) |
+|---|---|
+| ![Concert Grand piano in ebony gloss](docs/screenshots/piano-grand.png) | ![Upright piano in polished walnut](docs/screenshots/piano-upright.png) |
+
+![Seven piano body finishes](docs/screenshots/piano-finishes.png)
 
 ### Flowing note bars
 Each note draws a bar that travels in depth. The bar starts on the grand rim far behind the keyboard and slides toward the keys. This far-to-near motion reads clearly from the default overhead view. The bar fades out just behind the keyboard, before it reaches the keys. The key glow marks the actual strike.
@@ -84,7 +92,7 @@ The picker is a searchable combobox. Type part of a title or a composer to filte
 
 The keyboard drives the picker: the arrow keys move through the list, Home and End jump to either end, Enter loads the highlighted piece, and Escape closes the list and restores the current piece. Selecting the piece that is already loaded restarts it from the beginning.
 
-No keyboard shortcut fires while the picker has focus, so Space, `L`, `P`, `R` and `1`–`5` type into the search field instead of changing the view or the transport.
+No keyboard shortcut fires while the picker has focus, so Space, `G`, `L`, `P`, `R` and `1`–`5` type into the search field instead of changing the view or the transport.
 
 ### My MIDI files
 
@@ -307,6 +315,8 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | Key labels | Show a note letter and a finger-number badge on each sounding key. Press K to toggle them. |
 | View buttons | Switch between top, perform, front, side, and close views. |
+| Piano model buttons | Switch live between Concert Grand and Upright bodies. Press G to toggle between them. |
+| Piano finish swatches & colour | Pick one of six lacquer or wood-grain finishes, or choose any custom body colour. |
 | Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, stars, dunes, impasto, swirl, or stage. Press B to cycle through them. |
 | Key FX buttons | Pick the effect on a struck key: off, fire, sparkle, lighting, oil painting, or quantum. Press F to cycle through them. |
 | FX colour | Set the main colour of the current effect. |
@@ -340,7 +350,9 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | `src/backdroppolicy.js` | The backdrop scenes with their colours, the plate's depth and size, the camera's far plane, the wind, the sky's turn, the quality tiers, and the tier step. No Three.js import. |
 | `src/backdropglsl.js` | The backdrop shaders, as strings. No import. |
 | `src/backdrop.js` | The offscreen target, the ground plane, the cross-fade quad, the shadow layer, and the tier clock. |
-| `src/piano.js` | The keyboard, the keys, and the press animation. |
+| `src/pianopolicy.js` | Piano body models, finish presets, hex colour normalisation, pure geometry proportions, and budget ceilings. No Three.js import. |
+| `src/piano.js` | Procedural 3D piano controller: 88-key assembly, live Grand/Upright body switching, finish/colour updates, live 3-pedal animation, and disposal. |
+| `src/piano/` | Procedural piano helpers: PBR material and CanvasTexture generators (`materials.js`), key profiles and shared keybed (`keys.js`), Concert Grand body (`grand.js`), and Upright body (`upright.js`). |
 | `src/bars.js` | The depth-travelling note bars and the pedal lanes. |
 | `src/fxpolicy.js` | The key press effects: the effect cycle, the colours, the size scale, the 3D descriptors of a strike and of a bridge, and the strike light. No Three.js import. |
 | `src/fx.js` | The effect draw layer: the instanced 3D meshes, the TSL node materials, the key-top glows, the bridges, and the light pool. |
@@ -376,7 +388,7 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 npm test
 ```
 
-`npm test` runs twenty-six unit suites and the smoke test. The speed test checks the knob mapping: 1.00x at the centre, 0.10x and 2.00x at the ends, a steady step on each half, and the label format. The backdrop test checks the scene table, the horizon rule, the plate's depth and size against the camera's far plane, the sky's horizon share, the wind and the sky's turn, the tier choice per device, the tier step on frame time, the target size, the draw cadence, and the shader structure. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. It also checks that the speed knob spans a symmetric track and that a drag changes the tempo once, when the drag ends. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 21 MIDIs, and runs the fingering engine on all 21 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 21 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 21 pieces pass.
+`npm test` runs twenty-seven unit suites and the smoke test. The piano test checks the pure piano policy, finish presets, colour normalisation, white/black key profiles, headless Grand and Upright builds, triangle and draw-call budgets, Grand open-lid, prop-stick, and music-desk bounds, Upright upper-cabinet bounds, note-bar overlay rendering, live model/finish/colour/pedal updates, WGSL material compilation, and idempotent disposal. The speed test checks the knob mapping: 1.00x at the centre, 0.10x and 2.00x at the ends, a steady step on each half, and the label format. The backdrop test checks the scene table, the horizon rule, the plate's depth and size against the camera's far plane, the sky's horizon share, the wind and the sky's turn, the tier choice per device, the tier step on frame time, the target size, the draw cadence, and the shader structure. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. It also checks that the speed knob spans a symmetric track and that a drag changes the tempo once, when the drag ends. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 21 MIDIs, and runs the fingering engine on all 21 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 21 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 21 pieces pass.
 
 `node tools/key-report.mjs` holds a second reader for the key signature. It walks the MIDI chunks itself, takes the meta event as a signed byte pair, and pairs the note events from the running status. It then checks the sheet against that read. All 14 pieces that name a key pass.
 

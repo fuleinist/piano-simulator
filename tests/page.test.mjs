@@ -432,3 +432,43 @@ test('the key labels have a toggle, a key to hide them, and a frame update', () 
   assert.match(main, /case 'KeyK':[^\n]*labelsToggle[^\n]*keyLabels\.setVisible/, 'K does not toggle the labels');
   assert.match(main, /window\.__piano = \{[^}]*\bkeyLabels\b/, '__piano does not expose keyLabels');
 });
+
+test('the piano section has model buttons, finish swatches, custom colour picker, G shortcut, and live pedals', () => {
+  const models = [...html.matchAll(/<button\b[^>]*\bdata-piano-model="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  assert.deepEqual(models, ['grand', 'upright'], 'index.html needs grand and upright model buttons');
+  for (const m of html.matchAll(/<button\b[^>]*\bdata-piano-model="[^"]+"[^>]*>/g)) {
+    assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'every model button must announce aria-pressed');
+  }
+  assert.equal(attr(html.match(/<button\b[^>]*\bdata-piano-model="grand"[^>]*>/)[0], 'aria-pressed'), 'true',
+    'grand is the default piano model');
+
+  const finishes = [...html.matchAll(/<button\b[^>]*\bdata-piano-finish="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  assert.deepEqual(finishes, ['ebony', 'white', 'walnut', 'mahogany', 'oak', 'midnight'],
+    'one finish swatch per curated piano finish');
+  for (const m of html.matchAll(/<button\b[^>]*\bdata-piano-finish="[^"]+"[^>]*>/g)) {
+    assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'every finish swatch must announce aria-pressed');
+    assert.ok(attr(m[0], 'aria-label'), 'every finish swatch needs an accessible label');
+  }
+
+  const colour = html.match(/<input\b[^>]*\bid="pianoColor"[^>]*>/);
+  assert.ok(colour, 'index.html carries no #pianoColor input');
+  assert.equal(attr(colour[0], 'type'), 'color', '#pianoColor must be a colour input');
+  assert.match(attr(colour[0], 'value') || '', /^#[0-9a-f]{6}$/, '#pianoColor needs a 6-digit hex value');
+
+  assert.match(css, /\.piano-model-row\s*\{/, 'no .piano-model-row rule in styles.css');
+  assert.match(css, /\.piano-swatches\s*\{/, 'no .piano-swatches rule in styles.css');
+  assert.match(css, /\.piano-swatch\s*\{/, 'no .piano-swatch rule in styles.css');
+
+  const main = read('src/main.js');
+  assert.match(main, /\[data-piano-model\]/, 'main.js does not wire the piano model buttons');
+  assert.match(main, /\[data-piano-finish\]/, 'main.js does not wire the piano finish swatches');
+  assert.match(main, /pianoColor/, 'main.js does not wire #pianoColor');
+  assert.match(main, /case 'KeyG':[^\n]*cyclePianoModel/, 'G does not cycle the piano model');
+  assert.match(main, /piano\.setPedals\(/, 'main.js never drives the 3D piano pedals from pedalState');
+  assert.match(main, /window\.__piano = \{[^}]*\bpiano\b/, '__piano does not expose piano');
+
+  // Procedural piano modules must never use GLSL ShaderMaterial.
+  for (const rel of ['src/piano.js', 'src/piano/materials.js', 'src/piano/keys.js', 'src/piano/grand.js', 'src/piano/upright.js']) {
+    assert.doesNotMatch(read(rel), /\bShaderMaterial\b/, `${rel} must not use ShaderMaterial`);
+  }
+});
