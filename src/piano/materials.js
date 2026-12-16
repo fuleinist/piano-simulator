@@ -252,8 +252,8 @@ export function createPianoMaterials() {
   });
 
   const hammerFelt = new THREE.MeshStandardMaterial({
-    color: 0xede8dc,
-    roughness: 0.92,
+    color: 0x9a9182,
+    roughness: 0.95,
     metalness: 0.0,
   });
 

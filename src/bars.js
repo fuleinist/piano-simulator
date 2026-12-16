@@ -22,11 +22,11 @@ export const MIN_LEN = 0.12;
 const SAME_ONSET = 1e-4;
 
 // The pedal lane runs beside the keys, outside the left end of the keyboard
-// and clear of the case, so no part of the rail hides inside the cheek. Each
-// pedal that the piece uses gets one rail, and the rail holds the spans where
-// that pedal is down. A span rides in with the note bars, so the pedal reaches
-// the strike line at the moment its press sounds.
-const PEDAL_X0 = X_MIN - 2.2;
+// and clear of the full-width case, so no part of the rail hides inside the
+// cheek or upright lid overhang. Each pedal that the piece uses gets one rail,
+// and the rail holds the spans where that pedal is down. A span rides in with
+// the note bars, so the pedal reaches the strike line at the moment its press sounds.
+export const PEDAL_X0 = X_MIN - 8.2;
 const PEDAL_GAP = 0.62;
 const PEDAL_W = 0.44;
 const PEDAL_THICK = 0.07;
