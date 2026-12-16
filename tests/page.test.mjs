@@ -413,3 +413,22 @@ test('main is the only branch that deploys, and it deploys only a tested build',
   assert.match(workflow, /secrets\.CLOUDFLARE_API_TOKEN/);
   assert.match(workflow, /secrets\.CLOUDFLARE_ACCOUNT_ID/);
 });
+
+test('the key labels have a toggle, a key to hide them, and a frame update', () => {
+  const toggle = html.match(/<input\b[^>]*\bid="labelsToggle"[^>]*>/);
+  assert.ok(toggle, 'index.html carries no #labelsToggle checkbox');
+  assert.equal(attr(toggle[0], 'type'), 'checkbox', 'the label control is not a checkbox');
+  assert.match(html, /id="labelsToggle"[^>]*\/><span>Key labels<\/span>/, 'the toggle needs a label');
+  assert.match(toggle[0], /\bchecked\b/, 'the toggle starts checked');
+
+  const main = read('src/main.js');
+  assert.match(main, /import \{ KeyLabels \} from '\.\/keylabels\.js';/, 'main.js does not import KeyLabels');
+  assert.match(main, /new KeyLabels\(scene\.scene\)/, 'main.js never builds the label overlay');
+  assert.match(main, /player\.onLoad = \(p\) => \{[\s\S]*?keyLabels\.load\(p\.notes\)/,
+    'a loaded piece never reaches the label overlay');
+  assert.match(main, /\$\('labelsToggle'\)\.addEventListener\('change', \(e\) => keyLabels\.setVisible\(e\.target\.checked\)\)/,
+    'the toggle does not show the labels');
+  assert.match(main, /keyLabels\.update\(player\.time\)/, 'the labels are never advanced with the piece');
+  assert.match(main, /case 'KeyK':[^\n]*labelsToggle[^\n]*keyLabels\.setVisible/, 'K does not toggle the labels');
+  assert.match(main, /window\.__piano = \{[^}]*\bkeyLabels\b/, '__piano does not expose keyLabels');
+});
