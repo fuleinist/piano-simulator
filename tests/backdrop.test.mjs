@@ -343,3 +343,51 @@ test('Backdrop runtime budget guard warns once on an oversized world and keeps f
     backdrop.dispose();
   }
 });
+
+test('Backdrop._renderWorld raises camera.far for worlds declaring renderFar and always restores it', () => {
+  const projFars = [];
+  const camera = {
+    far: 800,
+    updateProjectionMatrix() { projFars.push(this.far); },
+  };
+  const renderFars = [];
+  let shouldThrow = false;
+  const renderer = {
+    setRenderTarget: () => {},
+    render: (_scene, cam) => {
+      renderFars.push(cam.far);
+      if (shouldThrow) throw new Error('render-boom');
+    },
+  };
+  const backdrop = new Backdrop(null, null, camera, null, { visible: true }, null);
+  backdrop.renderer = renderer;
+  const target = {};
+  try {
+    // World with renderFar > camera.far raises far for the pass and restores it after.
+    backdrop._renderWorld({ id: 'blackhole', renderFar: 25000 }, target);
+    assert.deepEqual(renderFars, [25000]);
+    assert.equal(camera.far, 800);
+    assert.deepEqual(projFars, [25000, 800]);
+
+    // Worlds without renderFar, or with renderFar <= camera.far, do not touch camera.far.
+    renderFars.length = 0;
+    projFars.length = 0;
+    backdrop._renderWorld({ id: 'clouds' }, target);
+    backdrop._renderWorld({ id: 'clouds', renderFar: 800 }, target);
+    backdrop._renderWorld({ id: 'clouds', renderFar: 400 }, target);
+    assert.deepEqual(renderFars, [800, 800, 800]);
+    assert.equal(camera.far, 800);
+    assert.deepEqual(projFars, []);
+
+    // Even if renderer.render throws, camera.far is restored to 800.
+    renderFars.length = 0;
+    projFars.length = 0;
+    shouldThrow = true;
+    assert.throws(() => backdrop._renderWorld({ id: 'blackhole', renderFar: 25000 }, target), /render-boom/);
+    assert.deepEqual(renderFars, [25000]);
+    assert.equal(camera.far, 800);
+    assert.deepEqual(projFars, [25000, 800]);
+  } finally {
+    backdrop.dispose();
+  }
+});
