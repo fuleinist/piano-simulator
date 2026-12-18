@@ -8,16 +8,9 @@
 // The dialog element gives focus trapping and Escape for free. Delete needs a
 // second click within four seconds, which avoids a nested confirm dialog.
 
-import { formatBytes, summarise, totalBytes, WARN_BYTES } from './library.js';
-
-const dateLabel = (ms) => {
-  if (!ms) return 'never played';
-  try {
-    return `played ${new Date(ms).toLocaleDateString()}`;
-  } catch {
-    return 'played';
-  }
-};
+import { formatBytes, totalBytes, WARN_BYTES } from './library.js';
+import { formatDatePlayed, formatLibrarySummary } from './i18n.js';
+import { i18n } from './i18nui.js';
 
 export class LibraryPanel {
   /**
@@ -47,6 +40,10 @@ export class LibraryPanel {
 
     list.addEventListener('click', (e) => this._onClick(e));
     list.addEventListener('keydown', (e) => this._onListKey(e));
+
+    i18n.onChange(() => {
+      if (!this.list.querySelector('.lib-row.renaming')) this._render();
+    });
   }
 
   get isOpen() {
@@ -74,23 +71,27 @@ export class LibraryPanel {
     this._pendingDelete = null;
     clearTimeout(this._deleteTimer);
 
-    this.summary.textContent = summarise(this.records);
+    const total = totalBytes(this.records);
+    this.summary.textContent = formatLibrarySummary(i18n.lang, this.records.length, formatBytes(total));
     this.empty.hidden = this.records.length > 0;
     this.list.hidden = this.records.length === 0;
 
     for (const record of this.records) this.list.append(this._row(record));
 
     const lines = [];
-    const total = totalBytes(this.records);
     if (total > WARN_BYTES) {
-      lines.push(`Your library holds ${formatBytes(total)}. Browser storage can fill up, so delete what you no longer play.`);
+      lines.push(i18n.t('library.warnSize', { size: formatBytes(total) }));
     }
     if (this._storage) {
       const { usage, quota, persisted } = this._storage;
-      if (usage) lines.push(`Browser storage: ${formatBytes(usage)} used${quota ? ` of ${formatBytes(quota)}` : ''}.`);
+      if (usage) {
+        lines.push(quota
+          ? i18n.t('library.storageUsedOf', { used: formatBytes(usage), quota: formatBytes(quota) })
+          : i18n.t('library.storageUsed', { used: formatBytes(usage) }));
+      }
       lines.push(persisted
-        ? 'The browser is holding this library across restarts.'
-        : 'The browser may clear this library when storage runs low, or when a private window closes.');
+        ? i18n.t('library.storagePersisted')
+        : i18n.t('library.storageEphemeral'));
     }
     this.storage.textContent = lines.join(' ');
   }
@@ -105,7 +106,7 @@ export class LibraryPanel {
 
     const title = document.createElement('span');
     title.className = 'lib-title';
-    title.textContent = record.title || 'Untitled MIDI';
+    title.textContent = record.title || i18n.t('library.untitled');
 
     const composer = document.createElement('span');
     composer.className = 'lib-composer';
@@ -115,15 +116,20 @@ export class LibraryPanel {
     const meta = document.createElement('span');
     meta.className = 'lib-meta';
     const bits = [formatBytes(record.size)];
-    if (record.noteCount) bits.push(`${record.noteCount} notes`);
-    bits.push(dateLabel(record.lastPlayedAt));
+    if (record.noteCount) bits.push(i18n.t('song.notes', { count: record.noteCount }));
+    bits.push(formatDatePlayed(i18n.lang, record.lastPlayedAt));
     meta.textContent = bits.join(' · ');
 
     main.append(title, composer, meta);
 
     const actions = document.createElement('div');
     actions.className = 'lib-actions';
-    for (const [act, label] of [['load', 'Load'], ['rename', 'Rename'], ['delete', 'Delete']]) {
+    const buttons = [
+      ['load', i18n.t('library.load')],
+      ['rename', i18n.t('library.rename')],
+      ['delete', i18n.t('library.delete')],
+    ];
+    for (const [act, label] of buttons) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = act === 'delete' ? 'btn small danger' : 'btn small';
@@ -163,7 +169,7 @@ export class LibraryPanel {
     if (this._pendingDelete !== key) {
       this._clearDeletePrompt();
       this._pendingDelete = key;
-      button.textContent = 'Delete?';
+      button.textContent = i18n.t('library.deleteConfirm');
       button.classList.add('armed');
       // A stray click must not delete a file, so the prompt lapses.
       this._deleteTimer = setTimeout(() => this._clearDeletePrompt(), 4000);
@@ -179,7 +185,7 @@ export class LibraryPanel {
     this._pendingDelete = null;
     for (const button of this.list.querySelectorAll('button[data-act="delete"].armed')) {
       button.classList.remove('armed');
-      button.textContent = 'Delete';
+      button.textContent = i18n.t('library.delete');
     }
   }
 
@@ -197,23 +203,23 @@ export class LibraryPanel {
     const titleInput = document.createElement('input');
     titleInput.type = 'text';
     titleInput.value = record.title || '';
-    titleInput.setAttribute('aria-label', 'Title');
+    titleInput.setAttribute('aria-label', i18n.t('library.titleField'));
     titleInput.required = true;
 
     const composerInput = document.createElement('input');
     composerInput.type = 'text';
     composerInput.value = record.composer || '';
-    composerInput.setAttribute('aria-label', 'Composer');
+    composerInput.setAttribute('aria-label', i18n.t('library.composerField'));
 
     const save = document.createElement('button');
     save.type = 'submit';
     save.className = 'btn small';
-    save.textContent = 'Save';
+    save.textContent = i18n.t('library.save');
 
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'btn small';
-    cancel.textContent = 'Cancel';
+    cancel.textContent = i18n.t('library.cancel');
 
     form.append(titleInput, composerInput, save, cancel);
 
