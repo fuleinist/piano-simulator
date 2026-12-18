@@ -3,9 +3,10 @@
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
 // golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, the Milky Way,
-// a sand sea, an oil-paint flow-field, a relativistic black hole, or a concert
-// stage. Each scene also carries the colours the stage must take on, so the
-// fog, the lights and the reflections agree with the ground the piano sits over.
+// a sand sea, a 3D Starry Night oil painting, a relativistic black hole, or a
+// concert stage. Each scene also carries the colours the stage must take on, so
+// the fog, the lights and the reflections agree with the ground the piano sits
+// over.
 //
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
@@ -201,24 +202,25 @@ export const BACKDROPS = {
   },
   impasto: {
     label: 'Impasto',
-    // Oil-paint flow-field: dark subdued mid-tones behind the keybed,
-    // balancing warm ochre and cool indigo under a soft gallery key.
-    fog: 0x242228,
-    key: { color: 0xffe4c4, intensity: 2.5, pos: [24, 24, -30] },
-    hemi: { sky: 0x7b88a8, ground: 0x1a1518, intensity: 0.65 },
-    rim: { color: 0x7698ff, intensity: 1.05, pos: [-26, 18, 26] },
-    warm: { color: 0xffbc7a, intensity: 58 },
-    environmentIntensity: 0.58,
+    // Van Gogh Starry Night 3D impasto: deep Prussian and ultramarine sky
+    // vortices with a warm golden star/moon key from the upper right and cool
+    // cobalt rim lighting keeping the keys, hands, and note bars clear.
+    fog: 0x0b1f48,
+    key: { color: 0xffe6a3, intensity: 2.45, pos: [26, 26, -34] },
+    hemi: { sky: 0x5c8ad6, ground: 0x0a1632, intensity: 0.65 },
+    rim: { color: 0x5ea2ff, intensity: 1.15, pos: [-26, 18, 26] },
+    warm: { color: 0xffd27a, intensity: 60 },
+    environmentIntensity: 0.56,
     background: {
-      top: 0x0b0d16,
-      mid: 0x181722,
-      bottom: 0x242228,
-      stars: false,
-      glow: { x: 0.72, y: 0.79, rx: 0.45, ry: 0.18, color: 0xd9a06c, strength: 0.32, disc: 0 },
+      top: 0x040d26,
+      mid: 0x0a1f4c,
+      bottom: 0x0b1f48,
+      stars: true,
+      glow: { x: 0.78, y: 0.78, rx: 0.28, ry: 0.16, color: 0xffe488, strength: 0.52, disc: 0.022 },
     },
-    shadow: 0.18,
-    shadowColor: 0x0c0a12,
-    sun: [24, 24, -30],
+    shadow: 0.14,
+    shadowColor: 0x050d24,
+    sun: [26, 26, -34],
   },
   blackhole: {
     label: 'Blackhole',
@@ -409,9 +411,9 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 1024,
   }),
   impasto: Object.freeze({
-    /** 3D oil-paint gallery: backdrop dome and 3–5 sculpted impasto paint slabs at staggered depths. */
+    /** 3D Starry Night oil painting: sky dome, sculpted canvas/vortex relief slabs, and instanced curved 3D impasto brushstrokes. */
     objects: 30,
-    /** Upper bound across backdrop dome and high-tier sculpted slabs. */
+    /** Upper bound across sky dome, sculpted slabs, and high-tier instanced 3D brushstroke ribbons. */
     triangles: 100000,
     /** No particle systems. */
     particles: 0,
