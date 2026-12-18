@@ -3,8 +3,8 @@ import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
   Fn, abs, atan, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
   fwidth, length, max, mix, negate, normalize, positionLocal, positionView,
-  positionWorld, pow, screenCoordinate, sin, smoothstep, uv, varying, vec2, vec3,
-  vec4,
+  positionWorld, pow, screenCoordinate, sin, smoothstep, sqrt, uv, varying,
+  vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor } from '../backdroppolicy.js';
 import {
@@ -17,15 +17,16 @@ import {
 // Dynamic 3D Van Gogh "Starry Night" oil-painting world built inside the plate's
 // own coordinate frame (+X across the keyboard, +Y toward the horizon = world -Z,
 // +Z up = world +Y, origin at y = PLATE_Y). Comprises:
-//   - Deep Prussian/ultramarine Starry Night sky dome with painted wind bands
-//     and radiant golden celestial halos fading into BACKDROPS.impasto.fog
+//   - Deep Prussian/ultramarine Starry Night sky dome with flowing wind bands
+//     and rippling golden celestial halos fading into BACKDROPS.impasto.fog
 //   - Sculpted 3D oil-paint underpainting & vortex relief slabs (a ground canvas
 //     beneath the piano for top/close views + a concave panoramic canvas and
 //     depth-staggered vortex & orb relief medallions for front/perform/side views)
 //   - Thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons
-//     flowing along twin interlocking spirals, sweeping luminous horizon waves,
-//     and concentric orbiting golden-yellow celestial star/moon halos with
-//     bristle-groove relief, dual-pigment loading, and selective MRT bloom.
+//     tracing multi-step RK2 streamlines through breathing twin interlocking
+//     spirals, sweeping luminous horizon waves, and concentric orbiting golden
+//     celestial star/moon halos with calligraphic pressure waves, serpentine
+//     sway, bristle-groove relief, dual-pigment loading, and selective MRT bloom.
 
 const SKY_RADIUS = 560;
 const FLOW_ASPECT = 1.65;
@@ -123,39 +124,57 @@ function slabOutlineRadius(theta, seed, isGround) {
 }
 
 /**
- * Analytical twin-vortex curl field matching Van Gogh's Starry Night sky swirls:
- * giant clockwise left-center vortex, tighter lower-right counter-curling spiral,
- * upper-right celestial orb swirl deflection, and a sweeping connecting sky wave.
+ * Time-breathing analytical twin-vortex curl field matching Van Gogh's Starry
+ * Night sky swirls: giant clockwise left-center vortex, tighter lower-right
+ * counter-curling spiral, upper-right celestial orb deflection, sweeping
+ * connecting sky current, and rolling luminous lower-horizon waves.
  */
-function evalStarryFlow(p) {
-  const c1 = vec2(VORTEX_MAIN_NX * FLOW_ASPECT, VORTEX_MAIN_NY);
+function evalStarryFlow(p, t = float(0.0)) {
+  // Subtle organic breathing of vortex centres so streamlines gently sway over time.
+  const sway1 = vec2(sin(t.mul(0.24)).mul(0.045), cos(t.mul(0.19)).mul(0.035));
+  const sway2 = vec2(cos(t.mul(0.29)).mul(0.038), sin(t.mul(0.23)).mul(0.032));
+
+  const c1 = vec2(VORTEX_MAIN_NX * FLOW_ASPECT, VORTEX_MAIN_NY).add(sway1);
   const d1 = p.sub(c1);
   const r1 = length(d1).add(0.015);
   const cw1 = vec2(d1.y, d1.x.negate()).div(r1);
   const in1 = d1.negate().div(r1);
-  const w1 = exp(r1.mul(r1).negate().mul(1.05));
-  const v1 = cw1.add(in1.mul(0.11)).mul(w1).mul(1.45);
+  const pulse1 = float(1.45).add(sin(t.mul(0.38)).mul(0.16));
+  const w1 = exp(r1.mul(r1).negate().mul(1.02));
+  const v1 = cw1.add(in1.mul(0.12)).mul(w1).mul(pulse1);
 
-  const c2 = vec2(VORTEX_SUB_NX * FLOW_ASPECT, VORTEX_SUB_NY);
+  const c2 = vec2(VORTEX_SUB_NX * FLOW_ASPECT, VORTEX_SUB_NY).add(sway2);
   const d2 = p.sub(c2);
   const r2 = length(d2).add(0.015);
   const cw2 = vec2(d2.y, d2.x.negate()).div(r2);
   const in2 = d2.negate().div(r2);
-  const w2 = exp(r2.mul(r2).negate().mul(2.45));
-  const v2 = cw2.add(in2.mul(0.15)).mul(w2).mul(1.30);
+  const pulse2 = float(1.32).add(cos(t.mul(0.44)).mul(0.16));
+  const w2 = exp(r2.mul(r2).negate().mul(2.35));
+  const v2 = cw2.add(in2.mul(0.16)).mul(w2).mul(pulse2);
 
   const c3 = vec2(ORB_MAIN_NX * FLOW_ASPECT, ORB_MAIN_NY);
   const d3 = p.sub(c3);
   const r3 = length(d3).add(0.015);
   const ccw3 = vec2(d3.y.negate(), d3.x).div(r3);
-  const w3 = exp(r3.mul(r3).negate().mul(5.8));
-  const v3 = ccw3.mul(w3).mul(0.95);
+  const w3 = exp(r3.mul(r3).negate().mul(5.6));
+  const v3 = ccw3.mul(w3).mul(1.0);
 
-  const waveY = cos(p.x.mul(1.65).add(0.55)).mul(0.34);
-  const baseFlow = vec2(0.60, waveY);
+  // Travelling sinusoidal wind current braiding the sky spirals together.
+  const waveY = cos(p.x.mul(1.65).add(0.55).sub(t.mul(0.28))).mul(0.38)
+    .add(sin(p.y.mul(2.3).add(t.mul(0.22))).mul(0.12));
+  const baseFlow = vec2(0.62, waveY);
 
-  const vel = v1.add(v2).add(v3).add(baseFlow.mul(0.52));
-  return vel.div(length(vel).add(1e-4));
+  const vel = v1.add(v2).add(v3).add(baseFlow.mul(0.54));
+  const swirlDir = vel.div(length(vel).add(1e-4));
+
+  // Smoothly transition into rolling luminous waves along the lower horizon band.
+  const horizonMask = smoothstep(-0.50, -0.84, p.y);
+  const hSlope = cos(p.x.mul(2.05).sub(t.mul(0.36))).mul(0.28).add(0.16);
+  const hVec = vec2(float(0.96), hSlope);
+  const horizonDir = hVec.div(length(hVec).add(1e-4));
+
+  const blended = mix(swirlDir, horizonDir, horizonMask);
+  return blended.div(length(blended).add(1e-4));
 }
 
 /**
@@ -254,13 +273,13 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
 
 /**
  * Evaluate swirling ridged Van Gogh impasto relief in slab-local XY: concentric
- * vortex waves and sculpted spiral crests that undulate smoothly with uTime.
+ * vortex waves and sculpted spiral crests that flow dynamically with uTime.
  */
 function evalVortexRelief(localXY, seed, t) {
   const r = length(localXY).mul(0.055);
   const ang = atan(localXY.y, localXY.x);
-  const spiralA = r.mul(4.8).add(ang.mul(2.0)).sub(t.mul(0.28)).add(seed);
-  const spiralB = localXY.x.mul(0.075).add(sin(localXY.y.mul(0.065).add(seed)).mul(1.8)).add(t.mul(0.18));
+  const spiralA = r.mul(4.8).add(ang.mul(2.0)).sub(t.mul(0.55)).add(seed);
+  const spiralB = localXY.x.mul(0.075).add(sin(localXY.y.mul(0.065).add(seed)).mul(1.8)).sub(t.mul(0.32));
   const crest1 = float(1.0).sub(abs(sin(spiralA)));
   const crest2 = float(1.0).sub(abs(cos(spiralB)));
   return crest1.mul(crest1).mul(0.68).add(crest2.mul(crest2).mul(0.40)).sub(0.44);
@@ -268,8 +287,8 @@ function evalVortexRelief(localXY, seed, t) {
 
 /**
  * Starry Night painted sky dome: deep Prussian-to-ultramarine canopy with
- * swirling painterly sky bands, radiant golden celestial halos, and subtle
- * woven canvas grain dissolving into BACKDROPS.impasto.fog.
+ * flowing painterly wind ribbons, rippling golden celestial halos, and
+ * seamless horizon haze into BACKDROPS.impasto.fog.
  */
 function buildStarrySky(_ctx, u) {
   const bg = BACKDROPS.impasto.background;
@@ -287,30 +306,32 @@ function buildStarrySky(_ctx, u) {
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  // Sweeping painterly cerulean wind-ribbons painted across the upper night canopy.
+  // Flowing painterly cerulean wind-ribbons drifting smoothly across the night canopy.
   const az = atan(dir.x, dir.z.negate());
-  const bandPhase = az.mul(4.5).add(sin(elev.mul(10.0).add(az.mul(2.0))).mul(1.4)).sub(u.uTime.mul(0.12));
+  const bandPhase = az.mul(4.5).add(sin(elev.mul(10.0).add(az.mul(2.0)).sub(u.uTime.mul(0.22))).mul(1.4)).sub(u.uTime.mul(0.26));
   const bandCrest = sin(bandPhase).mul(0.5).add(0.5);
-  const dashRipple = sin(az.mul(36.0).add(elev.mul(22.0)).sub(u.uTime.mul(0.35))).mul(0.5).add(0.5);
-  const skyBands = bandCrest.mul(bandCrest).mul(float(0.55).add(dashRipple.mul(0.45))).mul(smoothstep(0.04, 0.42, elev));
-  skyLin.addAssign(vec3(...PALETTE.cerulean).mul(skyBands).mul(0.26));
+  const dashRipple = sin(az.mul(36.0).add(elev.mul(22.0)).sub(u.uTime.mul(0.75))).mul(0.5).add(0.5);
+  const skyBands = bandCrest.mul(bandCrest).mul(float(0.52).add(dashRipple.mul(0.48))).mul(smoothstep(0.04, 0.42, elev));
+  skyLin.addAssign(vec3(...PALETTE.cerulean).mul(skyBands).mul(0.28));
 
-  // Radiant Starry Night upper-right celestial orb concentric halo rings.
+  // Radiant Starry Night upper-right celestial orb rippling concentric halo rings.
   const orbDot = max(dot(dir, sunDir), 0.0);
   const orbAngle = sqrt(max(float(1.0).sub(orbDot.mul(orbDot)), 0.0));
-  const ringRipple = sin(orbAngle.mul(42.0).sub(u.uTime.mul(0.75))).mul(0.5).add(0.5);
-  const innerCore = pow(orbDot, 64.0).mul(1.35);
-  const midHalo = pow(orbDot, 14.0).mul(float(0.30).add(ringRipple.mul(0.22)));
+  const ringRipple = sin(orbAngle.mul(44.0).sub(u.uTime.mul(1.35))).mul(0.5).add(0.5);
+  const orbBreath = float(0.92).add(sin(u.uTime.mul(1.4)).mul(0.08));
+  const innerCore = pow(orbDot, 64.0).mul(1.35).mul(orbBreath);
+  const midHalo = pow(orbDot, 14.0).mul(float(0.28).add(ringRipple.mul(0.26)));
   const outerAura = pow(orbDot, 4.2).mul(0.22);
   const skyGate = smoothstep(-0.06, 0.14, dir.y);
   skyLin.addAssign(vec3(...PALETTE.butterCore).mul(innerCore).mul(skyGate));
   skyLin.addAssign(vec3(...glowLin).mul(midHalo).mul(skyGate));
   skyLin.addAssign(vec3(...PALETTE.iceCyan).mul(outerAura).mul(skyGate));
 
-  // Secondary faint glowing star halo higher near zenith-center.
+  // Secondary glowing star halo higher near zenith-center.
   const topStarDir = normalize(vec3(0.08, 0.56, -0.82));
   const topDot = max(dot(dir, topStarDir), 0.0);
-  const topHalo = pow(topDot, 22.0).mul(0.34).add(pow(topDot, 8.0).mul(0.12));
+  const topPulse = float(0.90).add(cos(u.uTime.mul(1.7)).mul(0.10));
+  const topHalo = pow(topDot, 22.0).mul(0.34).add(pow(topDot, 8.0).mul(0.12)).mul(topPulse);
   skyLin.addAssign(vec3(...PALETTE.creamWhite).mul(topHalo).mul(skyGate));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
@@ -397,7 +418,7 @@ function buildSlabFragment(
   const reliefH = vStyle.w;
   const isUpper = vUv.z;
 
-  const t = u.uTime.mul(0.052);
+  const t = u.uTime.mul(0.095);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.impasto.fog));
@@ -408,16 +429,16 @@ function buildSlabFragment(
   const pomShift = V.xz.div(max(abs(V.y), 0.35)).mul(clamp(reliefH.mul(0.032), -0.14, 0.14)).mul(nearDetail);
   const normScale = mix(vec2(1.0 / PAN_RX, 1.0 / PAN_RY), vec2(1.0 / GND_RX, 1.0 / GND_RY), isGround);
   const flowCoord = vec2(vUv.x.mul(normScale.x).mul(FLOW_ASPECT), vUv.y.mul(normScale.y));
-  const flowDir = evalStarryFlow(flowCoord);
+  const flowDir = evalStarryFlow(flowCoord, u.uTime);
   const flowPerp = vec2(flowDir.y.negate(), flowDir.x);
 
   const pBase = vUv.xy.mul(freq).add(pomShift).add(vec2(seed.mul(1.7), seed.mul(1.13)));
-  const p = pBase.add(flowDir.mul(t.mul(3.2)));
+  const p = pBase.sub(flowDir.mul(t.mul(3.6)));
   const w1 = ctx.fbm(p);
   const warpGain = float(0.95).add(energy.mul(0.55));
   const warped = p.add(flowDir.mul(w1.sub(0.5).mul(warpGain))).add(flowPerp.mul(w1.sub(0.5).mul(warpGain.mul(0.65))));
-  const stroke = ctx.fbm(vec2(dot(warped, flowDir).mul(0.85).sub(t.mul(1.4)), dot(warped, flowPerp).mul(2.35)).add(vec2(3.1, 1.7)));
-  const bristle = ctx.fbm(vec2(dot(warped, flowDir).mul(1.45), dot(warped, flowPerp).mul(4.80)).add(vec2(stroke.mul(1.2), w1.mul(0.8))));
+  const stroke = ctx.fbm(vec2(dot(warped, flowDir).mul(0.85).sub(t.mul(2.1)), dot(warped, flowPerp).mul(2.35)).add(vec2(3.1, 1.7)));
+  const bristle = ctx.fbm(vec2(dot(warped, flowDir).mul(1.45).sub(t.mul(1.2)), dot(warped, flowPerp).mul(4.80)).add(vec2(stroke.mul(1.2), w1.mul(0.8))));
 
   // Anti-aliased Van Gogh brushstroke grooves + raking-light self-shadowing.
   const groovePhase = dot(warped, flowPerp).mul(11.5).add(stroke.mul(7.2)).add(bristle.mul(3.8));
@@ -450,11 +471,11 @@ function buildSlabFragment(
   const midBlue = mix(vec3(...PALETTE.ultramarine), vec3(...PALETTE.cobalt), stroke);
   const highBlue = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.iceCyan), smoothstep(0.42, 0.84, bristle));
 
-  // Concentric radiant golden-cream bands on the celestial orb halo slab.
-  const orbRings = sin(rNorm.mul(22.0).sub(u.uTime.mul(0.95)).add(stroke.mul(2.2))).mul(0.5).add(0.5);
+  // Rippling concentric golden-cream bands on the celestial orb halo slab.
+  const orbRings = sin(rNorm.mul(22.0).sub(u.uTime.mul(1.65)).add(stroke.mul(2.2))).mul(0.5).add(0.5);
   const orbCore = float(1.0).sub(smoothstep(0.0, 0.42, rNorm));
   const orbMid = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.warmGold), smoothstep(0.78, 0.22, rNorm));
-  const orbHigh = mix(vec3(...PALETTE.creamWhite), vec3(...PALETTE.butterCore), orbCore.mul(0.85).add(orbRings.mul(0.15)));
+  const orbHigh = mix(vec3(...PALETTE.creamWhite), vec3(...PALETTE.butterCore), orbCore.mul(0.82).add(orbRings.mul(0.18)));
 
   const midPigment = mix(midBlue, orbMid, isOrbSlab);
   const highPigment = mix(highBlue, orbHigh, isOrbSlab);
@@ -572,8 +593,10 @@ function placeStrokeInPlate(finalNx, finalNy, dir2D, perp2D, vLocal, zLift, wave
 
 /**
  * Vertex stage for GPU-advected 3D curved impasto sky/ground swirl strokes.
- * Performs 2-step RK2 curl-field advection and curves each ribbon to 3rd-order
- * arc accuracy along the twin interlocking Starry Night spirals.
+ * Uses 3-step RK2 streamline advection through the time-breathing multi-vortex
+ * curl field, 2-step RK2 curved spine tracing so every line bends artistically
+ * around tight spiral curls, calligraphic length unfurling and brush-pressure
+ * modulation, serpentine sway, and 3D sculptural Z-weaving.
  */
 function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const aSeed = attribute('aStrokeSeed', 'vec4'); // nx, ny, zLift, isGround
@@ -590,39 +613,67 @@ function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const speed = aMetrics.z;
   const phase = aMetrics.w;
 
+  const t = u.uTime;
   const uLocal = positionLocal.x;
   const vLocal = positionLocal.y;
 
-  const cycle = fract(phase.add(u.uTime.mul(speed).mul(0.052)));
-  const lifeAlpha = smoothstep(0.0, 0.18, cycle).mul(smoothstep(1.0, 0.82, cycle));
+  // Continuous staggered painting lifecycle: smooth fade-in, expressive flow glide, smooth lift-off.
+  const cycle = fract(phase.add(t.mul(speed).mul(0.088)));
+  const lifeAlpha = smoothstep(0.0, 0.16, cycle).mul(smoothstep(1.0, 0.80, cycle));
 
-  // Smooth RK2 advection along the Starry Night curl field from the stroke's seed.
+  // 3-step RK2 advection so every brushstroke visibly glides along sweeping spiral arcs.
   const p0 = vec2(nx.mul(FLOW_ASPECT), ny);
-  const advect = cycle.sub(0.5).mul(0.44);
-  const v0 = evalStarryFlow(p0);
-  const vMid = evalStarryFlow(p0.add(v0.mul(advect.mul(0.5))));
-  const centerP = p0.add(vMid.mul(advect));
+  const advect = cycle.sub(0.5).mul(0.84);
+  const dtStep = advect.div(3.0);
 
-  // Curve the multi-segment 3D ribbon smoothly along the local spiral curvature.
-  const vC = evalStarryFlow(centerP);
-  const s = uLocal.mul(strokeLen);
-  const vSeg = evalStarryFlow(centerP.add(vC.mul(s.mul(0.5))));
-  const segP = centerP.add(vSeg.mul(s));
-  const perp2D = vec2(vSeg.y.negate(), vSeg.x);
+  const v1a = evalStarryFlow(p0, t);
+  const v1b = evalStarryFlow(p0.add(v1a.mul(dtStep.mul(0.5))), t);
+  const p1 = p0.add(v1b.mul(dtStep));
 
+  const v2a = evalStarryFlow(p1, t);
+  const v2b = evalStarryFlow(p1.add(v2a.mul(dtStep.mul(0.5))), t);
+  const p2 = p1.add(v2b.mul(dtStep));
+
+  const v3a = evalStarryFlow(p2, t);
+  const v3b = evalStarryFlow(p2.add(v3a.mul(dtStep.mul(0.5))), t);
+  const centerP = p2.add(v3b.mul(dtStep));
+
+  // 2-step RK2 curved spine tracing along uLocal so ribbons hug tight spiral curvature.
+  const drawGrow = smoothstep(0.0, 0.22, cycle).mul(float(0.82).add(smoothstep(1.0, 0.72, cycle).mul(0.18)));
+  const halfS = uLocal.mul(strokeLen).mul(drawGrow).mul(0.5);
+
+  const s1a = evalStarryFlow(centerP, t);
+  const s1b = evalStarryFlow(centerP.add(s1a.mul(halfS.mul(0.5))), t);
+  const midP = centerP.add(s1b.mul(halfS));
+
+  const s2a = evalStarryFlow(midP, t);
+  const s2b = evalStarryFlow(midP.add(s2a.mul(halfS.mul(0.5))), t);
+  const segP = midP.add(s2b.mul(halfS));
+  const dir2D = s2b;
+  const perp2D = vec2(dir2D.y.negate(), dir2D.x);
+
+  // Calligraphic tip taper, travelling brush-pressure swell, and expressive serpentine sway.
   const absU = abs(uLocal.mul(2.0));
-  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.38));
-  const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper)));
+  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.42));
+  const pressureWave = float(1.0).add(sin(uLocal.mul(5.2).sub(t.mul(2.4)).add(phase.mul(6.28318))).mul(0.18));
+  const sway = sin(uLocal.mul(6.28318).sub(t.mul(1.8)).add(phase.mul(6.28318))).mul(strokeWid).mul(0.32);
+
+  const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper).mul(pressureWave).add(sway)));
   const finalNx = finalP.x.div(FLOW_ASPECT);
   const finalNy = finalP.y;
 
-  const waveAmp = mix(float(1.65), float(0.28), isGround);
-  const waveZ = sin(length(segP).mul(5.0).sub(u.uTime.mul(0.85)).add(phase.mul(6.28318))).mul(waveAmp);
-  const archScale = strokeWid.mul(mix(float(24.0), float(5.5), isGround));
+  // Flowing 3D depth undulation so bright crests weave physically over Prussian shadows.
+  const waveAmp = mix(float(2.15), float(0.34), isGround);
+  const waveZ = sin(length(segP).mul(5.2).sub(t.mul(1.25)).add(phase.mul(6.28318))).mul(waveAmp);
+  const archScale = strokeWid.mul(mix(float(26.0), float(6.0), isGround));
 
   const { platePos, normalW, bitanW } = placeStrokeInPlate(
-    finalNx, finalNy, vSeg, perp2D, vLocal, zLift, waveZ, archScale, isGround,
+    finalNx, finalNy, dir2D, perp2D, vLocal, zLift, waveZ, archScale, isGround,
   );
+
+  // Proximity to upper-right celestial orb warms nearby brushstroke highlights in fragment stage.
+  const dOrb = length(segP.sub(vec2(ORB_MAIN_NX * FLOW_ASPECT, ORB_MAIN_NY)));
+  const orbWarmth = exp(dOrb.mul(dOrb).negate().mul(2.8)).mul(0.38);
 
   const seedHash = fract(sin(dot(aSeed.xy, vec2(41.13, 289.7))).mul(43758.5453));
   const uvNode = uv();
@@ -630,13 +681,15 @@ function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   if (vColA) vColA.assign(aColA);
   if (vColB) vColB.assign(aColB);
   if (vNorm) vNorm.assign(vec4(normalW, isGround));
-  if (vBitan) vBitan.assign(vec4(bitanW, 0.0));
+  if (vBitan) vBitan.assign(vec4(bitanW, orbWarmth));
   return platePos;
 }
 
 /**
  * Vertex stage for concentric orbiting 3D impasto brushstrokes forming the
- * radiant upper-right Starry Night star/moon and secondary top star halo.
+ * radiant upper-right Starry Night star/moon and secondary top star halos,
+ * with differential Keplerian-like rotation, outward radial starlight breathing,
+ * and calligraphic arc shimmer.
  */
 function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const aCenter = attribute('aOrbCenter', 'vec4'); // centerNx, centerNy, radiusNorm, isGround
@@ -657,16 +710,19 @@ function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const strokeWid = aMetrics.y;
   const glowWeight = aMetrics.z;
 
+  const t = u.uTime;
   const uLocal = positionLocal.x;
   const vLocal = positionLocal.y;
 
-  const angularSpeed = float(0.14).add(float(0.11).div(radiusNorm.add(0.14))).mul(speed);
-  const angle = baseAngle.add(u.uTime.mul(angularSpeed));
-  const arcOffset = uLocal.mul(strokeLen).div(max(radiusNorm, 0.032));
+  const angularSpeed = float(0.22).add(float(0.16).div(radiusNorm.add(0.12))).mul(speed);
+  const angle = baseAngle.add(t.mul(angularSpeed));
+  const arcShimmer = float(0.88).add(sin(t.mul(1.9).add(phase.mul(6.28318))).mul(0.14));
+  const arcOffset = uLocal.mul(strokeLen).mul(arcShimmer).div(max(radiusNorm, 0.032));
   const segAngle = angle.add(arcOffset);
 
-  const wobble = sin(segAngle.mul(4.0).add(phase.mul(6.28318)).add(u.uTime.mul(0.65))).mul(0.0065);
-  const r = radiusNorm.add(wobble);
+  const radialBreath = float(1.0).add(sin(t.mul(1.45).sub(radiusNorm.mul(12.0)).add(phase.mul(6.28318))).mul(0.048));
+  const wobble = sin(segAngle.mul(4.0).add(phase.mul(6.28318)).add(t.mul(0.95))).mul(0.0085);
+  const r = radiusNorm.mul(radialBreath).add(wobble);
 
   const centerFlow = vec2(centerNx.mul(FLOW_ASPECT), centerNy);
   const segP = centerFlow.add(vec2(cos(segAngle), sin(segAngle)).mul(r));
@@ -674,15 +730,15 @@ function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const perp2D = vec2(cos(segAngle), sin(segAngle));
 
   const absU = abs(uLocal.mul(2.0));
-  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.32));
+  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.36));
   const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper)));
   const finalNx = finalP.x.div(FLOW_ASPECT);
   const finalNy = finalP.y;
 
-  const pulse = float(0.90).add(sin(u.uTime.mul(1.7).add(phase.mul(6.28318))).mul(0.10));
-  const waveAmp = mix(float(0.85), float(0.16), isGround);
-  const waveZ = sin(segAngle.mul(2.0).add(u.uTime.mul(1.1))).mul(waveAmp);
-  const archScale = strokeWid.mul(mix(float(22.0), float(5.0), isGround));
+  const pulse = float(0.88).add(sin(t.mul(2.1).add(phase.mul(6.28318))).mul(0.12));
+  const waveAmp = mix(float(1.15), float(0.20), isGround);
+  const waveZ = sin(segAngle.mul(2.0).add(t.mul(1.45))).mul(waveAmp);
+  const archScale = strokeWid.mul(mix(float(24.0), float(5.5), isGround));
 
   const { platePos, normalW, bitanW } = placeStrokeInPlate(
     finalNx, finalNy, dir2D, perp2D, vLocal, zLift, waveZ, archScale, isGround,
@@ -701,8 +757,8 @@ function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
 /**
  * Fragment stage shared by all 3D curved Van Gogh impasto brushstroke ribbons:
  * feathered bristle silhouette, anti-aliased parallel bristle grooves, raised
- * wet-oil edge beads, dual-pigment loading, raking directional + golden orb
- * lighting, and seamless ACES/sRGB tone fit.
+ * wet-oil edge beads, travelling liquid-paint pigment shimmer, raking key and
+ * golden orb rim lighting, and seamless ACES/sRGB tone fit.
  */
 function buildStrokeFragment(
   _ctx,
@@ -730,13 +786,13 @@ function buildStrokeFragment(
   const sideMask = float(1.0).sub(smoothstep(float(0.70).sub(bristleTrack.mul(0.18)), 0.99, absY));
   const mask = endMask.mul(sideMask);
 
-  // Anti-aliased parallel bristle grooves + raised oil paint beads along ribbon margins.
+  // Anti-aliased parallel bristle grooves + raised oil beads + travelling paint wave.
   const groovePhase = suv.y.mul(42.0).add(seedHash.mul(31.7));
   const grooveAA = float(1.0).sub(smoothstep(1.5, 3.8, fwidth(groovePhase)));
   const fineBristles = sin(groovePhase).mul(0.5).add(0.5).mul(grooveAA);
   const edgeBead = smoothstep(0.42, 0.80, absY).mul(float(1.0).sub(smoothstep(0.80, 0.98, absY)));
-  const paintWave = sin(suv.x.mul(11.0).add(seedHash.mul(23.0))).mul(0.5).add(0.5);
-  const reliefH = fineBristles.mul(0.45).add(edgeBead.mul(0.65)).add(paintWave.mul(0.25));
+  const paintFlow = sin(suv.x.mul(9.5).sub(u.uTime.mul(1.55)).add(seedHash.mul(23.0))).mul(0.5).add(0.5);
+  const reliefH = fineBristles.mul(0.45).add(edgeBead.mul(0.65)).add(paintFlow.mul(0.28));
 
   const dHdV = cos(groovePhase).mul(0.52).mul(grooveAA).add(edgeBead.mul(centered.y).mul(0.85));
   const N = normalize(normalize(vNorm.xyz).add(normalize(vBitan.xyz).mul(dHdV.mul(0.58))));
@@ -744,20 +800,20 @@ function buildStrokeFragment(
   const Lkey = normalize(u.uSunDir);
   const H = normalize(Lkey.add(V));
 
-  // Dual-loaded Van Gogh oil pigment streaking across the bristles.
+  // Dual-loaded Van Gogh oil pigment streaking with travelling luminance glide.
   const streakMix = clamp(
-    suv.y.mul(0.62).add(fineBristles.sub(0.25).mul(0.50)).add(paintWave.sub(0.5).mul(0.22)),
+    suv.y.mul(0.58).add(fineBristles.sub(0.25).mul(0.48)).add(paintFlow.sub(0.5).mul(0.28)),
     0.0,
     1.0,
   );
   const baseCol = mix(vColA, vColB, streakMix);
 
   const ndl = max(dot(N, Lkey), 0.0);
-  const spec = pow(max(dot(N, H), 0.0), 24.0).mul(float(0.28).add(reliefH.mul(0.34)));
+  const spec = pow(max(dot(N, H), 0.0), 24.0).mul(float(0.28).add(reliefH.mul(0.36)));
 
   const lit = baseCol.mul(float(0.58).add(ndl.mul(0.52)))
-    .add(u.uSunColor.mul(spec).mul(0.42))
-    .add(baseCol.mul(glowWeight).mul(0.62))
+    .add(u.uSunColor.mul(spec).mul(0.46))
+    .add(mix(vec3(...PALETTE.chromeYellow), baseCol, 0.55).mul(glowWeight).mul(0.62))
     .toVar();
 
   // Gently subdue ground strokes directly under the keyboard for key/bar readability.
@@ -834,7 +890,7 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
   mesh.frustumCulled = false;
 
   const rand = makeRng(seedNum);
-  const horizonCount = Math.floor(count * 0.11);
+  const horizonCount = Math.floor(count * 0.12);
   const strokes = new Array(count);
 
   for (let i = 0; i < count; i++) {
@@ -850,7 +906,7 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
       // Sweeping luminous horizon wave strokes along the lower edge.
       nx = rand() * 2.16 - 1.08;
       ny = -0.96 + rand() * 0.36 + 0.07 * Math.sin(nx * 2.8) + 0.09 * nx;
-      len = 0.16 + rand() * 0.16;
+      len = 0.20 + rand() * 0.18;
       wid = 0.024 + rand() * 0.022;
       const pick = rand();
       if (pick < 0.36) {
@@ -895,7 +951,7 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
       );
       const tone = crest * 0.5 + 0.5 + (rand() - 0.5) * 0.30;
 
-      len = 0.12 + rand() * 0.14;
+      len = 0.15 + rand() * 0.17;
       wid = 0.022 + rand() * 0.024;
 
       if (tone < 0.27) {
@@ -934,7 +990,7 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
       zLift: baseZ + zLift * scaleZ,
       len,
       wid,
-      speed: 0.62 + rand() * 0.58,
+      speed: 0.72 + rand() * 0.62,
       phase: rand(),
       colA: lerpRgb(colA, colB, rand() * 0.18, jitterA),
       colB: lerpRgb(colB, colA, rand() * 0.18, jitterB),
@@ -997,7 +1053,7 @@ function createOrbStrokesMesh(count, segU, segV, material) {
       const rNorm = Math.pow(rand(), 1.18);
       const radius = sp.rMin + rNorm * (sp.rMax - sp.rMin);
       const baseAngle = rand() * Math.PI * 2;
-      const len = 0.072 + rNorm * 0.115;
+      const len = 0.085 + rNorm * 0.125;
       const wid = 0.024 + rand() * 0.020;
 
       let colA;
@@ -1032,7 +1088,7 @@ function createOrbStrokesMesh(count, segU, segV, material) {
         isGround: sp.isGround,
         baseAngle,
         zLift,
-        speed: 0.65 + rand() * 0.55,
+        speed: 0.70 + rand() * 0.60,
         phase: rand(),
         len,
         wid,
