@@ -18,10 +18,46 @@ const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'ut
 
 const placeholdersOf = (str) => [...String(str).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
+// Strip comments and string/template literals so a guard on browser globals
+// only reads executable code: the dictionary legitimately contains UI copy
+// such as "private window closes".
+const codeOnly = (src) => {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (c === '/' && n === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      const quote = c;
+      i++;
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      out += ' ';
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+};
+
 test('src/i18n.js is a pure module with no DOM, Three.js, or localStorage references', () => {
   const src = read('src/i18n.js');
   assert.doesNotMatch(src, /from\s+['"]three/, 'i18n.js must not import three.js');
-  assert.doesNotMatch(src, /\b(document|window|localStorage)\b/, 'i18n.js must not touch browser globals');
+  assert.doesNotMatch(codeOnly(src), /\b(document|window|localStorage)\b/, 'i18n.js must not touch browser globals');
 });
 
 test('all six required languages are defined with native endonyms and BCP-47 tags', () => {
