@@ -18,6 +18,15 @@ const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'ut
 
 const placeholdersOf = (str) => [...String(str).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
+test('all video controls and lifecycle feedback are translated in all six languages', () => {
+  const keys = ['video', 'chooseVideo', 'clearVideo', 'videoFileAria',
+    'videoEmpty', 'videoLoading', 'videoReady', 'videoError', 'videoBlocked'];
+  for (const lang of LANGUAGE_IDS) {
+    for (const key of keys) assert.ok(MESSAGES[lang][`backdrop.${key}`]?.trim(), `${lang}: ${key}`);
+    assert.equal(t(lang, 'backdrop.videoReady', { name: 'local <video>.webm' }), 'local <video>.webm');
+  }
+});
+
 // Strip comments and string/template literals so a guard on browser globals
 // only reads executable code: the dictionary legitimately contains UI copy
 // such as "private window closes".

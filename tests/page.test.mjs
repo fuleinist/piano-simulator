@@ -309,6 +309,24 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   assert.match(backdropcommon, /transparent: true,\s*depthWrite: false/, 'the composite node material must keep transparent: true, depthWrite: false');
 });
 
+test('local video controls are accessible and separate from the built-in keyboard cycle', () => {
+  const input = html.match(/<input\b[^>]*\bid="videoFile"[^>]*>/)?.[0];
+  assert.ok(input);
+  assert.equal(attr(input, 'type'), 'file');
+  assert.equal(attr(input, 'accept'), 'video/*');
+  assert.ok(attr(input, 'aria-label'));
+  const toggle = html.match(/<button\b[^>]*\bid="videoBackdrop"[^>]*>/)?.[0];
+  assert.equal(attr(toggle, 'aria-pressed'), 'false');
+  assert.ok(/\bdisabled\b/.test(toggle), 'video needs a loaded file before activation');
+  assert.match(html, /id="chooseVideo"/);
+  assert.match(html, /id="clearVideo"/);
+  assert.match(html, /id="videoStatus"[^>]*role="status"/);
+  assert.match(css, /\.video-status\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{\s*\.video-controls\s+\.btn\s*\{[^}]*min-height:\s*44px/);
+  const main = read('src/main.js');
+  assert.match(main, /selection === videoSelection/, 'a late decode must not override a newer backdrop choice');
+});
+
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-fx="([^"]+)"[^>]*>/g)].map((m) => m[1]);
   assert.deepEqual(buttons, ['off', 'fire', 'sparkle', 'lighting', 'oil', 'quantum'], 'one button per effect, in cycle order');

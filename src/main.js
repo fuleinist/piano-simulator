@@ -437,7 +437,9 @@ document.querySelectorAll('[data-view]').forEach((b) => {
 
 // The backdrop under the piano. One row of buttons, and the B key cycles
 // through the scenes in order, so a player can try them without the panel.
+let videoSelection = 0;
 function setBackdrop(id) {
+  videoSelection++;
   scene.setBackdrop(id);
   syncBackdropUI();
 }
@@ -474,7 +476,9 @@ $('clearVideo').addEventListener('click', () => scene.backdrop.video.clear());
 $('videoFile').addEventListener('change', async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
-  if (file && await scene.backdrop.video.load(file)) setBackdrop('video');
+  if (!file) return;
+  const selection = ++videoSelection;
+  if (await scene.backdrop.video.load(file) && selection === videoSelection) setBackdrop('video');
 });
 syncVideoUI();
 document.querySelectorAll('[data-orbit]').forEach((b) => {
