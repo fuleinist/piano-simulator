@@ -11,6 +11,8 @@
 import { filterProviders, searchAll } from './midisources.js';
 import { formatBytes } from './library.js';
 import { REMOTE_PROVIDERS } from './sources/index.js';
+import { joinLocalizedLabels, translateLicence } from './i18n.js';
+import { i18n } from './i18nui.js';
 
 const DEBOUNCE_MS = 300;
 const MULTI_PROVIDER_LIMIT = 18;
@@ -29,9 +31,7 @@ function resolveInitialProviders(providers) {
 
 function joinLabels(providers) {
   const labels = providers.map((p) => p.label || p.id).filter(Boolean);
-  if (labels.length <= 1) return labels[0] || 'online catalogues';
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
-  return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`;
+  return joinLocalizedLabels(i18n.lang, labels);
 }
 
 function combineSignals(a, b) {
@@ -69,6 +69,9 @@ export class SearchPanel {
     this.timer = 0;
     this.busy = false;
     this.sourceBar = null;
+    this._lastQuery = '';
+    this._lastErrors = [];
+    this._searching = false;
 
     this._syncChrome();
     this._mountSourcePicker();
@@ -79,6 +82,21 @@ export class SearchPanel {
     dialog.addEventListener('close', () => {
       clearTimeout(this.timer);
       this.abort?.abort();
+    });
+
+    i18n.onChange(() => {
+      this._syncChrome();
+      this._syncSourceLabels();
+      if (this._searching && this._lastQuery) {
+        this._setStatus(i18n.t('search.searching', {
+          names: joinLabels(this.activeProviders()),
+          query: this._lastQuery,
+        }));
+      } else if (this._lastQuery || this.results.length || this._lastErrors.length) {
+        this._render(this._lastQuery, this._lastErrors);
+      } else {
+        this._setStatus(this._idleMessage());
+      }
     });
   }
 
@@ -132,6 +150,9 @@ export class SearchPanel {
     const trimmed = String(query ?? '').trim();
     if (!trimmed) {
       this.abort?.abort();
+      this._searching = false;
+      this._lastQuery = '';
+      this._lastErrors = [];
       this.results = [];
       this._render();
       this._setStatus(this._idleMessage());
@@ -144,22 +165,22 @@ export class SearchPanel {
     const active = this.activeProviders();
     const names = joinLabels(active);
     if (this.providers.length > 1) {
-      return `Searching ${names}. Pick sources above to narrow results; check the licence before you publish a recording.`;
+      return i18n.t('search.idleMulti', { names });
     }
-    return `Results come from ${names}. Check the licence before you publish a recording.`;
+    return i18n.t('search.idleSingle', { names });
   }
 
   _syncChrome() {
-    if (this.providers.length > 1) {
-      this.input.setAttribute('aria-label', 'Search online MIDI catalogues');
-      this.input.placeholder = 'Composer, song, or title…';
+    this.input.setAttribute('aria-label', i18n.t('search.inputAria'));
+    this.input.placeholder = i18n.t('search.inputPlaceholder');
+    if (!this._lastQuery && !this.results.length && !this._lastErrors.length) {
+      this._setStatus(this._idleMessage());
     }
-    this._setStatus(this._idleMessage());
 
     const footHint = this.dialog?.querySelector?.('.lib-foot .hint');
     if (footHint && typeof document !== 'undefined') {
       footHint.textContent = '';
-      footHint.append(this.providers.length > 1 ? 'Sources: ' : 'Source: ');
+      footHint.append(this.providers.length > 1 ? i18n.t('search.sourcesLabel') : i18n.t('search.sourceLabel'));
       this.providers.forEach((provider, idx) => {
         if (idx > 0) footHint.append(' · ');
         const label = provider.label || provider.id;
@@ -182,7 +203,7 @@ export class SearchPanel {
     const bar = document.createElement('div');
     bar.className = 'search-sources';
     bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', 'MIDI sources');
+    bar.setAttribute('aria-label', i18n.t('search.sourcesAria'));
     bar.style.display = 'flex';
     bar.style.flexWrap = 'wrap';
     bar.style.gap = '6px';
@@ -198,7 +219,7 @@ export class SearchPanel {
       bar.append(btn);
     };
 
-    makeButton('all', 'All sources');
+    makeButton('all', i18n.t('search.allSources'));
     for (const provider of this.providers) {
       makeButton(provider.id, provider.label || provider.id);
     }
@@ -212,6 +233,13 @@ export class SearchPanel {
     this.form.after(bar);
     this.sourceBar = bar;
     this._syncSourceButtons();
+  }
+
+  _syncSourceLabels() {
+    if (!this.sourceBar) return;
+    this.sourceBar.setAttribute('aria-label', i18n.t('search.sourcesAria'));
+    const allBtn = this.sourceBar.querySelector('button[data-source="all"]');
+    if (allBtn) allBtn.textContent = i18n.t('search.allSources');
   }
 
   _syncSourceButtons() {
@@ -229,9 +257,12 @@ export class SearchPanel {
     this.abort?.abort();
     const controller = new AbortController();
     this.abort = controller;
+    this._searching = true;
+    this._lastQuery = query;
+    this._lastErrors = [];
     const active = this.activeProviders();
     const limit = active.length > 1 ? MULTI_PROVIDER_LIMIT : 12;
-    this._setStatus(`Searching ${joinLabels(active)} for “${query}”…`);
+    this._setStatus(i18n.t('search.searching', { names: joinLabels(active), query }));
     this.list.hidden = true;
 
     try {
@@ -247,12 +278,16 @@ export class SearchPanel {
         { limit },
       );
       if (controller.signal.aborted) return;
+      this._searching = false;
       this.results = results;
+      this._lastErrors = errors;
       this._render(query, errors);
     } catch (error) {
       if (controller.signal.aborted) return;
+      this._searching = false;
       this.results = [];
-      this._render(query, [{ source: 'Search', message: String(error?.message || error) }]);
+      this._lastErrors = [{ source: i18n.t('search.button'), message: String(error?.message || error) }];
+      this._render(query, this._lastErrors);
     }
   }
 
@@ -268,20 +303,23 @@ export class SearchPanel {
 
     if (this.results.length) {
       const note = errors.length
-        ? ` (${errors.map((e) => e.source).join(', ')} unavailable)`
+        ? i18n.t('search.unavailableNote', { sources: errors.map((e) => e.source).join(', ') })
         : '';
-      this._setStatus(`${this.results.length} ${this.results.length === 1 ? 'result' : 'results'} for “${query}”${note}. Check the licence before you publish a recording.`);
+      this._setStatus(this.results.length === 1
+        ? i18n.t('search.resultsOne', { query, note })
+        : i18n.t('search.resultsMany', { count: this.results.length, query, note }));
       return;
     }
     if (errors.length) {
-      this._setStatus(`The search failed: ${errors.map((e) => `${e.source}: ${e.message}`).join('. ')}. Playback of your own files still works.`);
+      this._setStatus(i18n.t('search.failed', {
+        errors: errors.map((e) => `${e.source}: ${e.message}`).join('. '),
+      }));
       return;
     }
     if (query) {
-      const hint = this.providers.length > 1
-        ? 'Try another source, composer, or shorter title.'
-        : 'Try a composer or a shorter title.';
-      this._setStatus(`No pieces match “${query}”. ${hint}`);
+      this._setStatus(this.providers.length > 1
+        ? i18n.t('search.noMatchMulti', { query })
+        : i18n.t('search.noMatchSingle', { query }));
     }
   }
 
@@ -305,7 +343,7 @@ export class SearchPanel {
     const meta = document.createElement('span');
     meta.className = 'lib-meta';
     const licence = document.createElement('a');
-    licence.textContent = result.license;
+    licence.textContent = translateLicence(i18n.lang, result.license);
     if (result.licenseUrl) {
       licence.href = result.licenseUrl;
       licence.target = '_blank';
@@ -319,7 +357,7 @@ export class SearchPanel {
 
     const actions = document.createElement('div');
     actions.className = 'lib-actions';
-    for (const [act, label] of [['load', 'Load'], ['save', 'Save']]) {
+    for (const [act, label] of [['load', i18n.t('search.load')], ['save', i18n.t('search.save')]]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn small';
@@ -332,7 +370,7 @@ export class SearchPanel {
     source.href = result.sourceUrl;
     source.target = '_blank';
     source.rel = 'noopener noreferrer';
-    source.textContent = 'Item';
+    source.textContent = i18n.t('search.item');
     actions.append(source);
 
     row.append(main, actions);
@@ -349,16 +387,16 @@ export class SearchPanel {
     const buttons = [...row.querySelectorAll('button')];
     this.busy = true;
     buttons.forEach((b) => { b.disabled = true; });
-    const original = button.textContent;
-    button.textContent = button.dataset.act === 'save' ? 'Saving…' : 'Loading…';
+    const isSave = button.dataset.act === 'save';
+    button.textContent = isSave ? i18n.t('search.saving') : i18n.t('search.loading');
 
     try {
-      if (button.dataset.act === 'save') await this.onSave(result);
+      if (isSave) await this.onSave(result);
       else await this.onLoad(result);
-      button.textContent = button.dataset.act === 'save' ? 'Saved' : 'Loaded';
+      button.textContent = isSave ? i18n.t('search.saved') : i18n.t('search.loaded');
     } catch (error) {
-      this._setStatus(`That file did not load: ${error?.message || error}.`);
-      button.textContent = original;
+      this._setStatus(i18n.t('search.loadError', { message: error?.message || error }));
+      button.textContent = isSave ? i18n.t('search.save') : i18n.t('search.load');
     } finally {
       this.busy = false;
       buttons.forEach((b) => { b.disabled = false; });
