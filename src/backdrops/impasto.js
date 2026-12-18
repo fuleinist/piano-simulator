@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
+  Fn, abs, atan, attribute, cameraPosition, clamp, cos, dot, exp, float, fract,
   fwidth, length, max, mix, negate, normalize, positionLocal, positionView,
-  positionWorld, pow, screenCoordinate, sin, smoothstep, varying, vec2, vec3,
+  positionWorld, pow, screenCoordinate, sin, smoothstep, uv, varying, vec2, vec3,
   vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor } from '../backdroppolicy.js';
@@ -11,51 +11,157 @@ import {
   BOARD_W, X_MIN, createContext, hash12, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
-  World, createSkyDomeMesh, hexToSceneLinear, measureBuilders,
+  World, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive,
 } from './base.js';
 
-// 3D oil-paint gallery built inside the plate's own frame (+X across the
-// keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). Comprises an
-// inverted dark gallery dome with graded horizon haze into BACKDROPS.impasto.fog
-// and 7 depth-staggered non-rectangular sculpted paint slabs with unified causal
-// brush-flow relief, view-tangent parallax bristle micro-relief, and raking
-// gallery-light groove self-shadowing.
+// Dynamic 3D Van Gogh "Starry Night" oil-painting world built inside the plate's
+// own coordinate frame (+X across the keyboard, +Y toward the horizon = world -Z,
+// +Z up = world +Y, origin at y = PLATE_Y). Comprises:
+//   - Deep Prussian/ultramarine Starry Night sky dome with painted wind bands
+//     and radiant golden celestial halos fading into BACKDROPS.impasto.fog
+//   - Sculpted 3D oil-paint underpainting & vortex relief slabs (a ground canvas
+//     beneath the piano for top/close views + a concave panoramic canvas and
+//     depth-staggered vortex & orb relief medallions for front/perform/side views)
+//   - Thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons
+//     flowing along twin interlocking spirals, sweeping luminous horizon waves,
+//     and concentric orbiting golden-yellow celestial star/moon halos with
+//     bristle-groove relief, dual-pigment loading, and selective MRT bloom.
 
 const SKY_RADIUS = 560;
+const FLOW_ASPECT = 1.65;
 
-/** Seven depth-staggered organic paint slabs (5 lower/mid + 2 upper above-horizon slabs). */
+// Panoramic curved canvas amphitheater framing front, perform, and side views.
+const PAN_CX = 0.0;
+const PAN_CY = 186.0;
+const PAN_CZ = 62.0;
+const PAN_RX = 232.0;
+const PAN_RY = 118.0;
+const PAN_PITCH = 1.38;
+const PAN_BOW = 0.00075;
+
+// Deep swirling ground canvas beneath the piano framing top and close views.
+const GND_CX = 0.0;
+const GND_CY = 12.0;
+const GND_CZ = -2.8;
+const GND_RX = 88.0;
+const GND_RY = 56.0;
+
+// Iconic Starry Night feature coordinates in normalized canvas space (nx, ny).
+const VORTEX_MAIN_NX = -0.34;
+const VORTEX_MAIN_NY = 0.04;
+const VORTEX_SUB_NX = 0.38;
+const VORTEX_SUB_NY = -0.34;
+const ORB_MAIN_NX = 0.54;
+const ORB_MAIN_NY = 0.34;
+const ORB_TOP_NX = 0.06;
+const ORB_TOP_NY = 0.78;
+
+/** Five sculpted 3D Starry Night underpainting & vortex relief slabs. */
 const SLAB_SPECS = Object.freeze([
-  { id: 'ground', cx: 0, cy: 36, cz: -24.0, rx: 380, ry: 380, rot: 0.14, pitch: 0.0, yaw: 0.0, relief: 1.95, freq: 0.15, seed: 1.3, depth: 0.0, warm: 0.0, isGround: 1, order: 1 },
-  { id: 'deep-indigo', cx: -28, cy: 48, cz: -16.5, rx: 132, ry: 96, rot: 0.28, pitch: 0.08, yaw: 0.0, relief: 2.65, freq: 0.17, seed: 4.7, depth: 0.25, warm: -0.35, isGround: 0, order: 2 },
-  { id: 'mid-ochre', cx: 30, cy: 26, cz: -11.0, rx: 102, ry: 78, rot: -0.36, pitch: 0.05, yaw: 0.0, relief: 2.95, freq: 0.18, seed: 8.9, depth: 0.52, warm: 0.38, isGround: 0, order: 3 },
-  { id: 'near-umber', cx: -20, cy: 6, cz: -5.8, rx: 74, ry: 56, rot: 0.54, pitch: 0.02, yaw: 0.0, relief: 3.35, freq: 0.20, seed: 13.4, depth: 0.78, warm: -0.14, isGround: 0, order: 4 },
-  { id: 'crest-sienna', cx: 12, cy: -5, cz: -1.8, rx: 56, ry: 42, rot: -0.44, pitch: 0.0, yaw: 0.0, relief: 3.85, freq: 0.22, seed: 18.2, depth: 1.0, warm: 0.30, isGround: 0, order: 5 },
-  { id: 'upper-indigo', cx: 44, cy: 174, cz: 34.0, rx: 112, ry: 44, rot: -0.22, pitch: 1.32, yaw: -0.14, relief: 2.85, freq: 0.21, seed: 23.7, depth: 0.42, warm: -0.28, isGround: 0, order: 6 },
-  { id: 'upper-ochre', cx: -42, cy: 136, cz: 31.0, rx: 98, ry: 38, rot: 0.31, pitch: 1.26, yaw: 0.16, relief: 3.20, freq: 0.23, seed: 29.4, depth: 0.68, warm: 0.34, isGround: 0, order: 7 },
+  { id: 'ground', cx: 0, cy: 14, cz: -3.4, rx: 380, ry: 380, rot: 0.0, pitch: 0.0, yaw: 0.0, bow: 0.0, relief: 1.55, freq: 0.14, seed: 1.3, depth: 0.0, warm: 0.0, isGround: 1, isOrb: 0, order: 1 },
+  { id: 'backdrop', cx: PAN_CX, cy: PAN_CY + 4.0, cz: PAN_CZ, rx: 248, ry: 128, rot: 0.0, pitch: PAN_PITCH, yaw: 0.0, bow: PAN_BOW, relief: 2.95, freq: 0.16, seed: 4.7, depth: 0.44, warm: -0.18, isGround: 0, isOrb: 0, order: 2 },
+  { id: 'vortex-main', cx: PAN_CX + VORTEX_MAIN_NX * PAN_RX, cy: PAN_CY - 3.0, cz: PAN_CZ + VORTEX_MAIN_NY * PAN_RY, rx: 112, ry: 88, rot: 0.16, pitch: PAN_PITCH - 0.02, yaw: 0.12, bow: PAN_BOW * 0.65, relief: 3.75, freq: 0.19, seed: 9.4, depth: 0.72, warm: -0.04, isGround: 0, isOrb: 0, order: 3 },
+  { id: 'vortex-sub', cx: PAN_CX + VORTEX_SUB_NX * PAN_RX, cy: PAN_CY - 4.0, cz: PAN_CZ + VORTEX_SUB_NY * PAN_RY, rx: 78, ry: 60, rot: -0.24, pitch: PAN_PITCH - 0.04, yaw: -0.14, bow: PAN_BOW * 0.55, relief: 3.35, freq: 0.21, seed: 15.2, depth: 0.80, warm: 0.06, isGround: 0, isOrb: 0, order: 4 },
+  { id: 'orb-halo', cx: PAN_CX + ORB_MAIN_NX * PAN_RX, cy: PAN_CY - 5.0, cz: PAN_CZ + ORB_MAIN_NY * PAN_RY, rx: 56, ry: 56, rot: 0.0, pitch: PAN_PITCH, yaw: -0.08, bow: 0.0, relief: 2.45, freq: 0.20, seed: 22.8, depth: 0.96, warm: 0.95, isGround: 0, isOrb: 1, order: 5 },
 ]);
 
-/** Tier table: tier 2 drops to 4 slabs (keeping 1 upper slab) and halves radial/angular segments. */
+/**
+ * Adaptive quality tiers (0 = desktop high, 1 = mid/tablet, 2 = low/weak GPU).
+ * Tier 0 total: 9 objects / 88,576 triangles / 0 particles (ceiling 30 / 100,000 / 0).
+ * Tier 2 total: 6 objects / 7,060 triangles / 0 particles.
+ */
 const IMPASTO_TIERS = Object.freeze([
-  { slabs: [0, 1, 2, 3, 4, 5, 6], radialSegs: 36, angularSegs: 72 },
-  { slabs: [0, 1, 2, 4, 6], radialSegs: 28, angularSegs: 56 },
-  { slabs: [0, 2, 4, 6], radialSegs: 18, angularSegs: 36 },
+  { slabs: [0, 1, 2, 3, 4], radialSegs: 24, angularSegs: 48, skyStrokes: 1650, groundStrokes: 1100, orbStrokes: 420, segU: 6, segV: 2 },
+  { slabs: [0, 1, 2, 4], radialSegs: 18, angularSegs: 36, skyStrokes: 950, groundStrokes: 620, orbStrokes: 240, segU: 4, segV: 2 },
+  { slabs: [0, 1], radialSegs: 12, angularSegs: 24, skyStrokes: 420, groundStrokes: 260, orbStrokes: 110, segU: 3, segV: 1 },
 ]);
+
+// Reference Starry Night oil-paint palette (pre-converted to scene-linear RGB).
+const PALETTE = Object.freeze({
+  deepPrussian: hexToSceneLinear(0x05133a),
+  midnightIndigo: hexToSceneLinear(0x0b2562),
+  ultramarine: hexToSceneLinear(0x133c84),
+  cobalt: hexToSceneLinear(0x1f59a8),
+  brightCobalt: hexToSceneLinear(0x2870bc),
+  cerulean: hexToSceneLinear(0x549bc9),
+  iceCyan: hexToSceneLinear(0x9cd1e3),
+  paleMint: hexToSceneLinear(0xcfe8e4),
+  creamWhite: hexToSceneLinear(0xf2f2d8),
+  slateOchre: hexToSceneLinear(0x697c76),
+  mutedOlive: hexToSceneLinear(0x8e9b86),
+  warmGold: hexToSceneLinear(0xf2c952),
+  chromeYellow: hexToSceneLinear(0xf9df72),
+  butterCore: hexToSceneLinear(0xfffbe0),
+});
+
+function makeRng(seed) {
+  let s = seed | 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function lerpRgb(a, b, t, jitter = 0) {
+  const k = Math.max(0, Math.min(1, t));
+  const j = 1 + jitter;
+  return [
+    Math.max(0, (a[0] + (b[0] - a[0]) * k) * j),
+    Math.max(0, (a[1] + (b[1] - a[1]) * k) * j),
+    Math.max(0, (a[2] + (b[2] - a[2]) * k) * j),
+  ];
+}
 
 /** Deterministic per-slab multi-harmonic lobed radius so no rectangle edge ever appears. */
 function slabOutlineRadius(theta, seed, isGround) {
   if (isGround) return 1.0;
-  const h2 = 0.15 * Math.sin(2.0 * theta + seed * 1.7);
-  const h3 = 0.11 * Math.cos(3.0 * theta - seed * 2.3);
-  const h4 = 0.07 * Math.sin(4.0 * theta + seed * 3.1);
-  const h5 = 0.05 * Math.cos(5.0 * theta - seed * 0.9);
-  const h7 = 0.03 * Math.sin(7.0 * theta + seed * 4.4);
-  return 0.88 + h2 + h3 + h4 + h5 + h7;
+  const h2 = 0.12 * Math.sin(2.0 * theta + seed * 1.7);
+  const h3 = 0.08 * Math.cos(3.0 * theta - seed * 2.3);
+  const h4 = 0.05 * Math.sin(4.0 * theta + seed * 3.1);
+  const h5 = 0.03 * Math.cos(5.0 * theta - seed * 0.9);
+  return 0.91 + h2 + h3 + h4 + h5;
 }
 
 /**
- * Build one organic non-rectangular paint slab geometry in plate-frame coordinates.
- * Stores slab-local plane coordinates (aSlabUv) and slab basis (aSlabNorm) so both
- * horizontal lower slabs and steeply pitched upper slabs displace and shade identically.
+ * Analytical twin-vortex curl field matching Van Gogh's Starry Night sky swirls:
+ * giant clockwise left-center vortex, tighter lower-right counter-curling spiral,
+ * upper-right celestial orb swirl deflection, and a sweeping connecting sky wave.
+ */
+function evalStarryFlow(p) {
+  const c1 = vec2(VORTEX_MAIN_NX * FLOW_ASPECT, VORTEX_MAIN_NY);
+  const d1 = p.sub(c1);
+  const r1 = length(d1).add(0.015);
+  const cw1 = vec2(d1.y, d1.x.negate()).div(r1);
+  const in1 = d1.negate().div(r1);
+  const w1 = exp(r1.mul(r1).negate().mul(1.05));
+  const v1 = cw1.add(in1.mul(0.11)).mul(w1).mul(1.45);
+
+  const c2 = vec2(VORTEX_SUB_NX * FLOW_ASPECT, VORTEX_SUB_NY);
+  const d2 = p.sub(c2);
+  const r2 = length(d2).add(0.015);
+  const cw2 = vec2(d2.y, d2.x.negate()).div(r2);
+  const in2 = d2.negate().div(r2);
+  const w2 = exp(r2.mul(r2).negate().mul(2.45));
+  const v2 = cw2.add(in2.mul(0.15)).mul(w2).mul(1.30);
+
+  const c3 = vec2(ORB_MAIN_NX * FLOW_ASPECT, ORB_MAIN_NY);
+  const d3 = p.sub(c3);
+  const r3 = length(d3).add(0.015);
+  const ccw3 = vec2(d3.y.negate(), d3.x).div(r3);
+  const w3 = exp(r3.mul(r3).negate().mul(5.8));
+  const v3 = ccw3.mul(w3).mul(0.95);
+
+  const waveY = cos(p.x.mul(1.65).add(0.55)).mul(0.34);
+  const baseFlow = vec2(0.60, waveY);
+
+  const vel = v1.add(v2).add(v3).add(baseFlow.mul(0.52));
+  return vel.div(length(vel).add(1e-4));
+}
+
+/**
+ * Build one organic non-rectangular sculpted paint slab geometry in plate coordinates.
+ * Upper panoramic slabs bow concavely toward the camera so front, perform, and side
+ * views wrap seamlessly into the Starry Night canvas.
  */
 function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
   const ringVerts = angularSegs + 1;
@@ -73,8 +179,6 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
   const cY = Math.cos(spec.yaw);
   const sY = Math.sin(spec.yaw);
 
-  // Orthonormal slab frame in plate coordinates:
-  // pitch tilts +Y up toward +Z (so upper slabs face toward -Y / the stage camera).
   const uAxis = [cY, sY, 0];
   const vAxis = [-sY * cP, cY * cP, sP];
   const nAxis = [sY * sP, -cY * sP, cP];
@@ -82,9 +186,11 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
   const setVert = (idx, lx, ly, rNorm, baseLift) => {
     const rx = lx * cR - ly * sR;
     const ry = lx * sR + ly * cR;
-    const px = spec.cx + uAxis[0] * rx + vAxis[0] * ry + nAxis[0] * baseLift;
-    const py = spec.cy + uAxis[1] * rx + vAxis[1] * ry + nAxis[1] * baseLift;
-    const pz = spec.cz + uAxis[2] * rx + vAxis[2] * ry + nAxis[2] * baseLift;
+    const bowLift = spec.bow * rx * rx;
+    const lift = baseLift + bowLift;
+    const px = spec.cx + uAxis[0] * rx + vAxis[0] * ry + nAxis[0] * lift;
+    const py = spec.cy + uAxis[1] * rx + vAxis[1] * ry + nAxis[1] * lift;
+    const pz = spec.cz + uAxis[2] * rx + vAxis[2] * ry + nAxis[2] * lift;
     const o3 = idx * 3;
     positions[o3] = px;
     positions[o3 + 1] = py;
@@ -104,14 +210,14 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
     slabUv[o4 + 3] = spec.yaw;
   };
 
-  const centerLift = spec.isGround ? 0.0 : spec.relief * 0.55;
+  const centerLift = spec.isGround ? 0.0 : spec.relief * 0.45;
   setVert(0, 0, 0, 0, centerLift);
 
   let cursor = 1;
   for (let r = 1; r <= radialSegs; r++) {
     const t = r / radialSegs;
-    const radialStretch = spec.isGround ? (t * 0.24 + t * t * t * 0.76) : Math.pow(t, 1.06);
-    const dome = spec.isGround ? 0.0 : Math.pow(Math.max(0, 1 - t * t), 0.72) * spec.relief * 0.55;
+    const radialStretch = spec.isGround ? (t * 0.24 + t * t * t * 0.76) : Math.pow(t, 1.04);
+    const dome = spec.isGround ? 0.0 : Math.pow(Math.max(0, 1 - t * t), 0.75) * spec.relief * 0.45;
     for (let a = 0; a <= angularSegs; a++) {
       const theta = (a / angularSegs) * Math.PI * 2;
       const lobe = slabOutlineRadius(theta, spec.seed, spec.isGround);
@@ -147,23 +253,25 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
 }
 
 /**
- * Evaluate sharp ridged impasto brush relief in slab-local XY: crested palette-knife
- * stroke ridges with deep recessed grooves that survive at low viewing angles.
+ * Evaluate swirling ridged Van Gogh impasto relief in slab-local XY: concentric
+ * vortex waves and sculpted spiral crests that undulate smoothly with uTime.
  */
-function evalBrushRelief(localXY, seed, t) {
-  const flow = sin(localXY.x.mul(0.068).add(seed)).mul(1.45)
-    .add(cos(localXY.y.mul(0.092).sub(seed.mul(0.7))).mul(1.15));
-  // Sharp crested stroke waves (1 - |sin|) create tangible paint ridges + recessed troughs.
-  const p1 = localXY.x.mul(0.14).add(localXY.y.mul(0.32)).add(flow).sub(t.mul(0.20));
-  const p2 = localXY.x.mul(0.26).sub(localXY.y.mul(0.19)).sub(flow.mul(0.75)).add(seed.mul(1.3)).add(t.mul(0.14));
-  const crest1 = float(1.0).sub(abs(sin(p1)));
-  const crest2 = float(1.0).sub(abs(cos(p2)));
-  const ridge = crest1.mul(crest1).mul(0.68).add(crest2.mul(crest2).mul(0.42)).sub(0.45);
-  return ridge;
+function evalVortexRelief(localXY, seed, t) {
+  const r = length(localXY).mul(0.055);
+  const ang = atan(localXY.y, localXY.x);
+  const spiralA = r.mul(4.8).add(ang.mul(2.0)).sub(t.mul(0.28)).add(seed);
+  const spiralB = localXY.x.mul(0.075).add(sin(localXY.y.mul(0.065).add(seed)).mul(1.8)).add(t.mul(0.18));
+  const crest1 = float(1.0).sub(abs(sin(spiralA)));
+  const crest2 = float(1.0).sub(abs(cos(spiralB)));
+  return crest1.mul(crest1).mul(0.68).add(crest2.mul(crest2).mul(0.40)).sub(0.44);
 }
 
-/** Dark gallery sky dome matching BACKDROPS.impasto.background with seamless horizon haze. */
-function buildImpastoSky(_ctx, u) {
+/**
+ * Starry Night painted sky dome: deep Prussian-to-ultramarine canopy with
+ * swirling painterly sky bands, radiant golden celestial halos, and subtle
+ * woven canvas grain dissolving into BACKDROPS.impasto.fog.
+ */
+function buildStarrySky(_ctx, u) {
   const bg = BACKDROPS.impasto.background;
   const topLin = hexToSceneLinear(bg.top);
   const midLin = hexToSceneLinear(bg.mid);
@@ -174,29 +282,51 @@ function buildImpastoSky(_ctx, u) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const s1 = smoothstep(0.0, 0.22, elev);
-  const s2 = smoothstep(0.08, 0.56, elev);
+  const s1 = smoothstep(0.0, 0.24, elev);
+  const s2 = smoothstep(0.08, 0.62, elev);
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  const sunDot = max(dot(dir, sunDir), 0.0);
-  const glow = pow(sunDot, 4.5).mul(0.24).add(pow(sunDot, 16.0).mul(0.20));
-  skyLin.addAssign(vec3(...glowLin).mul(glow).mul(smoothstep(-0.08, 0.16, dir.y)));
+  // Sweeping painterly cerulean wind-ribbons painted across the upper night canopy.
+  const az = atan(dir.x, dir.z.negate());
+  const bandPhase = az.mul(4.5).add(sin(elev.mul(10.0).add(az.mul(2.0))).mul(1.4)).sub(u.uTime.mul(0.12));
+  const bandCrest = sin(bandPhase).mul(0.5).add(0.5);
+  const dashRipple = sin(az.mul(36.0).add(elev.mul(22.0)).sub(u.uTime.mul(0.35))).mul(0.5).add(0.5);
+  const skyBands = bandCrest.mul(bandCrest).mul(float(0.55).add(dashRipple.mul(0.45))).mul(smoothstep(0.04, 0.42, elev));
+  skyLin.addAssign(vec3(...PALETTE.cerulean).mul(skyBands).mul(0.26));
+
+  // Radiant Starry Night upper-right celestial orb concentric halo rings.
+  const orbDot = max(dot(dir, sunDir), 0.0);
+  const orbAngle = sqrt(max(float(1.0).sub(orbDot.mul(orbDot)), 0.0));
+  const ringRipple = sin(orbAngle.mul(42.0).sub(u.uTime.mul(0.75))).mul(0.5).add(0.5);
+  const innerCore = pow(orbDot, 64.0).mul(1.35);
+  const midHalo = pow(orbDot, 14.0).mul(float(0.30).add(ringRipple.mul(0.22)));
+  const outerAura = pow(orbDot, 4.2).mul(0.22);
+  const skyGate = smoothstep(-0.06, 0.14, dir.y);
+  skyLin.addAssign(vec3(...PALETTE.butterCore).mul(innerCore).mul(skyGate));
+  skyLin.addAssign(vec3(...glowLin).mul(midHalo).mul(skyGate));
+  skyLin.addAssign(vec3(...PALETTE.iceCyan).mul(outerAura).mul(skyGate));
+
+  // Secondary faint glowing star halo higher near zenith-center.
+  const topStarDir = normalize(vec3(0.08, 0.56, -0.82));
+  const topDot = max(dot(dir, topStarDir), 0.0);
+  const topHalo = pow(topDot, 22.0).mul(0.34).add(pow(topDot, 8.0).mul(0.12));
+  skyLin.addAssign(vec3(...PALETTE.creamWhite).mul(topHalo).mul(skyGate));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.92)
-    .add(float(1.0).sub(smoothstep(0.0, 0.20, elev)).mul(0.08));
+  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.90)
+    .add(float(1.0).sub(smoothstep(0.0, 0.18, elev)).mul(0.10));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
 
-/** Vertex stage: sculpted palette-knife ridge relief along slab normal + exact derived world normal. */
-function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
+/** Vertex stage for sculpted Starry Night underpainting & vortex relief slabs. */
+function buildSlabVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
   const pos = positionLocal;
   const aMeta = attribute('aSlabMeta', 'vec4');
   const aStyle = attribute('aSlabStyle', 'vec4');
-  const aUv = attribute('aSlabUv', 'vec4'); // localX, localY, pitch, yaw
+  const aUv = attribute('aSlabUv', 'vec4');
 
   const rNorm = aMeta.x;
   const seed = aMeta.y;
@@ -211,15 +341,14 @@ function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
   const worldBase = vec3(pos.x, float(PLATE_Y).add(pos.z), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
   const isUpper = smoothstep(0.5, 1.0, pitch);
-  // Keep strong relief at front preset distance (near slabs + upper gallery slabs).
-  const distFlat = mix(float(1.0).sub(smoothstep(105.0, 270.0, camDist)), float(0.88), isUpper);
+  const distFlat = mix(float(1.0).sub(smoothstep(105.0, 275.0, camDist)), float(0.90), isUpper);
   const edgeTaper = mix(float(1.0).sub(smoothstep(0.68, 0.98, rNorm)), float(1.0), isGround);
-  const amp = reliefScale.mul(float(0.72).add(energy.mul(0.85))).mul(distFlat).mul(edgeTaper);
+  const amp = reliefScale.mul(float(0.76).add(energy.mul(0.75))).mul(distFlat).mul(edgeTaper);
 
-  const eps = 0.35;
-  const h0 = evalBrushRelief(aUv.xy, seed, t).mul(amp);
-  const hx = evalBrushRelief(aUv.xy.add(vec2(eps, 0.0)), seed, t).mul(amp);
-  const hy = evalBrushRelief(aUv.xy.add(vec2(0.0, eps)), seed, t).mul(amp);
+  const eps = 0.45;
+  const h0 = evalVortexRelief(aUv.xy, seed, t).mul(amp);
+  const hx = evalVortexRelief(aUv.xy.add(vec2(eps, 0.0)), seed, t).mul(amp);
+  const hy = evalVortexRelief(aUv.xy.add(vec2(0.0, eps)), seed, t).mul(amp);
 
   const dhdx = hx.sub(h0).div(eps);
   const dhdy = hy.sub(h0).div(eps);
@@ -232,7 +361,6 @@ function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
   const vAxis = vec3(sY.negate().mul(cP), cY.mul(cP), sP);
   const nAxis = vec3(sY.mul(sP), cY.negate().mul(sP), cP);
 
-  // Tangent-space normal in plate frame -> world frame (x, z, -y).
   const nPlate = normalize(nAxis.sub(uAxis.mul(dhdx)).sub(vAxis.mul(dhdy)));
   const normalW = normalize(vec3(nPlate.x, nPlate.z, nPlate.y.negate()));
 
@@ -245,17 +373,17 @@ function buildImpastoVertex(ctx, u, vNormal, vMeta, vStyle, vUv) {
 }
 
 /**
- * Fragment stage: unified causal paint field (3 fbm calls), view-tangent
- * parallax bristle micro-relief, raking-sun groove self-shadowing, sharp ridge
- * specular catchlights, uPitchBalance ochre/indigo shift, uKeyTexture warming,
+ * Fragment stage for Starry Night sculpted underpainting slabs: domain-warped
+ * vortex FBM oil marbling (3 fbm calls), view-tangent parallax bristle relief,
+ * woven linen canvas grain in dark Prussian grooves, golden celestial orb glow,
  * and ragged palette-knife silhouettes.
  */
-function buildImpastoFragment(
+function buildSlabFragment(
   ctx,
   u,
   vNormal = vec3(0, 1, 0),
   vMeta = vec4(0.3, 1.3, 0.5, 0.0),
-  vStyle = vec4(0.0, 0.18, 50.0, 0.0),
+  vStyle = vec4(0.0, 0.16, 50.0, 0.0),
   vUv = vec4(0.0, 0.0, 0.0, 0.0),
 ) {
   const fogDepth = negate(positionView.z);
@@ -269,96 +397,116 @@ function buildImpastoFragment(
   const reliefH = vStyle.w;
   const isUpper = vUv.z;
 
-  const t = u.uTime.mul(0.055);
+  const t = u.uTime.mul(0.052);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.impasto.fog));
   const V = normalize(cameraPosition.sub(positionWorld));
-  const nearDetail = mix(float(1.0).sub(smoothstep(40.0, 210.0, viewDist)), float(0.82), isUpper);
+  const nearDetail = mix(float(1.0).sub(smoothstep(45.0, 230.0, viewDist)), float(0.86), isUpper);
 
-  // Sample domain-warped causal oil-paint field with subtle view-tangent parallax relief offset.
-  const pomShift = V.xz.div(max(abs(V.y), 0.35)).mul(clamp(reliefH.mul(0.035), -0.14, 0.14)).mul(nearDetail);
-  const p = vUv.xy.mul(freq).add(pomShift).add(vec2(seed.mul(2.1), seed.mul(1.37)));
-  const drift = vec2(t, t.mul(0.62));
-  const w1 = ctx.fbm(p.add(drift));
-  const warpGain = float(0.82).add(energy.mul(0.62));
-  const warped = p.add(vec2(w1.sub(0.5).mul(warpGain), w1.sub(0.5).mul(warpGain.negate().mul(0.84))));
-  const stroke = ctx.fbm(warped.mul(vec2(0.95, 1.95)).add(vec2(3.7, 1.9)).sub(vec2(t.mul(0.7), 0.0)));
-  const bristle = ctx.fbm(warped.mul(vec2(1.85, 4.40)).add(vec2(stroke.mul(1.15), w1.mul(0.75))));
+  // Flow-aligned Starry Night coordinates + subtle view-tangent parallax relief offset.
+  const pomShift = V.xz.div(max(abs(V.y), 0.35)).mul(clamp(reliefH.mul(0.032), -0.14, 0.14)).mul(nearDetail);
+  const normScale = mix(vec2(1.0 / PAN_RX, 1.0 / PAN_RY), vec2(1.0 / GND_RX, 1.0 / GND_RY), isGround);
+  const flowCoord = vec2(vUv.x.mul(normScale.x).mul(FLOW_ASPECT), vUv.y.mul(normScale.y));
+  const flowDir = evalStarryFlow(flowCoord);
+  const flowPerp = vec2(flowDir.y.negate(), flowDir.x);
 
-  // Crisp micro-grooves along stroke flow + raking-sun self-shadowing (POM silhouette-relief inspiration).
-  const groovePhase = warped.y.mul(12.5).add(stroke.mul(7.8)).add(bristle.mul(4.2));
+  const pBase = vUv.xy.mul(freq).add(pomShift).add(vec2(seed.mul(1.7), seed.mul(1.13)));
+  const p = pBase.add(flowDir.mul(t.mul(3.2)));
+  const w1 = ctx.fbm(p);
+  const warpGain = float(0.95).add(energy.mul(0.55));
+  const warped = p.add(flowDir.mul(w1.sub(0.5).mul(warpGain))).add(flowPerp.mul(w1.sub(0.5).mul(warpGain.mul(0.65))));
+  const stroke = ctx.fbm(vec2(dot(warped, flowDir).mul(0.85).sub(t.mul(1.4)), dot(warped, flowPerp).mul(2.35)).add(vec2(3.1, 1.7)));
+  const bristle = ctx.fbm(vec2(dot(warped, flowDir).mul(1.45), dot(warped, flowPerp).mul(4.80)).add(vec2(stroke.mul(1.2), w1.mul(0.8))));
+
+  // Anti-aliased Van Gogh brushstroke grooves + raking-light self-shadowing.
+  const groovePhase = dot(warped, flowPerp).mul(11.5).add(stroke.mul(7.2)).add(bristle.mul(3.8));
   const grooveAA = float(1.0).sub(smoothstep(1.4, 3.6, fwidth(groovePhase)));
   const grooveWave = sin(groovePhase);
   const grooveCrest = smoothstep(-0.15, 0.85, grooveWave).mul(grooveAA);
   const grooveSlope = cos(groovePhase).mul(grooveAA);
   const sunShiftPhase = groovePhase.add(u.uSunDir.x.mul(0.55)).add(u.uSunDir.z.mul(0.55));
-  const selfShadow = float(1.0).sub(smoothstep(0.15, 0.90, sin(sunShiftPhase).sub(grooveWave)).mul(0.32).mul(grooveAA).mul(nearDetail));
+  const selfShadow = float(1.0).sub(smoothstep(0.15, 0.90, sin(sunShiftPhase).sub(grooveWave)).mul(0.30).mul(grooveAA).mul(nearDetail));
 
-  const ridgeSharp = bristle.sub(0.48).mul(float(0.95).add(energy.mul(0.45))).add(grooveSlope.mul(0.42)).mul(nearDetail);
-  const N = normalize(normalize(vNormal).add(vec3(ridgeSharp.negate(), 0.0, stroke.sub(0.5).mul(0.55).mul(nearDetail))));
+  // Subtle woven linen canvas cross-hatch texture peeking through dark recesses.
+  const weavePhaseX = vUv.x.mul(4.2);
+  const weavePhaseY = vUv.y.mul(4.2);
+  const weaveAA = float(1.0).sub(smoothstep(1.4, 3.4, fwidth(weavePhaseX).add(fwidth(weavePhaseY))));
+  const canvasWeave = sin(weavePhaseX).mul(sin(weavePhaseY)).mul(0.055).mul(weaveAA).mul(nearDetail);
+
+  const ridgeSharp = bristle.sub(0.48).mul(float(0.95).add(energy.mul(0.40))).add(grooveSlope.mul(0.44)).mul(nearDetail);
+  const N = normalize(normalize(vNormal).add(vec3(ridgeSharp.negate(), 0.0, stroke.sub(0.5).mul(0.52).mul(nearDetail))));
   const H = normalize(u.uSunDir.add(V));
   const ndl = max(dot(N, u.uSunDir), 0.0);
 
-  // Sharp specular highlight edges along thick brush ridges + broader oil-varnish sheen.
-  const sharpSpec = pow(max(dot(N, H), 0.0), 28.0).mul(float(0.48).add(energy.mul(0.32)));
-  const broadSpec = pow(max(dot(N, H), 0.0), 7.0).mul(0.11);
+  const sharpSpec = pow(max(dot(N, H), 0.0), 26.0).mul(float(0.44).add(energy.mul(0.28)));
+  const broadSpec = pow(max(dot(N, H), 0.0), 7.0).mul(0.10);
   const spec = sharpSpec.add(broadSpec).mul(nearDetail.mul(0.75).add(0.25)).mul(selfShadow);
 
-  // Crisp oil-paint value contrast: deep grooves -> rich mid-pigment -> thick lit impasto peaks.
-  const cool = clamp(smoothstep(0.15, 0.85, balance).sub(warmBias.mul(0.38)), 0.0, 1.0);
-  const grooveDark = mix(vec3(0.016, 0.013, 0.015), vec3(0.012, 0.016, 0.028), cool);
-  const midPigment = mix(vec3(0.165, 0.082, 0.044), vec3(0.052, 0.092, 0.162), cool);
-  const highPigment = mix(vec3(0.320, 0.180, 0.095), vec3(0.125, 0.195, 0.285), cool);
+  // Starry Night oil pigment stratification: Prussian trough -> cobalt -> cerulean/cream crest.
+  const isOrbSlab = smoothstep(0.55, 0.88, warmBias);
+  const coolShift = clamp(smoothstep(0.15, 0.85, balance).sub(warmBias.mul(0.25)), 0.0, 1.0);
+  const grooveDark = mix(vec3(...PALETTE.deepPrussian), vec3(...PALETTE.midnightIndigo), coolShift.mul(0.45));
+  const midBlue = mix(vec3(...PALETTE.ultramarine), vec3(...PALETTE.cobalt), stroke);
+  const highBlue = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.iceCyan), smoothstep(0.42, 0.84, bristle));
 
-  const load = smoothstep(0.26, 0.74, stroke);
-  const ridgeMask = smoothstep(0.36, 0.78, bristle.add(grooveCrest.mul(0.22)).add(clamp(reliefH.mul(0.12), -0.18, 0.22)));
-  const grooveAO = float(0.62).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.38)).mul(selfShadow);
+  // Concentric radiant golden-cream bands on the celestial orb halo slab.
+  const orbRings = sin(rNorm.mul(22.0).sub(u.uTime.mul(0.95)).add(stroke.mul(2.2))).mul(0.5).add(0.5);
+  const orbCore = float(1.0).sub(smoothstep(0.0, 0.42, rNorm));
+  const orbMid = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.warmGold), smoothstep(0.78, 0.22, rNorm));
+  const orbHigh = mix(vec3(...PALETTE.creamWhite), vec3(...PALETTE.butterCore), orbCore.mul(0.85).add(orbRings.mul(0.15)));
+
+  const midPigment = mix(midBlue, orbMid, isOrbSlab);
+  const highPigment = mix(highBlue, orbHigh, isOrbSlab);
+
+  const load = smoothstep(0.24, 0.74, stroke);
+  const ridgeMask = smoothstep(0.36, 0.78, bristle.add(grooveCrest.mul(0.24)).add(clamp(reliefH.mul(0.11), -0.18, 0.22)));
+  const grooveAO = float(0.60).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.40)).mul(selfShadow);
 
   const col = mix(grooveDark, midPigment, load).mul(grooveAO).toVar();
-  col.assign(mix(col, highPigment, ridgeMask.mul(0.74).mul(ndl.mul(0.60).add(0.40))));
+  col.assign(mix(col, highPigment, ridgeMask.mul(0.76).mul(ndl.mul(0.55).add(0.45))));
+  col.addAssign(vec3(...PALETTE.butterCore).mul(orbCore).mul(isOrbSlab).mul(1.15));
   col.addAssign(u.uSunColor.mul(spec).mul(ridgeMask.mul(0.72).add(0.28)));
+  col.addAssign(vec3(0.08, 0.14, 0.24).mul(canvasWeave));
 
-  // Subtle depth-tier aerial separation (lighter on upper slabs so they stay crisp above horizon).
-  const layerMist = float(1.0).sub(depthFactor).mul(mix(float(0.16), float(0.08), isUpper));
+  const layerMist = float(1.0).sub(depthFactor).mul(mix(float(0.14), float(0.05), isUpper));
   col.assign(mix(col, fogLin, layerMist));
 
-  // Slightly subdue directly beneath the keyboard while warming slabs above sounding keys.
-  const kx = positionWorld.x.div(32.0);
-  const kz = positionWorld.z.add(5.0).div(15.0);
+  // Subdue directly beneath the keyboard so keys, hands, and bars remain crisp.
+  const kx = positionWorld.x.div(34.0);
+  const kz = positionWorld.z.add(5.0).div(16.0);
   const keyZone = exp(kx.mul(kx).negate().sub(kz.mul(kz)));
-  col.mulAssign(float(1.0).sub(keyZone.mul(0.12)));
+  col.mulAssign(float(1.0).sub(keyZone.mul(0.20).mul(isGround)));
 
   const keyX = keyGlow(positionWorld.x);
   const inBoard = smoothstep(X_MIN - 4.0, X_MIN + 2.0, positionWorld.x)
     .mul(smoothstep(X_MIN + BOARD_W + 4.0, X_MIN + BOARD_W - 2.0, positionWorld.x));
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0).mul(inBoard);
   const keyReach = exp(positionWorld.z.add(8.0).div(34.0).mul(positionWorld.z.add(8.0).div(34.0)).negate());
-  col.addAssign(vec3(0.42, 0.22, 0.09).mul(keyV).mul(keyReach).mul(float(0.55).add(depthFactor.mul(0.55))).mul(float(0.50).add(energy.mul(0.50))));
+  col.addAssign(vec3(...PALETTE.warmGold).mul(keyV).mul(keyReach).mul(float(0.45).add(depthFactor.mul(0.45))).mul(float(0.45).add(energy.mul(0.55))));
 
-  // Graded horizon haze into BACKDROPS.impasto.fog (kept soft on upper slabs so top half stays textured).
+  // Graded horizon haze into BACKDROPS.impasto.fog (kept soft on panoramic upper slabs).
   const lowerHaze = clamp(
-    smoothstep(86.0, 265.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.5).mul(0.52)),
+    smoothstep(96.0, 290.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.5).mul(0.48)),
     0.0,
     1.0,
   );
-  const upperHaze = smoothstep(210.0, 320.0, viewDist).mul(0.45);
+  const upperHaze = smoothstep(285.0, 440.0, viewDist).mul(0.32);
   col.assign(mix(col, fogLin, mix(lowerHaze.mul(0.84), upperHaze, isUpper)));
 
   const fin = ctx.finish(col);
-  // Ragged palette-knife silhouette dissolution on elevated & upper slabs; solid ground below.
-  const raggedRadius = rNorm.add(stroke.sub(0.5).mul(0.28)).add(bristle.sub(0.5).mul(0.14));
-  const distAlpha = mix(float(1.0).sub(smoothstep(190.0, 280.0, viewDist)), float(1.0), isUpper);
-  const slabAlpha = smoothstep(0.98, 0.62, raggedRadius).mul(distAlpha);
+  const raggedRadius = rNorm.add(stroke.sub(0.5).mul(0.24)).add(bristle.sub(0.5).mul(0.12));
+  const distAlpha = mix(float(1.0).sub(smoothstep(210.0, 310.0, viewDist)), float(1.0), isUpper);
+  const slabAlpha = smoothstep(0.98, 0.64, raggedRadius).mul(distAlpha);
   const alpha = mix(clamp(slabAlpha, 0.0, 1.0), float(1.0), isGround);
   return vec4(fin.rgb, alpha);
 }
 
-/** Shared node material for elevated/upper paint slabs or solid ground slab. */
-function createSlabMaterial(u, transparent) {
+/** Shared node material for sculpted Starry Night slabs (ground, sky/vortex, or orb halo). */
+function createSlabMaterial(u, transparent, isOrb = false) {
   const vNormal = varying(vec3(0, 1, 0), 'vImpastoNormal');
   const vMeta = varying(vec4(0.3, 1.3, 0.5, 0.0), 'vImpastoMeta');
-  const vStyle = varying(vec4(0.0, 0.18, 50.0, 0.0), 'vImpastoStyle');
+  const vStyle = varying(vec4(0.0, 0.16, 50.0, 0.0), 'vImpastoStyle');
   const vUv = varying(vec4(0.0, 0.0, 0.0, 0.0), 'vImpastoUv');
   const mat = new MeshBasicNodeMaterial({
     transparent,
@@ -368,9 +516,561 @@ function createSlabMaterial(u, transparent) {
     toneMapped: false,
     lights: false,
   });
-  mat.positionNode = Fn(() => buildImpastoVertex(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
-  mat.colorNode = Fn(() => buildImpastoFragment(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
+  mat.positionNode = Fn(() => buildSlabVertex(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
+  mat.colorNode = Fn(() => buildSlabFragment(createContext(u, false), u, vNormal, vMeta, vStyle, vUv))();
+  if (isOrb) {
+    setBloomEmissive(mat, Fn(() => {
+      const rNorm = vMeta.x;
+      const g = exp(rNorm.mul(rNorm).negate().mul(5.8)).mul(1.25);
+      return vec4(vec3(1.15, 0.94, 0.45).mul(g), clamp(g, 0.0, 1.0));
+    })());
+  }
   return mat;
+}
+
+/**
+ * Helper mapping normalized Starry Night canvas coordinates `(nx, ny)` + 2D stroke
+ * tangent/bitangent onto either the curved concave panoramic sky wall (`isGround = 0`)
+ * or the deep ground canvas beneath the piano (`isGround = 1`).
+ */
+function placeStrokeInPlate(finalNx, finalNy, dir2D, perp2D, vLocal, zLift, waveZ, archScale, isGround) {
+  const cP = Math.cos(PAN_PITCH);
+  const sP = Math.sin(PAN_PITCH);
+
+  const panU = vec3(1.0, 0.0, 0.0);
+  const panV = vec3(0.0, cP, sP);
+  const panN = vec3(0.0, -sP, cP);
+
+  const gndU = vec3(1.0, 0.0, 0.0);
+  const gndV = vec3(0.0, 1.0, 0.0);
+  const gndN = vec3(0.0, 0.0, 1.0);
+
+  const uAxis = mix(panU, gndU, isGround);
+  const vAxis = mix(panV, gndV, isGround);
+  const nAxis = mix(panN, gndN, isGround);
+
+  const origin = mix(vec3(PAN_CX, PAN_CY, PAN_CZ), vec3(GND_CX, GND_CY, GND_CZ), isGround);
+  const rx = mix(float(PAN_RX), float(GND_RX), isGround);
+  const ry = mix(float(PAN_RY), float(GND_RY), isGround);
+
+  const lx = finalNx.mul(rx);
+  const ly = finalNy.mul(ry);
+  const bow = lx.mul(lx).mul(PAN_BOW).mul(float(1.0).sub(isGround));
+  const archZ = float(1.0).sub(vLocal.mul(vLocal).mul(4.0)).mul(archScale);
+  const lift = zLift.add(waveZ).add(bow).add(archZ);
+
+  const platePos = origin.add(uAxis.mul(lx)).add(vAxis.mul(ly)).add(nAxis.mul(lift));
+
+  const bPlate = normalize(uAxis.mul(perp2D.x).add(vAxis.mul(perp2D.y)));
+  const nPlate = normalize(nAxis.add(bPlate.mul(vLocal.mul(0.95))));
+
+  // Plate-frame direction (x, y, z) -> world-space direction (x, z, -y).
+  const normalW = normalize(vec3(nPlate.x, nPlate.z, nPlate.y.negate()));
+  const bitanW = normalize(vec3(bPlate.x, bPlate.z, bPlate.y.negate()));
+  return { platePos, normalW, bitanW };
+}
+
+/**
+ * Vertex stage for GPU-advected 3D curved impasto sky/ground swirl strokes.
+ * Performs 2-step RK2 curl-field advection and curves each ribbon to 3rd-order
+ * arc accuracy along the twin interlocking Starry Night spirals.
+ */
+function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
+  const aSeed = attribute('aStrokeSeed', 'vec4'); // nx, ny, zLift, isGround
+  const aMetrics = attribute('aStrokeMetrics', 'vec4'); // len, wid, speed, phase
+  const aColA = attribute('aStrokeColorA', 'vec3');
+  const aColB = attribute('aStrokeColorB', 'vec3');
+
+  const nx = aSeed.x;
+  const ny = aSeed.y;
+  const zLift = aSeed.z;
+  const isGround = aSeed.w;
+  const strokeLen = aMetrics.x;
+  const strokeWid = aMetrics.y;
+  const speed = aMetrics.z;
+  const phase = aMetrics.w;
+
+  const uLocal = positionLocal.x;
+  const vLocal = positionLocal.y;
+
+  const cycle = fract(phase.add(u.uTime.mul(speed).mul(0.052)));
+  const lifeAlpha = smoothstep(0.0, 0.18, cycle).mul(smoothstep(1.0, 0.82, cycle));
+
+  // Smooth RK2 advection along the Starry Night curl field from the stroke's seed.
+  const p0 = vec2(nx.mul(FLOW_ASPECT), ny);
+  const advect = cycle.sub(0.5).mul(0.44);
+  const v0 = evalStarryFlow(p0);
+  const vMid = evalStarryFlow(p0.add(v0.mul(advect.mul(0.5))));
+  const centerP = p0.add(vMid.mul(advect));
+
+  // Curve the multi-segment 3D ribbon smoothly along the local spiral curvature.
+  const vC = evalStarryFlow(centerP);
+  const s = uLocal.mul(strokeLen);
+  const vSeg = evalStarryFlow(centerP.add(vC.mul(s.mul(0.5))));
+  const segP = centerP.add(vSeg.mul(s));
+  const perp2D = vec2(vSeg.y.negate(), vSeg.x);
+
+  const absU = abs(uLocal.mul(2.0));
+  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.38));
+  const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper)));
+  const finalNx = finalP.x.div(FLOW_ASPECT);
+  const finalNy = finalP.y;
+
+  const waveAmp = mix(float(1.65), float(0.28), isGround);
+  const waveZ = sin(length(segP).mul(5.0).sub(u.uTime.mul(0.85)).add(phase.mul(6.28318))).mul(waveAmp);
+  const archScale = strokeWid.mul(mix(float(24.0), float(5.5), isGround));
+
+  const { platePos, normalW, bitanW } = placeStrokeInPlate(
+    finalNx, finalNy, vSeg, perp2D, vLocal, zLift, waveZ, archScale, isGround,
+  );
+
+  const seedHash = fract(sin(dot(aSeed.xy, vec2(41.13, 289.7))).mul(43758.5453));
+  const uvNode = uv();
+  if (vUvMeta) vUvMeta.assign(vec4(uvNode.x, uvNode.y, lifeAlpha, seedHash));
+  if (vColA) vColA.assign(aColA);
+  if (vColB) vColB.assign(aColB);
+  if (vNorm) vNorm.assign(vec4(normalW, isGround));
+  if (vBitan) vBitan.assign(vec4(bitanW, 0.0));
+  return platePos;
+}
+
+/**
+ * Vertex stage for concentric orbiting 3D impasto brushstrokes forming the
+ * radiant upper-right Starry Night star/moon and secondary top star halo.
+ */
+function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
+  const aCenter = attribute('aOrbCenter', 'vec4'); // centerNx, centerNy, radiusNorm, isGround
+  const aOrbit = attribute('aOrbOrbit', 'vec4'); // baseAngle, zLift, speed, phase
+  const aMetrics = attribute('aOrbMetrics', 'vec4'); // len, wid, glowWeight, 0
+  const aColA = attribute('aStrokeColorA', 'vec3');
+  const aColB = attribute('aStrokeColorB', 'vec3');
+
+  const centerNx = aCenter.x;
+  const centerNy = aCenter.y;
+  const radiusNorm = aCenter.z;
+  const isGround = aCenter.w;
+  const baseAngle = aOrbit.x;
+  const zLift = aOrbit.y;
+  const speed = aOrbit.z;
+  const phase = aOrbit.w;
+  const strokeLen = aMetrics.x;
+  const strokeWid = aMetrics.y;
+  const glowWeight = aMetrics.z;
+
+  const uLocal = positionLocal.x;
+  const vLocal = positionLocal.y;
+
+  const angularSpeed = float(0.14).add(float(0.11).div(radiusNorm.add(0.14))).mul(speed);
+  const angle = baseAngle.add(u.uTime.mul(angularSpeed));
+  const arcOffset = uLocal.mul(strokeLen).div(max(radiusNorm, 0.032));
+  const segAngle = angle.add(arcOffset);
+
+  const wobble = sin(segAngle.mul(4.0).add(phase.mul(6.28318)).add(u.uTime.mul(0.65))).mul(0.0065);
+  const r = radiusNorm.add(wobble);
+
+  const centerFlow = vec2(centerNx.mul(FLOW_ASPECT), centerNy);
+  const segP = centerFlow.add(vec2(cos(segAngle), sin(segAngle)).mul(r));
+  const dir2D = vec2(sin(segAngle).negate(), cos(segAngle));
+  const perp2D = vec2(cos(segAngle), sin(segAngle));
+
+  const absU = abs(uLocal.mul(2.0));
+  const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.32));
+  const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper)));
+  const finalNx = finalP.x.div(FLOW_ASPECT);
+  const finalNy = finalP.y;
+
+  const pulse = float(0.90).add(sin(u.uTime.mul(1.7).add(phase.mul(6.28318))).mul(0.10));
+  const waveAmp = mix(float(0.85), float(0.16), isGround);
+  const waveZ = sin(segAngle.mul(2.0).add(u.uTime.mul(1.1))).mul(waveAmp);
+  const archScale = strokeWid.mul(mix(float(22.0), float(5.0), isGround));
+
+  const { platePos, normalW, bitanW } = placeStrokeInPlate(
+    finalNx, finalNy, dir2D, perp2D, vLocal, zLift, waveZ, archScale, isGround,
+  );
+
+  const seedHash = fract(sin(baseAngle.mul(78.233).add(radiusNorm.mul(311.7))).mul(43758.5453));
+  const uvNode = uv();
+  if (vUvMeta) vUvMeta.assign(vec4(uvNode.x, uvNode.y, pulse, seedHash));
+  if (vColA) vColA.assign(aColA);
+  if (vColB) vColB.assign(aColB);
+  if (vNorm) vNorm.assign(vec4(normalW, isGround));
+  if (vBitan) vBitan.assign(vec4(bitanW, glowWeight));
+  return platePos;
+}
+
+/**
+ * Fragment stage shared by all 3D curved Van Gogh impasto brushstroke ribbons:
+ * feathered bristle silhouette, anti-aliased parallel bristle grooves, raised
+ * wet-oil edge beads, dual-pigment loading, raking directional + golden orb
+ * lighting, and seamless ACES/sRGB tone fit.
+ */
+function buildStrokeFragment(
+  _ctx,
+  u,
+  vUvMeta = vec4(0.5, 0.5, 1.0, 0.5),
+  vColA = vec3(0.08, 0.24, 0.58),
+  vColB = vec3(0.45, 0.72, 0.88),
+  vNorm = vec4(0, 0, 1, 0),
+  vBitan = vec4(0, 1, 0, 0),
+) {
+  const suv = vUvMeta.xy;
+  const lifeAlpha = vUvMeta.z;
+  const seedHash = vUvMeta.w;
+  const isGround = vNorm.w;
+  const glowWeight = vBitan.w;
+
+  const centered = suv.mul(2.0).sub(1.0);
+  const absX = abs(centered.x);
+  const absY = abs(centered.y);
+
+  // Organic bristle-broken silhouette along tips and brush edges (no harsh card edges).
+  const bristleTrack = sin(suv.y.mul(26.0).add(seedHash.mul(19.3))).mul(0.5).add(0.5);
+  const tipBreak = sin(suv.y.mul(17.0).add(seedHash.mul(37.1))).mul(0.5).add(0.5);
+  const endMask = float(1.0).sub(smoothstep(float(0.58).sub(tipBreak.mul(0.24)), 0.99, absX));
+  const sideMask = float(1.0).sub(smoothstep(float(0.70).sub(bristleTrack.mul(0.18)), 0.99, absY));
+  const mask = endMask.mul(sideMask);
+
+  // Anti-aliased parallel bristle grooves + raised oil paint beads along ribbon margins.
+  const groovePhase = suv.y.mul(42.0).add(seedHash.mul(31.7));
+  const grooveAA = float(1.0).sub(smoothstep(1.5, 3.8, fwidth(groovePhase)));
+  const fineBristles = sin(groovePhase).mul(0.5).add(0.5).mul(grooveAA);
+  const edgeBead = smoothstep(0.42, 0.80, absY).mul(float(1.0).sub(smoothstep(0.80, 0.98, absY)));
+  const paintWave = sin(suv.x.mul(11.0).add(seedHash.mul(23.0))).mul(0.5).add(0.5);
+  const reliefH = fineBristles.mul(0.45).add(edgeBead.mul(0.65)).add(paintWave.mul(0.25));
+
+  const dHdV = cos(groovePhase).mul(0.52).mul(grooveAA).add(edgeBead.mul(centered.y).mul(0.85));
+  const N = normalize(normalize(vNorm.xyz).add(normalize(vBitan.xyz).mul(dHdV.mul(0.58))));
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const Lkey = normalize(u.uSunDir);
+  const H = normalize(Lkey.add(V));
+
+  // Dual-loaded Van Gogh oil pigment streaking across the bristles.
+  const streakMix = clamp(
+    suv.y.mul(0.62).add(fineBristles.sub(0.25).mul(0.50)).add(paintWave.sub(0.5).mul(0.22)),
+    0.0,
+    1.0,
+  );
+  const baseCol = mix(vColA, vColB, streakMix);
+
+  const ndl = max(dot(N, Lkey), 0.0);
+  const spec = pow(max(dot(N, H), 0.0), 24.0).mul(float(0.28).add(reliefH.mul(0.34)));
+
+  const lit = baseCol.mul(float(0.58).add(ndl.mul(0.52)))
+    .add(u.uSunColor.mul(spec).mul(0.42))
+    .add(baseCol.mul(glowWeight).mul(0.62))
+    .toVar();
+
+  // Gently subdue ground strokes directly under the keyboard for key/bar readability.
+  const kx = positionWorld.x.div(32.0);
+  const kz = positionWorld.z.add(5.0).div(15.0);
+  const keyZone = exp(kx.mul(kx).negate().sub(kz.mul(kz)));
+  lit.mulAssign(float(1.0).sub(keyZone.mul(0.22).mul(isGround)));
+
+  const cBase = toSRGB(toneFit(lit, u.uExposure));
+  const fogDepth = negate(positionView.z);
+  const fogT = mix(smoothstep(310.0, 460.0, fogDepth).mul(0.28), smoothstep(105.0, 260.0, fogDepth).mul(0.76), isGround);
+  const cFog = mix(cBase, u.uFogColor, fogT);
+  const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
+  const alpha = clamp(smoothstep(0.08, 0.44, mask).mul(lifeAlpha), 0.0, 1.0);
+  return vec4(cFog.add(dither), alpha);
+}
+
+function createSwirlStrokeMaterial(u) {
+  const vUvMeta = varying(vec4(0.5, 0.5, 1.0, 0.5), 'vSnSwirlUvMeta');
+  const vColA = varying(vec3(0.08, 0.24, 0.58), 'vSnSwirlColA');
+  const vColB = varying(vec3(0.45, 0.72, 0.88), 'vSnSwirlColB');
+  const vNorm = varying(vec4(0, 0, 1, 0), 'vSnSwirlNorm');
+  const vBitan = varying(vec4(0, 1, 0, 0), 'vSnSwirlBitan');
+  const mat = new MeshBasicNodeMaterial({
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: true,
+    fog: false,
+    toneMapped: false,
+    lights: false,
+  });
+  mat.positionNode = Fn(() => buildSwirlStrokeVertex(createContext(u, false), u, vUvMeta, vColA, vColB, vNorm, vBitan))();
+  mat.colorNode = Fn(() => buildStrokeFragment(createContext(u, false), u, vUvMeta, vColA, vColB, vNorm, vBitan))();
+  return mat;
+}
+
+function createOrbStrokeMaterial(u) {
+  const vUvMeta = varying(vec4(0.5, 0.5, 1.0, 0.5), 'vSnOrbUvMeta');
+  const vColA = varying(vec3(0.95, 0.82, 0.35), 'vSnOrbColA');
+  const vColB = varying(vec3(1.0, 0.96, 0.80), 'vSnOrbColB');
+  const vNorm = varying(vec4(0, 0, 1, 0), 'vSnOrbNorm');
+  const vBitan = varying(vec4(0, 1, 0, 0.5), 'vSnOrbBitan');
+  const mat = new MeshBasicNodeMaterial({
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: true,
+    fog: false,
+    toneMapped: false,
+    lights: false,
+  });
+  mat.positionNode = Fn(() => buildOrbStrokeVertex(createContext(u, false), u, vUvMeta, vColA, vColB, vNorm, vBitan))();
+  mat.colorNode = Fn(() => buildStrokeFragment(createContext(u, false), u, vUvMeta, vColA, vColB, vNorm, vBitan))();
+  setBloomEmissive(mat, Fn(() => {
+    const centered = vUvMeta.xy.mul(2.0).sub(1.0);
+    const mask = float(1.0).sub(smoothstep(0.45, 0.98, abs(centered.x)))
+      .mul(float(1.0).sub(smoothstep(0.55, 0.98, abs(centered.y))));
+    const g = mask.mul(vUvMeta.z).mul(vBitan.w).mul(1.45);
+    return vec4(vColA.mul(g), clamp(g, 0.0, 1.0));
+  })());
+  return mat;
+}
+
+/**
+ * Populate one InstancedMesh of 3D Starry Night swirling impasto brushstrokes
+ * sorted in painter's order (deep Prussian shadows -> cobalt -> cerulean -> cream crests).
+ */
+function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, order, material) {
+  const geo = new THREE.PlaneGeometry(1, 1, segU, segV);
+  const mesh = new THREE.InstancedMesh(geo, material, count);
+  mesh.name = name;
+  mesh.renderOrder = order;
+  mesh.frustumCulled = false;
+
+  const rand = makeRng(seedNum);
+  const horizonCount = Math.floor(count * 0.11);
+  const strokes = new Array(count);
+
+  for (let i = 0; i < count; i++) {
+    let nx;
+    let ny;
+    let zLift;
+    let len;
+    let wid;
+    let colA;
+    let colB;
+
+    if (i < horizonCount) {
+      // Sweeping luminous horizon wave strokes along the lower edge.
+      nx = rand() * 2.16 - 1.08;
+      ny = -0.96 + rand() * 0.36 + 0.07 * Math.sin(nx * 2.8) + 0.09 * nx;
+      len = 0.16 + rand() * 0.16;
+      wid = 0.024 + rand() * 0.022;
+      const pick = rand();
+      if (pick < 0.36) {
+        colA = PALETTE.creamWhite;
+        colB = PALETTE.iceCyan;
+        zLift = 0.72 + rand() * 0.24;
+      } else if (pick < 0.68) {
+        colA = PALETTE.cerulean;
+        colB = lerpRgb(PALETTE.chromeYellow, PALETTE.creamWhite, 0.52);
+        zLift = 0.56 + rand() * 0.22;
+      } else {
+        colA = PALETTE.ultramarine;
+        colB = PALETTE.cerulean;
+        zLift = 0.30 + rand() * 0.20;
+      }
+    } else {
+      // Main twin interlocking Starry Night sky vortices.
+      nx = rand() * 2.16 - 1.08;
+      ny = rand() * 1.94 - 0.94;
+      const px = nx * FLOW_ASPECT;
+
+      // Gently nudge strokes out of the tight inner orb core so concentric orb rings read cleanly.
+      const dOrb = Math.hypot(px - ORB_MAIN_NX * FLOW_ASPECT, ny - ORB_MAIN_NY);
+      if (dOrb < 0.16) {
+        const ang = Math.atan2(ny - ORB_MAIN_NY, px - ORB_MAIN_NX * FLOW_ASPECT);
+        const pushedR = 0.17 + rand() * 0.22;
+        nx = (ORB_MAIN_NX * FLOW_ASPECT + Math.cos(ang) * pushedR) / FLOW_ASPECT;
+        ny = ORB_MAIN_NY + Math.sin(ang) * pushedR;
+      }
+
+      const px2 = nx * FLOW_ASPECT;
+      const dMain = Math.hypot(px2 - VORTEX_MAIN_NX * FLOW_ASPECT, ny - VORTEX_MAIN_NY);
+      const aMain = Math.atan2(ny - VORTEX_MAIN_NY, px2 - VORTEX_MAIN_NX * FLOW_ASPECT);
+      const dSub = Math.hypot(px2 - VORTEX_SUB_NX * FLOW_ASPECT, ny - VORTEX_SUB_NY);
+      const aSub = Math.atan2(ny - VORTEX_SUB_NY, px2 - VORTEX_SUB_NX * FLOW_ASPECT);
+
+      const bandMain = Math.sin(dMain * 13.5 + aMain * 2.0);
+      const bandSub = Math.sin(dSub * 16.5 + aSub * 2.0);
+      const crest = Math.max(
+        bandMain * Math.exp(-dMain * 0.95),
+        bandSub * Math.exp(-dSub * 1.75),
+      );
+      const tone = crest * 0.5 + 0.5 + (rand() - 0.5) * 0.30;
+
+      len = 0.12 + rand() * 0.14;
+      wid = 0.022 + rand() * 0.024;
+
+      if (tone < 0.27) {
+        colA = PALETTE.deepPrussian;
+        colB = PALETTE.midnightIndigo;
+        zLift = 0.10 + rand() * 0.16;
+        wid *= 1.12;
+      } else if (tone < 0.52) {
+        colA = PALETTE.ultramarine;
+        colB = PALETTE.cobalt;
+        zLift = 0.28 + rand() * 0.18;
+      } else if (tone < 0.74) {
+        colA = PALETTE.cobalt;
+        colB = PALETTE.cerulean;
+        zLift = 0.48 + rand() * 0.18;
+      } else if (tone < 0.87) {
+        colA = rand() < 0.18 ? PALETTE.slateOchre : PALETTE.cerulean;
+        colB = PALETTE.iceCyan;
+        zLift = 0.68 + rand() * 0.18;
+      } else {
+        // Thick titanium-cream & subtle ochre-gold crest ribbons along the spiral ridge.
+        colA = rand() < 0.20 ? PALETTE.mutedOlive : PALETTE.iceCyan;
+        colB = rand() < 0.22 ? PALETTE.chromeYellow : PALETTE.creamWhite;
+        zLift = 0.84 + rand() * 0.20;
+        wid *= 0.92;
+      }
+    }
+
+    const jitterA = (rand() - 0.5) * 0.16;
+    const jitterB = (rand() - 0.5) * 0.16;
+    const scaleZ = isGround ? 1.55 : 11.5;
+    const baseZ = isGround ? 0.25 : 2.8;
+    strokes[i] = {
+      nx,
+      ny,
+      zLift: baseZ + zLift * scaleZ,
+      len,
+      wid,
+      speed: 0.62 + rand() * 0.58,
+      phase: rand(),
+      colA: lerpRgb(colA, colB, rand() * 0.18, jitterA),
+      colB: lerpRgb(colB, colA, rand() * 0.18, jitterB),
+    };
+  }
+
+  // Sort back-to-front by sculptural Z relief so thick bright crests layer cleanly over Prussian shadows.
+  strokes.sort((a, b) => a.zLift - b.zLift);
+
+  const seedArr = new Float32Array(count * 4);
+  const metricArr = new Float32Array(count * 4);
+  const colAArr = new Float32Array(count * 3);
+  const colBArr = new Float32Array(count * 3);
+  const idMat = new THREE.Matrix4();
+
+  for (let i = 0; i < count; i++) {
+    const s = strokes[i];
+    const o4 = i * 4;
+    const o3 = i * 3;
+    seedArr.set([s.nx, s.ny, s.zLift, isGround ? 1.0 : 0.0], o4);
+    metricArr.set([s.len, s.wid, s.speed, s.phase], o4);
+    colAArr.set(s.colA, o3);
+    colBArr.set(s.colB, o3);
+    mesh.setMatrixAt(i, idMat);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  geo.setAttribute('aStrokeSeed', new THREE.InstancedBufferAttribute(seedArr, 4));
+  geo.setAttribute('aStrokeMetrics', new THREE.InstancedBufferAttribute(metricArr, 4));
+  geo.setAttribute('aStrokeColorA', new THREE.InstancedBufferAttribute(colAArr, 3));
+  geo.setAttribute('aStrokeColorB', new THREE.InstancedBufferAttribute(colBArr, 3));
+  return mesh;
+}
+
+/**
+ * Populate one InstancedMesh of concentric orbiting 3D impasto brushstrokes for
+ * the radiant upper-right Starry Night star/moon and secondary upper star halos
+ * across both the panoramic sky wall and the ground canvas.
+ */
+function createOrbStrokesMesh(count, segU, segV, material) {
+  const geo = new THREE.PlaneGeometry(1, 1, segU, segV);
+  const mesh = new THREE.InstancedMesh(geo, material, count);
+  mesh.name = 'impasto:strokes:orb';
+  mesh.renderOrder = 8;
+  mesh.frustumCulled = false;
+
+  const rand = makeRng(18890624);
+  const specs = [
+    { cx: ORB_MAIN_NX, cy: ORB_MAIN_NY, rMin: 0.024, rMax: 0.36, isGround: 0, share: 0.48, glow: 1.0 },
+    { cx: ORB_TOP_NX, cy: ORB_TOP_NY, rMin: 0.024, rMax: 0.24, isGround: 0, share: 0.16, glow: 0.65 },
+    { cx: ORB_MAIN_NX, cy: ORB_MAIN_NY, rMin: 0.026, rMax: 0.32, isGround: 1, share: 0.28, glow: 0.85 },
+    { cx: -0.05, cy: 0.64, rMin: 0.024, rMax: 0.19, isGround: 1, share: 0.08, glow: 0.55 },
+  ];
+
+  const strokes = new Array(count);
+  let cursor = 0;
+  for (let sIdx = 0; sIdx < specs.length; sIdx++) {
+    const sp = specs[sIdx];
+    const n = sIdx === specs.length - 1 ? count - cursor : Math.max(1, Math.round(count * sp.share));
+    for (let k = 0; k < n && cursor < count; k++) {
+      const rNorm = Math.pow(rand(), 1.18);
+      const radius = sp.rMin + rNorm * (sp.rMax - sp.rMin);
+      const baseAngle = rand() * Math.PI * 2;
+      const len = 0.072 + rNorm * 0.115;
+      const wid = 0.024 + rand() * 0.020;
+
+      let colA;
+      let colB;
+      let glowWeight;
+      if (rNorm < 0.22) {
+        colA = PALETTE.butterCore;
+        colB = PALETTE.chromeYellow;
+        glowWeight = 1.0 * sp.glow;
+      } else if (rNorm < 0.48) {
+        colA = PALETTE.chromeYellow;
+        colB = PALETTE.creamWhite;
+        glowWeight = 0.72 * sp.glow;
+      } else if (rNorm < 0.74) {
+        colA = PALETTE.creamWhite;
+        colB = PALETTE.iceCyan;
+        glowWeight = 0.38 * sp.glow;
+      } else {
+        colA = PALETTE.cerulean;
+        colB = PALETTE.brightCobalt;
+        glowWeight = 0.14 * sp.glow;
+      }
+
+      const scaleZ = sp.isGround ? 1.6 : 11.5;
+      const baseZ = sp.isGround ? 0.55 : 4.5;
+      const zLift = baseZ + (1.0 - rNorm * 0.72 + (rand() - 0.5) * 0.12) * scaleZ;
+
+      strokes[cursor++] = {
+        cx: sp.cx,
+        cy: sp.cy,
+        radius,
+        isGround: sp.isGround,
+        baseAngle,
+        zLift,
+        speed: 0.65 + rand() * 0.55,
+        phase: rand(),
+        len,
+        wid,
+        glowWeight,
+        colA: lerpRgb(colA, colB, rand() * 0.15, (rand() - 0.5) * 0.10),
+        colB: lerpRgb(colB, colA, rand() * 0.15, (rand() - 0.5) * 0.10),
+      };
+    }
+  }
+
+  // Draw outer cerulean halo rings first, incandescent golden-cream core rings last.
+  strokes.sort((a, b) => b.radius - a.radius);
+
+  const centerArr = new Float32Array(count * 4);
+  const orbitArr = new Float32Array(count * 4);
+  const metricArr = new Float32Array(count * 4);
+  const colAArr = new Float32Array(count * 3);
+  const colBArr = new Float32Array(count * 3);
+  const idMat = new THREE.Matrix4();
+
+  for (let i = 0; i < count; i++) {
+    const s = strokes[i];
+    const o4 = i * 4;
+    const o3 = i * 3;
+    centerArr.set([s.cx, s.cy, s.radius, s.isGround], o4);
+    orbitArr.set([s.baseAngle, s.zLift, s.speed, s.phase], o4);
+    metricArr.set([s.len, s.wid, s.glowWeight, 0.0], o4);
+    colAArr.set(s.colA, o3);
+    colBArr.set(s.colB, o3);
+    mesh.setMatrixAt(i, idMat);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  geo.setAttribute('aOrbCenter', new THREE.InstancedBufferAttribute(centerArr, 4));
+  geo.setAttribute('aOrbOrbit', new THREE.InstancedBufferAttribute(orbitArr, 4));
+  geo.setAttribute('aOrbMetrics', new THREE.InstancedBufferAttribute(metricArr, 4));
+  geo.setAttribute('aStrokeColorA', new THREE.InstancedBufferAttribute(colAArr, 3));
+  geo.setAttribute('aStrokeColorB', new THREE.InstancedBufferAttribute(colBArr, 3));
+  return mesh;
 }
 
 export class ImpastoWorld extends World {
@@ -383,16 +1083,23 @@ export class ImpastoWorld extends World {
     super(options);
     this._groundMat = null;
     this._slabMat = null;
+    this._orbSlabMat = null;
+    this._swirlStrokeMat = null;
+    this._orbStrokeMat = null;
     this._slabMeshes = [];
+    this._strokeMeshes = [];
     this._builtTier = -1;
   }
 
   _build() {
     const frame = this.plateFrame();
     this._group.add(frame);
-    frame.add(createSkyDomeMesh('impasto:sky', SKY_RADIUS, buildImpastoSky, this.uniforms));
-    this._groundMat = createSlabMaterial(this.uniforms, false);
-    this._slabMat = createSlabMaterial(this.uniforms, true);
+    frame.add(createSkyDomeMesh('impasto:sky', SKY_RADIUS, buildStarrySky, this.uniforms));
+    this._groundMat = createSlabMaterial(this.uniforms, false, false);
+    this._slabMat = createSlabMaterial(this.uniforms, true, false);
+    this._orbSlabMat = createSlabMaterial(this.uniforms, true, true);
+    this._swirlStrokeMat = createSwirlStrokeMaterial(this.uniforms);
+    this._orbStrokeMat = createOrbStrokeMaterial(this.uniforms);
     this._rebuildTierContent(this._tier);
   }
 
@@ -407,17 +1114,38 @@ export class ImpastoWorld extends World {
     }
     this._slabMeshes.length = 0;
 
+    for (const old of this._strokeMeshes) {
+      frame.remove(old);
+      old.geometry.dispose();
+    }
+    this._strokeMeshes.length = 0;
+
     const cfg = IMPASTO_TIERS[clamped];
     for (const sIdx of cfg.slabs) {
       const spec = SLAB_SPECS[sIdx];
       const geo = createPaintSlabGeometry(spec, cfg.radialSegs, cfg.angularSegs);
-      const mesh = new THREE.Mesh(geo, spec.isGround ? this._groundMat : this._slabMat);
+      const mat = spec.isGround ? this._groundMat : (spec.isOrb ? this._orbSlabMat : this._slabMat);
+      const mesh = new THREE.Mesh(geo, mat);
       mesh.name = `impasto:slab:${spec.id}`;
       mesh.renderOrder = spec.order;
       mesh.frustumCulled = false;
       frame.add(mesh);
       this._slabMeshes.push(mesh);
     }
+
+    const skyStrokes = createSwirlStrokesMesh(
+      'impasto:strokes:sky-swirl', cfg.skyStrokes, cfg.segU, cfg.segV, false, 188906, 6, this._swirlStrokeMat,
+    );
+    const groundStrokes = createSwirlStrokesMesh(
+      'impasto:strokes:ground-swirl', cfg.groundStrokes, cfg.segU, cfg.segV, true, 188907, 7, this._swirlStrokeMat,
+    );
+    const orbStrokes = createOrbStrokesMesh(cfg.orbStrokes, cfg.segU, cfg.segV, this._orbStrokeMat);
+
+    for (const strokes of [skyStrokes, groundStrokes, orbStrokes]) {
+      frame.add(strokes);
+      this._strokeMeshes.push(strokes);
+    }
+
     this._builtTier = clamped;
   }
 
@@ -427,14 +1155,17 @@ export class ImpastoWorld extends World {
     if (this._built && !this._disposed) this._rebuildTierContent(clamped);
   }
 
-  /** Zero-allocation per-frame hook (GPU relief & paint flow track uTime/uEnergy directly). */
+  /** Zero-allocation per-frame hook (all 3D brushstroke advection, vortex waves, and orb orbits run on GPU via uTime). */
   update(_dt, _ctx) {}
 
   usage() {
     return measureBuilders([
-      buildImpastoSky,
-      (ctx, u) => buildImpastoVertex(ctx, u, null, null, null, null),
-      buildImpastoFragment,
+      buildStarrySky,
+      (ctx, u) => buildSlabVertex(ctx, u, null, null, null, null),
+      buildSlabFragment,
+      (ctx, u) => buildSwirlStrokeVertex(ctx, u, null, null, null, null, null),
+      (ctx, u) => buildOrbStrokeVertex(ctx, u, null, null, null, null, null),
+      buildStrokeFragment,
     ], this.uniforms);
   }
 
@@ -444,9 +1175,20 @@ export class ImpastoWorld extends World {
 
   dispose() {
     this._slabMeshes.length = 0;
+    this._strokeMeshes.length = 0;
+    const sharedMats = [
+      this._groundMat, this._slabMat, this._orbSlabMat,
+      this._swirlStrokeMat, this._orbStrokeMat,
+    ];
     this._groundMat = null;
     this._slabMat = null;
+    this._orbSlabMat = null;
+    this._swirlStrokeMat = null;
+    this._orbStrokeMat = null;
     this._builtTier = -1;
     super.dispose();
+    for (const mat of sharedMats) {
+      if (mat && typeof mat.dispose === 'function') mat.dispose();
+    }
   }
 }

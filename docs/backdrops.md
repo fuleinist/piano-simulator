@@ -14,7 +14,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
-| `impasto` | `#242228` (`0x242228`) | `30 / 100,000 / 0` | `8 / 37,000 / 0` | `5 / 6,256 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
+| `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `blackhole` | `#04050c` (`0x04050c`) | `16 / 40,000 / 0` | `9 / 13,756 / 0` | `6 / 3,420 / 0` | None |
 | `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 15,860 / 256` | `8 / 5,500 / 128` | `uEnergy`, `uKeyTexture` |
 
@@ -107,13 +107,13 @@ A late-afternoon 3D desert heightfield sculpted by two octaves of asymmetric rid
 
 ## Impasto (`impasto`)
 
-A 3D oil-paint gallery composed of depth-staggered non-rectangular sculpted paint slabs with vertex-stage brush relief, domain-warped FBM heavy-brush marbling, carved anisotropic grooves, and sharp gallery-light specular ridges.
+A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
 
-- **Objects drawn**: Inverted dark gallery dome (`impasto:sky`) and 7 sculpted organic paint slabs (`impasto:slab:ground`, `deep-indigo`, `mid-ochre`, `near-umber`, `crest-sienna`, plus two pitched upper slabs `upper-indigo` and `upper-ochre` above the horizon; reduced to 4 slabs at half segment resolution at tier 2).
+- **Objects drawn**: Starry Night painted sky dome (`impasto:sky`), 5 sculpted organic oil-paint slabs (`impasto:slab:ground`, `backdrop`, `vortex-main`, `vortex-sub`, `orb-halo`; reduced to 2 slabs at tier 2), and 3 instanced 3D curved brushstroke ribbon layers (`impasto:strokes:sky-swirl`, `ground-swirl`, `orb`; stroke counts and ribbon subdivisions scale across tiers 0 / 1 / 2).
 - **Policy ceiling (`budgetFor('impasto')`)**: 30 objects, 100,000 triangles, 0 particles.
-- **Measured budget**: Tier 0 — 8 objects, 37,000 triangles, 0 particles; Tier 2 — 5 objects, 6,256 triangles, 0 particles.
-- **MIDI signals**: `uEnergy` (drives vertex brush relief height and specular ridge contrast), `uPitchBalance` (shifts pigment temperature from warm burnt sienna/ochre in the bass to cool Prussian indigo in the treble), `uKeyTexture` (warms paint slabs above sounding keys).
-- **Fog colour**: `#242228` (`0x242228`).
+- **Measured budget**: Tier 0 — 9 objects, 88,576 triangles, 0 particles; Tier 2 — 6 objects, 7,060 triangles, 0 particles.
+- **MIDI signals**: `uEnergy`, `uPitchBalance`, `uKeyTexture` (pinned neutral by `MidiBus` for continuous ambient oil-paint animation).
+- **Fog colour**: `#0b1f48` (`0x0b1f48`).
 
 ![Impasto backdrop at perform preset](screenshots/backdrops/impasto.png)
 
@@ -151,6 +151,6 @@ An enclosed dark concert hall featuring a brushed reflective stage floor with si
 
 ### Selective Bloom (`?bloom=1`)
 
-Enabling opt-in selective bloom via `?bloom=1` or `window.__piano.scene.postfx.enable('bloom')` runs a tier-scaled MRT `bloomEmissive` pass over the backdrop world so bright world elements (such as the six spotlight lenses and upper shafts on `stage`, ocean sun glitter, blackhole photon ring and inner accretion rim, and star glow) bloom before the ACES tone fit, while the piano, hands, keys, sheet panel, and UI remain crisp and unbloomed.
+Enabling opt-in selective bloom via `?bloom=1` or `window.__piano.scene.postfx.enable('bloom')` runs a tier-scaled MRT `bloomEmissive` pass over the backdrop world so bright world elements (such as the six spotlight lenses and upper shafts on `stage`, ocean sun glitter, the *Starry Night* celestial orb on `impasto`, blackhole photon ring and inner accretion rim, and star glow) bloom before the ACES tone fit, while the piano, hands, keys, sheet panel, and UI remain crisp and unbloomed.
 
 ![Stage backdrop with selective bloom enabled](screenshots/backdrops/bloom-on.png)

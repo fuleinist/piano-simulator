@@ -320,16 +320,24 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(d2.triangles < d0.triangles / 3, 'dunes tier 2 halves terrain segment count');
   dunes.dispose();
 
-  // Impasto: tier 2 drops slab count & resolution, disposing replaced slab geometries.
+  // Impasto: Starry Night 3D slabs & instanced brushstroke ribbons scale down and dispose cleanly across tiers.
   const impasto = buildHeadlessWorld('impasto', u);
   const i0 = impasto.budget();
   const i0Geos = [];
-  impasto.group.traverse((o) => { if (o.isMesh && o.name.startsWith('impasto:slab:')) i0Geos.push(o.geometry); });
+  const i0StrokeGeos = [];
+  impasto.group.traverse((o) => {
+    if (o.isMesh && o.name.startsWith('impasto:slab:')) i0Geos.push(o.geometry);
+    if (o.isInstancedMesh && o.name.startsWith('impasto:strokes:')) i0StrokeGeos.push(o.geometry);
+  });
+  assert.ok(i0StrokeGeos.length >= 3, 'impasto mounts instanced 3D Starry Night brushstroke ribbons');
   let iDisposed = 0;
+  let iStrokeDisposed = 0;
   for (const g of i0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { iDisposed += 1; orig(); }; }
+  for (const g of i0StrokeGeos) { const orig = g.dispose.bind(g); g.dispose = () => { iStrokeDisposed += 1; orig(); }; }
   impasto.setTier(2);
   const i2 = impasto.budget();
   assert.equal(iDisposed, i0Geos.length, 'impasto disposes replaced slab geometries on tier change');
+  assert.equal(iStrokeDisposed, i0StrokeGeos.length, 'impasto disposes replaced brushstroke geometries on tier change');
   assert.ok(i2.objects < i0.objects && i2.triangles < i0.triangles / 3, 'impasto tier 2 reduces slabs and triangles');
   impasto.dispose();
 
