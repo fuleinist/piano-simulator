@@ -514,6 +514,10 @@ export class I18nController {
             setText(bgSec.querySelector(`[data-backdrop="${id}"]`), `backdrop.${id}`);
           }
           setText(bgSec.querySelector('.hint-fine'), 'backdrop.hint');
+          setText($('videoBackdrop'), 'backdrop.video');
+          setText($('chooseVideo'), 'backdrop.chooseVideo');
+          setText($('clearVideo'), 'backdrop.clearVideo');
+          setAria($('videoFile'), 'backdrop.videoFileAria');
         }
 
         // Key FX section

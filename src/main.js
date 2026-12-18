@@ -21,6 +21,7 @@ import { knobToSpeed, formatSpeed } from './speed.js';
 import { KeyFx } from './fx.js';
 import { KeyLabels } from './keylabels.js';
 import { cyclePianoModel } from './pianopolicy.js';
+import { i18n } from './i18nui.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('stage');
@@ -436,17 +437,50 @@ document.querySelectorAll('[data-view]').forEach((b) => {
 
 // The backdrop under the piano. One row of buttons, and the B key cycles
 // through the scenes in order, so a player can try them without the panel.
+let videoSelection = 0;
 function setBackdrop(id) {
+  videoSelection++;
   scene.setBackdrop(id);
+  syncBackdropUI();
+}
+function syncBackdropUI() {
   document.querySelectorAll('[data-backdrop]').forEach((b) => {
-    const on = b.dataset.backdrop === id;
+    const on = b.dataset.backdrop === scene.backdrop.id;
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   });
+  syncVideoUI();
 }
 document.querySelectorAll('[data-backdrop]').forEach((b) => {
   b.addEventListener('click', () => setBackdrop(b.dataset.backdrop));
 });
+function syncVideoUI() {
+  const video = scene.backdrop.video;
+  const active = scene.backdrop.id === 'video';
+  $('videoBackdrop').disabled = !video.loaded;
+  $('videoBackdrop').classList.toggle('active', active);
+  $('videoBackdrop').setAttribute('aria-pressed', String(active));
+  $('clearVideo').disabled = !video.loaded && video.status === 'empty';
+  const status = $('videoStatus');
+  const text = video.status === 'ready'
+    ? i18n.t('backdrop.videoReady', { name: video.filename })
+    : i18n.t(`backdrop.video${video.status[0].toUpperCase()}${video.status.slice(1)}`);
+  status.textContent = text;
+  status.title = text;
+}
+scene.backdrop.onVideoChange = syncBackdropUI;
+i18n.onChange(syncVideoUI);
+$('chooseVideo').addEventListener('click', () => $('videoFile').click());
+$('videoBackdrop').addEventListener('click', () => setBackdrop('video'));
+$('clearVideo').addEventListener('click', () => scene.backdrop.video.clear());
+$('videoFile').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  const selection = ++videoSelection;
+  if (await scene.backdrop.video.load(file) && selection === videoSelection) setBackdrop('video');
+});
+syncVideoUI();
 document.querySelectorAll('[data-orbit]').forEach((b) => {
   b.addEventListener('click', () => scene.orbitBy(Number(b.dataset.orbit)));
 });

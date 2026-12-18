@@ -262,6 +262,13 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
 /* The backdrop grid: nine options in three rows of three, so each label fits. */
 .backdrop-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .backdrop-grid .btn.small { padding: 6px 4px; font-size: 12px; }
+.video-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.video-controls .btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.video-controls #chooseVideo { grid-column: span 2; grid-row: 1; }
+.video-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (pointer: coarse) {
+  .video-controls .btn { min-height: 44px; }
+}
 /* The key FX row: six effects in two rows of three. The colour sits under it. */
 .fx-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .fx-grid .btn.small { padding: 6px 2px; font-size: 12px; }
