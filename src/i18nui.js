@@ -8,13 +8,14 @@
 //   and a 6-language button grid in the side panel / mobile controls sheet
 //   (`#langSection`) so every screen size can switch languages in one click.
 // - Translates every static control in `index.html`, dynamically mounted
-//   controls (opacity sliders, notation mode switcher, Jianpu RH/LH tags), and
-//   live runtime status strings updated by `src/main.js`.
+//   controls (opacity sliders, notation mode switcher, Jianpu RH/LH tags, Buy Me
+//   a Coffee support CTA), and live runtime status strings updated by `src/main.js`.
 
 import {
   DEFAULT_LANGUAGE, LANGUAGES, bcp47Of, detectBrowserLanguage, normaliseLanguage,
   t as translate, translateDynamicText,
 } from './i18n.js';
+import { supportCta } from './supportcta.js';
 
 const STORAGE_KEY = 'piano-simulator:lang';
 const STYLE_ID = 'i18n-styles';
@@ -165,6 +166,11 @@ export class I18nController {
     ensureStyles();
     this._mountTopSelect();
     this._mountSideSection();
+    supportCta.init({
+      heading: this.t('support.heading'),
+      ctaAria: this.t('support.ctaAria'),
+      caption: this.t('support.caption'),
+    });
     this._attachObservers();
     this._syncControls();
     this.apply();
@@ -271,6 +277,11 @@ export class I18nController {
         btn.setAttribute('aria-pressed', String(active));
       }
     }
+    supportCta.setLabels({
+      heading: this.t('support.heading'),
+      ctaAria: this.t('support.ctaAria'),
+      caption: this.t('support.caption'),
+    });
   }
 
   _captureAndTranslateText(el) {
@@ -590,6 +601,7 @@ export class I18nController {
     this._listeners.clear();
     if (this._topSelect) { this._topSelect.remove(); this._topSelect = null; }
     if (this._panelSection) { this._panelSection.remove(); this._panelSection = null; }
+    supportCta.dispose();
     this._mounted = false;
   }
 }
