@@ -22,6 +22,9 @@ function compileWGSL(material, targetMesh = null) {
   });
   renderer._bindings = { getSharedBindGroup: (g) => g };
   renderer.hasFeature = () => true;
+  // No WebGPU device exists headless, so the instanced-matrix path would read
+  // capabilities.getUniformBufferLimit() off a null device. Stub the real limit.
+  renderer.backend.capabilities.getUniformBufferLimit = () => 65536;
   const mesh = targetMesh || new Mesh(new PlaneGeometry(2, 2), material);
   const builder = new WGSLNodeBuilder(mesh, renderer);
   builder.camera = new PerspectiveCamera();
