@@ -1,4 +1,4 @@
-// Hands: chord model, two controllers, and the facade the player talks to.
+// Hands: chord model, two controllers, opacity control, and the facade the player talks to.
 //
 // Two controllers share one chord model:
 //   - RiggedHand drives the generic-hand skeleton from public/hands/. It poses
@@ -13,22 +13,42 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { keyX, keyTopY, isBlack } from './layout.js';
 import { buildChords } from './chords.js';
-import { buildHand, SKIN, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
+import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
 import { travelLead, easeInOut, blendPose } from './motion.js';
+import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
 // Scene forward, the axis a palm rolls about.
 const FORWARD_AXIS = new THREE.Vector3(0, 0, 1);
+const SHADOW_OPACITY_THRESHOLD = 0.25;
+const OPACITY_STYLE_ID = 'model-opacity-styles';
 
-const params = new URLSearchParams(window.location.search);
+const params = new URLSearchParams(
+  typeof window !== 'undefined' && window.location ? window.location.search : '',
+);
 const flag = params.get('hands') || 'rigged';
 const USE_PROCEDURAL = flag === 'procedural';
 const SHOW_SKELETON = flag === 'debug';
 
 // Strike curls live in handrig so the solver and the pose share one source.
 const STRIKE_CURL = STRIKE_CURLS;
+
+function ensureOpacityStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(OPACITY_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = OPACITY_STYLE_ID;
+  style.textContent = [
+    '.opacity-control { display: block; margin: 8px 0 4px; font-size: 12px; color: var(--muted); }',
+    '.opacity-control .opacity-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }',
+    '.opacity-control .val { font-variant-numeric: tabular-nums; color: var(--text); font-size: 11px; }',
+    '.opacity-control input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }',
+    '.opacity-control.indented { margin: 2px 0 8px 20px; }',
+  ].join('\n');
+  document.head.appendChild(style);
+}
 
 // Quaternion from a row-major 3x3 rotation matrix.
 function quatFromMatrix(m) {
@@ -48,8 +68,8 @@ export { buildChords } from './chords.js';
 
 // --- Procedural controller (fallback) -------------------------------------
 class ProceduralHand {
-  constructor(side) {
-    const built = buildHand(side);
+  constructor(side, materials = {}) {
+    const built = buildHand(side, materials);
     this.kind = 'procedural';
     this.root = built.root;
     this.fingers = built.fingers;
@@ -60,6 +80,7 @@ class ProceduralHand {
     this.spread = 1;
     this.bob = Math.random() * 6;
     this.idx = 0;
+    this.visible = true;
   }
 
   load(notes, hand) {
@@ -85,7 +106,7 @@ class ProceduralHand {
     while (this.idx + 1 < this.chords.length && this.chords[this.idx + 1].time <= t + 0.12) this.idx++;
     const c = this.chords[this.idx];
     if (!c) { this.root.visible = false; return; }
-    this.root.visible = true;
+    this.root.visible = this.visible;
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
     const next = this.chords[this.idx + 1];
 
@@ -167,7 +188,7 @@ class ProceduralHand {
 
 // --- Rigged controller ----------------------------------------------------
 class RiggedHand {
-  constructor(side, gltf) {
+  constructor(side, gltf, { skin = SKIN } = {}) {
     this.kind = 'rigged';
     this.side = side === 'R' ? 1 : -1;
     this.chords = [];
@@ -186,7 +207,7 @@ class RiggedHand {
         o.castShadow = true;
         o.receiveShadow = true;
         o.frustumCulled = false;
-        o.material = SKIN;
+        o.material = skin;
       }
     });
     this.root.add(model);
@@ -419,17 +440,115 @@ class RiggedHand {
 
 // --- Facade ---------------------------------------------------------------
 export class Hands {
-  constructor(scene) {
+  constructor(scene, options = {}) {
     this.scene = scene;
-    this.L = new ProceduralHand(-1);
-    this.R = new ProceduralHand(1);
+    this._skinMat = SKIN.clone();
+    this._skinMat.mrtNode = null;
+    this._nailMat = NAIL.clone();
+    this._nailMat.mrtNode = null;
+    this._opacity = clampOpacity(options.opacity, DEFAULT_MODEL_OPACITY);
+    this._opacityEl = null;
+    this._opacityInput = null;
+    this._opacityVal = null;
+
+    this.L = new ProceduralHand(-1, { skin: this._skinMat, nail: this._nailMat });
+    this.R = new ProceduralHand(1, { skin: this._skinMat, nail: this._nailMat });
     scene.add(this.L.root);
     scene.add(this.R.root);
     this.visible = true;
     this.notes = null;
     this.upgraded = false;
 
-    if (!USE_PROCEDURAL) this._upgrade();
+    this._applyOpacity();
+    this._mountOpacityControl();
+
+    if (!USE_PROCEDURAL && typeof window !== 'undefined') this._upgrade();
+  }
+
+  _applyOpacity() {
+    const alpha = this._opacity;
+    const isTransparent = alpha < 0.999;
+    for (const mat of [this._skinMat, this._nailMat]) {
+      if (mat.transparent !== isTransparent) {
+        mat.transparent = isTransparent;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = alpha;
+      mat.depthWrite = alpha > 0.001;
+    }
+
+    const allowShadow = alpha >= SHADOW_OPACITY_THRESHOLD;
+    for (const hand of [this.L, this.R]) {
+      hand.root.traverse((o) => {
+        if (!(o.isMesh || o.isSkinnedMesh)) return;
+        if (o.userData._origCastShadow === undefined) {
+          o.userData._origCastShadow = o.castShadow;
+        }
+        o.castShadow = allowShadow ? o.userData._origCastShadow : false;
+      });
+    }
+
+    this._syncVisibility();
+  }
+
+  _syncVisibility() {
+    const show = this.visible && this._opacity > 0.001;
+    this.L.visible = show;
+    this.R.visible = show;
+    this.L.root.visible = show;
+    this.R.root.visible = show;
+  }
+
+  _mountOpacityControl() {
+    if (typeof document === 'undefined') return;
+    const existing = document.getElementById('handOpacity');
+    if (existing) {
+      this._opacityInput = existing;
+      this._opacityVal = document.getElementById('handOpacityVal');
+      this._syncOpacityUI();
+      return;
+    }
+    const anchor = document.getElementById('handsToggle');
+    const hostRow = anchor && anchor.closest ? anchor.closest('label') : null;
+    if (!hostRow || !hostRow.parentElement) return;
+
+    ensureOpacityStyles();
+    const wrapper = document.createElement('label');
+    wrapper.className = 'opacity-control indented';
+    wrapper.setAttribute('for', 'handOpacity');
+
+    const head = document.createElement('span');
+    head.className = 'opacity-head';
+    const title = document.createElement('span');
+    title.textContent = 'Hand opacity';
+    const val = document.createElement('span');
+    val.id = 'handOpacityVal';
+    val.className = 'val';
+    head.append(title, val);
+
+    const input = document.createElement('input');
+    input.id = 'handOpacity';
+    input.type = 'range';
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.setAttribute('aria-label', 'Hand model opacity');
+    input.addEventListener('input', (e) => {
+      this.setOpacity(Number(e.target.value) / 100);
+    });
+
+    wrapper.append(head, input);
+    hostRow.after(wrapper);
+    this._opacityEl = wrapper;
+    this._opacityInput = input;
+    this._opacityVal = val;
+    this._syncOpacityUI();
+  }
+
+  _syncOpacityUI() {
+    const pct = Math.round(this._opacity * 100);
+    if (this._opacityInput) this._opacityInput.value = String(pct);
+    if (this._opacityVal) this._opacityVal.textContent = formatOpacityPercent(this._opacity);
   }
 
   // Swap in the rigged hands once both GLBs arrive. On any failure the
@@ -437,13 +556,13 @@ export class Hands {
   async _upgrade() {
     try {
       const loader = new GLTFLoader();
-      const base = `${import.meta.env.BASE_URL}hands/`;
+      const base = `${import.meta.env?.BASE_URL ?? '/'}hands/`;
       const [left, right] = await Promise.all([
         loader.loadAsync(`${base}left.glb`),
         loader.loadAsync(`${base}right.glb`),
       ]);
-      const L = new RiggedHand('L', left);
-      const R = new RiggedHand('R', right);
+      const L = new RiggedHand('L', left, { skin: this._skinMat });
+      const R = new RiggedHand('R', right, { skin: this._skinMat });
 
       for (const hand of [this.L, this.R]) this.scene.remove(hand.root);
       this.L = L;
@@ -451,7 +570,7 @@ export class Hands {
       this.scene.add(L.root);
       this.scene.add(R.root);
       this.upgraded = true;
-      this.setVisible(this.visible);
+      this._applyOpacity();
 
       if (this.notes) {
         L.load(this.notes, 'L');
@@ -472,13 +591,13 @@ export class Hands {
 
   // Centre of the playing hands, for a camera that follows the player.
   centerX() {
-    if (!this.visible) return null;
+    if (!this.visible || this._opacity <= 0.001) return null;
     const xs = [this.L, this.R].filter((h) => h.chords.length).map((h) => h.pos.x);
     return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
   }
 
   update(t, dt) {
-    if (!this.visible) {
+    if (!this.visible || this._opacity <= 0.001) {
       this.L.root.visible = false;
       this.R.root.visible = false;
       return;
@@ -488,8 +607,36 @@ export class Hands {
   }
 
   setVisible(v) {
-    this.visible = v;
-    this.L.root.visible = v;
-    this.R.root.visible = v;
+    this.visible = Boolean(v);
+    this._syncVisibility();
+  }
+
+  /** Set hand model opacity in `[0, 1]` for both procedural and rigged hands. */
+  setOpacity(value) {
+    const next = clampOpacity(value, this._opacity);
+    this._opacity = next;
+    this._applyOpacity();
+    this._syncOpacityUI();
+    return this._opacity;
+  }
+
+  /** Current hand opacity in `[0, 1]`. */
+  getOpacity() {
+    return this._opacity;
+  }
+
+  dispose() {
+    if (this._opacityEl) {
+      this._opacityEl.remove();
+      this._opacityEl = null;
+    }
+    this._opacityInput = null;
+    this._opacityVal = null;
+    this._skinMat.dispose();
+    this._nailMat.dispose();
+    if (this.scene) {
+      this.scene.remove(this.L.root);
+      this.scene.remove(this.R.root);
+    }
   }
 }
