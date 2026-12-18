@@ -118,12 +118,17 @@ test('translateDynamicText translates every runtime status pattern across all si
     assert.equal(translateDynamicText('en', text), text);
   }
 
-  // Non-English locales translate every sample without leaving English boilerplate.
+  // French shares exact cognates for "Pause" and "<N> notes", so exempt those two exact matches.
+  const cognateOk = (lang, text) => (
+    text === 'Pause'
+    || (lang === 'fr' && text === 'Moonlight Sonata · 1200 notes · Internet Archive')
+  );
+
   for (const lang of ['zh', 'ja', 'ko', 'fr', 'de']) {
     for (const text of samples) {
       const out = translateDynamicText(lang, text);
       assert.ok(out.length > 0, `${lang} returned empty string for ${text}`);
-      if (text !== 'Pause') {
+      if (!cognateOk(lang, text)) {
         assert.notEqual(out, text, `${lang} did not translate "${text}"`);
       }
     }
