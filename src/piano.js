@@ -1,6 +1,6 @@
 // Procedural 3D piano builder supporting Concert Grand and Upright bodies,
-// selectable realistic finishes & custom body colour, realistic white/black key
-// profiles, and live-animated 3-pedal hardware.
+// selectable realistic finishes & custom body colour, live opacity control,
+// realistic white/black key profiles, and live-animated 3-pedal hardware.
 //
 // Preserves every existing layout and interaction contract:
 // - src/layout.js coordinates (WHITE_TOP = 0, BLACK_TOP = 0.5, KEY_BACK_Z = -3.2)
@@ -11,12 +11,12 @@
 import * as THREE from 'three';
 import { keyHighlight } from './keylight.js';
 import {
-  CUSTOM_FINISH_SPEC, DEFAULT_PIANO_FINISH, DEFAULT_PIANO_MODEL,
-  PIANO_DIMS, PIANO_FINISH_BY_ID, findPianoFinish, isValidPianoModel,
-  normalisePianoColor,
+  CUSTOM_FINISH_SPEC, DEFAULT_MODEL_OPACITY, DEFAULT_PIANO_FINISH, DEFAULT_PIANO_MODEL,
+  PIANO_DIMS, PIANO_FINISH_BY_ID, clampOpacity, findPianoFinish, formatOpacityPercent,
+  isValidPianoModel, normalisePianoColor,
 } from './pianopolicy.js';
 import {
-  applyBodyFinish, createPianoMaterials, disposePianoMaterials,
+  applyBodyFinish, applyPianoOpacity, createPianoMaterials, disposePianoMaterials,
 } from './piano/materials.js';
 import {
   buildKeyboardAssembly, buildOctaveLabels, buildSharedKeybed,
@@ -25,6 +25,23 @@ import { buildGrandBody } from './piano/grand.js';
 import { buildUprightBody } from './piano/upright.js';
 
 const PRESS_ANGLE = 0.05;
+const SHADOW_OPACITY_THRESHOLD = 0.25;
+const OPACITY_STYLE_ID = 'model-opacity-styles';
+
+function ensureOpacityStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(OPACITY_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = OPACITY_STYLE_ID;
+  style.textContent = [
+    '.opacity-control { display: block; margin: 8px 0 4px; font-size: 12px; color: var(--muted); }',
+    '.opacity-control .opacity-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }',
+    '.opacity-control .val { font-variant-numeric: tabular-nums; color: var(--text); font-size: 11px; }',
+    '.opacity-control input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }',
+    '.opacity-control.indented { margin: 2px 0 8px 20px; }',
+  ].join('\n');
+  document.head.appendChild(style);
+}
 
 function countObjectStats(root) {
   let triangles = 0;
@@ -57,7 +74,11 @@ export class Piano {
     this._model = initialModel;
     this._finish = initialFinish.id;
     this._color = initialFinish.hex;
+    this._opacity = clampOpacity(options.opacity, DEFAULT_MODEL_OPACITY);
     this._disposed = false;
+    this._opacityEl = null;
+    this._opacityInput = null;
+    this._opacityVal = null;
 
     // Pre-allocated pedal animation state (zero hot-path allocations).
     this._pedalTarget = { unaCorda: 0, sostenuto: 0, damper: 0 };
@@ -87,6 +108,8 @@ export class Piano {
     this.group.add(this._labelsGroup);
 
     this._mountBody(this._model);
+    if (this._opacity < 1) this._applyOpacity();
+    this._mountOpacityControl();
 
     if (this.scene) this.scene.add(this.group);
 
@@ -113,6 +136,7 @@ export class Piano {
     this._body = built;
     this.group.add(built.group);
     this._syncPedalPivots();
+    this._syncShadowCast();
   }
 
   _syncPedalPivots() {
@@ -122,6 +146,75 @@ export class Piano {
     p.unaCorda.rotation.x = this._pedalPos.unaCorda * angle;
     p.sostenuto.rotation.x = this._pedalPos.sostenuto * angle;
     p.damper.rotation.x = this._pedalPos.damper * angle;
+  }
+
+  _syncShadowCast() {
+    const allowShadow = this._opacity >= SHADOW_OPACITY_THRESHOLD;
+    this.group.traverse((obj) => {
+      if (!(obj.isMesh || obj.isInstancedMesh)) return;
+      if (obj.userData._origCastShadow === undefined) {
+        obj.userData._origCastShadow = obj.castShadow;
+      }
+      obj.castShadow = allowShadow ? obj.userData._origCastShadow : false;
+    });
+  }
+
+  _applyOpacity() {
+    applyPianoOpacity(this._materials, this._keyList, this._labelMaterials, this._opacity);
+    this.group.visible = this._opacity > 0.001;
+    this._syncShadowCast();
+  }
+
+  _mountOpacityControl() {
+    if (typeof document === 'undefined') return;
+    const existing = document.getElementById('pianoOpacity');
+    if (existing) {
+      this._opacityInput = existing;
+      this._opacityVal = document.getElementById('pianoOpacityVal');
+      this._syncOpacityUI();
+      return;
+    }
+    const anchor = document.getElementById('pianoColor');
+    const hostRow = anchor && anchor.closest ? anchor.closest('label') : null;
+    if (!hostRow || !hostRow.parentElement) return;
+
+    ensureOpacityStyles();
+    const wrapper = document.createElement('label');
+    wrapper.className = 'opacity-control';
+    wrapper.setAttribute('for', 'pianoOpacity');
+
+    const head = document.createElement('span');
+    head.className = 'opacity-head';
+    const title = document.createElement('span');
+    title.textContent = 'Piano opacity';
+    const val = document.createElement('span');
+    val.id = 'pianoOpacityVal';
+    val.className = 'val';
+    head.append(title, val);
+
+    const input = document.createElement('input');
+    input.id = 'pianoOpacity';
+    input.type = 'range';
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.setAttribute('aria-label', 'Piano model opacity');
+    input.addEventListener('input', (e) => {
+      this.setOpacity(Number(e.target.value) / 100);
+    });
+
+    wrapper.append(head, input);
+    hostRow.after(wrapper);
+    this._opacityEl = wrapper;
+    this._opacityInput = input;
+    this._opacityVal = val;
+    this._syncOpacityUI();
+  }
+
+  _syncOpacityUI() {
+    const pct = Math.round(this._opacity * 100);
+    if (this._opacityInput) this._opacityInput.value = String(pct);
+    if (this._opacityVal) this._opacityVal.textContent = formatOpacityPercent(this._opacity);
   }
 
   /** Switch live between `'grand'` and `'upright'` bodies, disposing replaced geometry. */
@@ -153,6 +246,21 @@ export class Piano {
     this._color = norm;
     applyBodyFinish(this._materials, CUSTOM_FINISH_SPEC, norm);
     return true;
+  }
+
+  /** Set the 3D piano model opacity in `[0, 1]` without rebuilding geometry. */
+  setOpacity(value) {
+    if (this._disposed) return this._opacity;
+    const next = clampOpacity(value, this._opacity);
+    this._opacity = next;
+    this._applyOpacity();
+    this._syncOpacityUI();
+    return this._opacity;
+  }
+
+  /** Current piano opacity in `[0, 1]`. */
+  getOpacity() {
+    return this._opacity;
   }
 
   /** Drive the 3 physical brass pedals (`{ unaCorda, sostenuto, damper }`). */
@@ -189,9 +297,9 @@ export class Piano {
   press(midi, colorHex, velocity = 0.8) {
     const k = this.keys.get(midi);
     if (!k) return;
-    k.target = PRESS_ANGLE * (0.6 + 0.4 * velocity);
+    k.target = PRESS_ANGLE;
+    k.glowTarget = 0.4 + 0.6 * velocity;
     k.color.set(colorHex);
-    k.glowTarget = 0.55 + 0.45 * velocity;
     if (this.onPress) this.onPress(midi, velocity);
   }
 
@@ -211,8 +319,9 @@ export class Piano {
       key.pivot.rotation.x += (key.target - key.pivot.rotation.x) * k;
       key.glow += (key.glowTarget - key.glow) * k;
       const light = keyHighlight(key.glow, key.black);
-      // Ivory keys need their body colour moved to show the press at all: see
-      // keylight.js for why emissive alone is invisible on them.
+      // White keys blend their albedo toward the hand colour because emissive
+      // alone washes out on bright ivory under tone mapping. Black keys stay
+      // emissive-only (light.tint === 0) so they keep their neon glow.
       key.mat.color.copy(key.baseColor).lerp(key.color, light.tint);
       key.mat.emissive.copy(key.color).multiplyScalar(light.emissive);
     }
@@ -230,6 +339,13 @@ export class Piano {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+
+    if (this._opacityEl) {
+      this._opacityEl.remove();
+      this._opacityEl = null;
+    }
+    this._opacityInput = null;
+    this._opacityVal = null;
 
     this._disposeBody();
 

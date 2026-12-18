@@ -1,4 +1,4 @@
-// Piano policy, realistic geometry, materials, live switching, and budgets.
+// Piano policy, realistic geometry, materials, opacity, live switching, and budgets.
 // Run: node --test tests/piano.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,10 +11,13 @@ import {
 } from '../src/layout.js';
 import {
   PIANO_MODELS, PIANO_MODEL_LABELS, PIANO_FINISHES, PIANO_FINISH_BY_ID,
-  DEFAULT_PIANO_MODEL, DEFAULT_PIANO_FINISH, PIANO_DIMS, PIANO_BUDGETS,
+  DEFAULT_PIANO_MODEL, DEFAULT_PIANO_FINISH, DEFAULT_MODEL_OPACITY,
+  MIN_MODEL_OPACITY, MAX_MODEL_OPACITY, PIANO_DIMS, PIANO_BUDGETS,
+  clampOpacity, formatOpacityPercent,
   normalisePianoColor, findPianoFinish, isValidPianoModel, cyclePianoModel,
 } from '../src/pianopolicy.js';
 import { Piano } from '../src/piano.js';
+import { Hands } from '../src/hands.js';
 import { createWhiteKeyGeometry, createBlackKeyGeometry } from '../src/piano/keys.js';
 import { Bars, BAR_RENDER_ORDER, PEDAL_X0 } from '../src/bars.js';
 import { PLATE_Y, MAX_DISTANCE, cameraFar } from '../src/backdroppolicy.js';
@@ -60,6 +63,25 @@ test('pianopolicy is pure (no three.js or DOM imports) and defines models and fi
   assert.equal(PIANO_FINISH_BY_ID.ebony.woodGrain, 0);
   assert.equal(PIANO_FINISH_BY_ID.white.woodGrain, 0);
   assert.equal(PIANO_FINISH_BY_ID.midnight.woodGrain, 0);
+});
+
+test('clampOpacity and formatOpacityPercent bound and format model opacity values', () => {
+  assert.equal(DEFAULT_MODEL_OPACITY, 1);
+  assert.equal(MIN_MODEL_OPACITY, 0);
+  assert.equal(MAX_MODEL_OPACITY, 1);
+
+  assert.equal(clampOpacity(0.5), 0.5);
+  assert.equal(clampOpacity('0.25'), 0.25);
+  assert.equal(clampOpacity(-0.4), 0);
+  assert.equal(clampOpacity(1.8), 1);
+  assert.equal(clampOpacity(NaN, 0.7), 0.7);
+  assert.equal(clampOpacity(null, 0.6), 0.6);
+  assert.equal(clampOpacity('', 0.8), 0.8);
+
+  assert.equal(formatOpacityPercent(1), '100%');
+  assert.equal(formatOpacityPercent(0.456), '46%');
+  assert.equal(formatOpacityPercent(0), '0%');
+  assert.equal(formatOpacityPercent(2), '100%');
 });
 
 test('normalisePianoColor validates and normalises 6-digit hex colours', () => {
@@ -603,6 +625,98 @@ test('setFinish and setBodyColor update the body material in place without rebui
   piano.dispose();
 });
 
+test('Piano.setOpacity updates body and key materials, persists across model/finish switches, and hides at 0%', () => {
+  const piano = new Piano(new THREE.Scene());
+  assert.equal(piano.getOpacity(), 1);
+  assert.equal(piano._materials.body.transparent, false);
+  assert.equal(piano.keys.get(60).mat.transparent, false);
+
+  assert.equal(piano.setOpacity(0.45), 0.45);
+  assert.equal(piano.getOpacity(), 0.45);
+  assert.equal(piano.group.visible, true);
+  assert.equal(piano._materials.body.transparent, true);
+  assert.equal(piano._materials.body.opacity, 0.45);
+  assert.equal(piano.keys.get(60).mat.transparent, true);
+  assert.equal(piano.keys.get(60).mat.opacity, 0.45);
+
+  // Switching piano body model and finish keeps the user's opacity intact.
+  piano.setModel('upright');
+  piano.setFinish('walnut');
+  assert.equal(piano.getOpacity(), 0.45);
+  assert.equal(piano._materials.body.opacity, 0.45);
+  assert.equal(piano._materials.body.transparent, true);
+
+  // Below the shadow threshold, piano meshes stop casting dark opaque shadows.
+  piano.setOpacity(0.15);
+  let anyShadow = false;
+  piano.group.traverse((obj) => {
+    if ((obj.isMesh || obj.isInstancedMesh) && obj.castShadow) anyShadow = true;
+  });
+  assert.equal(anyShadow, false, 'translucent piano below 25% opacity should not cast solid shadows');
+
+  // 0% hides the piano group cleanly; raising back to 100% restores opaque state and shadows.
+  assert.equal(piano.setOpacity(0), 0);
+  assert.equal(piano.group.visible, false);
+
+  assert.equal(piano.setOpacity(1.5), 1);
+  assert.equal(piano.group.visible, true);
+  assert.equal(piano._materials.body.transparent, false);
+  assert.equal(piano._materials.body.opacity, 1);
+  assert.equal(piano.keys.get(60).mat.transparent, false);
+  assert.equal(piano.keys.get(60).mat.opacity, 1);
+
+  let restoredShadow = false;
+  piano.group.traverse((obj) => {
+    if ((obj.isMesh || obj.isInstancedMesh) && obj.castShadow) restoredShadow = true;
+  });
+  assert.equal(restoredShadow, true, 'restoring full opacity must restore mesh shadow casting');
+
+  piano.dispose();
+  assert.doesNotThrow(() => piano.setOpacity(0.5));
+});
+
+test('Hands.setOpacity updates hand materials, shadow casting, and visibility independently', () => {
+  const scene = new THREE.Scene();
+  const hands = new Hands(scene);
+  assert.equal(hands.getOpacity(), 1);
+  assert.equal(hands._skinMat.transparent, false);
+  assert.equal(hands._nailMat.transparent, false);
+  assert.equal(hands.L.root.visible, true);
+
+  assert.equal(hands.setOpacity(0.35), 0.35);
+  assert.equal(hands.getOpacity(), 0.35);
+  assert.equal(hands._skinMat.transparent, true);
+  assert.equal(hands._skinMat.opacity, 0.35);
+  assert.equal(hands._nailMat.transparent, true);
+  assert.equal(hands._nailMat.opacity, 0.35);
+  assert.equal(hands.L.root.visible, true);
+
+  // Low opacity disables shadows; 0% hides both hand roots cleanly.
+  hands.setOpacity(0.1);
+  let handShadow = false;
+  hands.L.root.traverse((o) => { if (o.isMesh && o.castShadow) handShadow = true; });
+  assert.equal(handShadow, false, 'very translucent hands should not cast dark shadows');
+
+  assert.equal(hands.setOpacity(0), 0);
+  assert.equal(hands.L.root.visible, false);
+  assert.equal(hands.R.root.visible, false);
+
+  // When hands are toggled off, raising opacity must still respect setVisible(false).
+  hands.setVisible(false);
+  hands.setOpacity(0.8);
+  assert.equal(hands.L.root.visible, false);
+  assert.equal(hands.R.root.visible, false);
+
+  hands.setVisible(true);
+  assert.equal(hands.L.root.visible, true);
+  assert.equal(hands.R.root.visible, true);
+
+  assert.equal(hands.setOpacity(1), 1);
+  assert.equal(hands._skinMat.transparent, false);
+  assert.equal(hands._skinMat.opacity, 1);
+  hands.dispose();
+});
+
 test('press/release, onPress callback, and live 3-pedal animation work across models with zero hot-path helper allocations', () => {
   const piano = new Piano(new THREE.Scene());
   const pressed = [];
@@ -683,10 +797,11 @@ test('dispose() frees resources, empties group, and is safe to call twice', () =
   assert.doesNotThrow(() => piano.setModel('upright'));
   assert.doesNotThrow(() => piano.setFinish('walnut'));
   assert.doesNotThrow(() => piano.setBodyColor('#112233'));
+  assert.doesNotThrow(() => piano.setOpacity(0.4));
   assert.doesNotThrow(() => piano.setPedals({ unaCorda: true, sostenuto: true, damper: true }));
 });
 
-test('all piano PBR materials compile cleanly to WGSL for both Grand and Upright', () => {
+test('all piano PBR materials compile cleanly to WGSL for both Grand and Upright (opaque and translucent)', () => {
   const renderer = new WebGPURenderer({
     canvas: { width: 1, height: 1, style: {}, addEventListener() {}, removeEventListener() {} },
   });
@@ -696,7 +811,6 @@ test('all piano PBR materials compile cleanly to WGSL for both Grand and Upright
   const wgslScene = new WebGPUScene();
 
   const piano = new Piano(new THREE.Scene());
-  const compiled = new Set();
   const compileObj = (obj) => {
     const builder = new WGSLNodeBuilder(obj, renderer);
     builder.camera = camera;
@@ -705,19 +819,22 @@ test('all piano PBR materials compile cleanly to WGSL for both Grand and Upright
     assert.ok(builder.fragmentShader.includes('fn main'), `${obj.name || 'mesh'} emits WGSL fragment main`);
   };
 
-  // Compile one white key, one black key, and every shared body/keybed material.
-  compileObj(piano.keys.get(60).pivot.children[0]);
-  compileObj(piano.keys.get(61).pivot.children[0]);
-  for (const model of PIANO_MODELS) {
-    piano.setModel(model);
-    piano.group.traverse((obj) => {
-      if (!(obj.isMesh || obj.isInstancedMesh)) return;
-      if (obj.parent && obj.parent.parent === piano._keyGroup) return;
-      if (compiled.has(obj.material)) return;
-      compiled.add(obj.material);
-      compileObj(obj);
-    });
+  for (const opacity of [1, 0.5]) {
+    piano.setOpacity(opacity);
+    const compiled = new Set();
+    compileObj(piano.keys.get(60).pivot.children[0]);
+    compileObj(piano.keys.get(61).pivot.children[0]);
+    for (const model of PIANO_MODELS) {
+      piano.setModel(model);
+      piano.group.traverse((obj) => {
+        if (!(obj.isMesh || obj.isInstancedMesh)) return;
+        if (obj.parent && obj.parent.parent === piano._keyGroup) return;
+        if (compiled.has(obj.material)) return;
+        compiled.add(obj.material);
+        compileObj(obj);
+      });
+    }
+    assert.ok(compiled.size >= 10, `expected >= 10 shared piano PBR materials at opacity=${opacity}, compiled ${compiled.size}`);
   }
-  assert.ok(compiled.size >= 10, `expected >= 10 shared piano PBR materials, compiled ${compiled.size}`);
   piano.dispose();
 });
