@@ -1,13 +1,17 @@
-// Proxy tests: the address allowlist, the origin check, the rate limiter, and
-// the handler itself against a fake fetch.
+// Proxy tests: the address allowlist, MIDI header check, User-Agent header,
+// origin check, rate limiter, and the handler itself against a fake fetch.
 // Run: node --test tests/proxy.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RateLimiter, handleProxy, isAllowedOrigin, isAllowedTarget } from '../worker/proxy.js';
+import {
+  PROXY_USER_AGENT, RateLimiter, handleProxy, isAllowedOrigin, isAllowedTarget, isMidiHeader,
+} from '../worker/proxy.js';
 
 const SELF = 'https://piano-simulator.fuleinist.workers.dev';
+const MIDI_BYTES = new Uint8Array([0x4d, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06]);
 
-test('only https archive.org downloads pass the allowlist', () => {
+test('only verified https MIDI hosts and paths pass the allowlist', () => {
+  // Internet Archive
   assert.equal(isAllowedTarget('https://archive.org/download/x/a.mid'), true);
   assert.equal(isAllowedTarget('https://dn711309.ca.archive.org/0/items/x/a.mid'), true);
   assert.equal(isAllowedTarget('https://ia801504.us.archive.org/6/items/x/a.mid'), true);
@@ -15,6 +19,13 @@ test('only https archive.org downloads pass the allowlist', () => {
   assert.equal(isAllowedTarget('https://ia801504.us.archive.org/anything/else'), true);
   assert.equal(isAllowedTarget('https://archive.org/metadata/x'), false, 'the apex host needs /download/');
 
+  // Wikimedia Commons
+  assert.equal(isAllowedTarget('https://upload.wikimedia.org/wikipedia/commons/a/ab/Fur_Elise.mid'), true);
+  assert.equal(isAllowedTarget('https://upload.wikimedia.org/other/Fur_Elise.mid'), false);
+  assert.equal(isAllowedTarget('http://upload.wikimedia.org/wikipedia/commons/a/ab/Fur_Elise.mid'), false);
+  assert.equal(isAllowedTarget('https://upload.wikimedia.org.evil.com/wikipedia/commons/a.mid'), false);
+
+  // General rejections
   assert.equal(isAllowedTarget('http://archive.org/download/x/a.mid'), false, 'plain http must fail');
   assert.equal(isAllowedTarget('https://example.com/a.mid'), false);
   assert.equal(isAllowedTarget('https://archive.org/details/x'), false, 'only the download path');
@@ -23,6 +34,14 @@ test('only https archive.org downloads pass the allowlist', () => {
   assert.equal(isAllowedTarget('https://169.254.169.254/latest/meta-data'), false);
   assert.equal(isAllowedTarget('not a url'), false);
   assert.equal(isAllowedTarget(''), false);
+});
+
+test('isMidiHeader checks for the 4-byte SMF MThd signature', () => {
+  assert.equal(isMidiHeader(MIDI_BYTES), true);
+  assert.equal(isMidiHeader(new Uint8Array([0x4d, 0x54, 0x68, 0x64])), true);
+  assert.equal(isMidiHeader(new Uint8Array([0x4d, 0x54, 0x68])), false);
+  assert.equal(isMidiHeader(new TextEncoder().encode('<html>Not Found</html>')), false);
+  assert.equal(isMidiHeader(null), false);
 });
 
 test('the origin check allows the same origin, localhost, and no origin', () => {
@@ -74,7 +93,7 @@ test('a foreign origin is refused', async () => {
 
 test('a missing or disallowed url is refused before any fetch runs', async () => {
   let calls = 0;
-  const fetchImpl = async () => { calls += 1; return ok(new Uint8Array([1])); };
+  const fetchImpl = async () => { calls += 1; return ok(MIDI_BYTES); };
 
   const none = await handleProxy(new Request('https://site.test/api/midi'), { fetchImpl });
   assert.equal(none.status, 400);
@@ -84,21 +103,51 @@ test('a missing or disallowed url is refused before any fetch runs', async () =>
   assert.equal(calls, 0, 'no request may leave for a refused address');
 });
 
-test('an allowed download comes back with CORS and a MIDI type', async () => {
-  const bytes = new Uint8Array([0x4d, 0x54, 0x68, 0x64]);
-  const fetchImpl = async (url) => {
+test('an allowed download comes back with CORS, a MIDI type, and sends a descriptive User-Agent', async () => {
+  let seenHeaders = null;
+  const fetchImpl = async (url, init) => {
     assert.equal(url, target);
-    return ok(bytes, { 'Content-Type': 'application/octet-stream' });
+    seenHeaders = init?.headers;
+    return ok(MIDI_BYTES, { 'Content-Type': 'application/octet-stream' });
   };
   const response = await handleProxy(
     proxyRequest(target, { Origin: 'http://127.0.0.1:4173' }),
     { fetchImpl, cache: null, clientKey: 'test-happy' },
   );
   assert.equal(response.status, 200);
+  assert.equal(seenHeaders?.['User-Agent'], PROXY_USER_AGENT);
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'http://127.0.0.1:4173');
   assert.equal(response.headers.get('Content-Type'), 'audio/midi');
   assert.equal(response.headers.get('Cache-Control'), 'public, max-age=86400');
-  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), MIDI_BYTES);
+});
+
+test('Wikimedia Commons downloads pass through the proxy', async () => {
+  const url = 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Fur_Elise.mid';
+  const response = await handleProxy(
+    proxyRequest(url),
+    { fetchImpl: async () => ok(MIDI_BYTES), cache: null, clientKey: 'test-wikimedia' },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'audio/midi');
+});
+
+test('a non-MIDI payload is rejected with 502 and never cached', async () => {
+  let putCalls = 0;
+  const cache = {
+    async match() { return null; },
+    async put() { putCalls += 1; },
+  };
+  const fetchImpl = async () => ok(new TextEncoder().encode('<!doctype html><html>error</html>'), {
+    'Content-Type': 'text/html',
+  });
+  const response = await handleProxy(
+    proxyRequest('https://upload.wikimedia.org/wikipedia/commons/a/ab/Error.mid'),
+    { fetchImpl, cache, clientKey: 'test-non-midi' },
+  );
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /valid MIDI/);
+  assert.equal(putCalls, 0, 'invalid payloads must never poison the cache');
 });
 
 test('a redirect to an allowed host is followed', async () => {
@@ -106,7 +155,7 @@ test('a redirect to an allowed host is followed', async () => {
   const fetchImpl = async (url) => {
     seen.push(url);
     if (url === target) return new Response(null, { status: 302, headers: { Location: 'https://dn711309.ca.archive.org/0/items/x/a.mid' } });
-    return ok(new Uint8Array([1, 2]));
+    return ok(MIDI_BYTES);
   };
   const response = await handleProxy(proxyRequest(target), { fetchImpl, cache: null, clientKey: 'test-redirect' });
   assert.equal(response.status, 200);
@@ -125,7 +174,7 @@ test('a redirect off the allowlist is refused', async () => {
 });
 
 test('a declared oversize file is refused before it is read', async () => {
-  const fetchImpl = async () => ok(new Uint8Array([1]), { 'Content-Length': String(9 * 1024 * 1024) });
+  const fetchImpl = async () => ok(MIDI_BYTES, { 'Content-Length': String(9 * 1024 * 1024) });
   const response = await handleProxy(proxyRequest(target), { fetchImpl, cache: null, clientKey: 'test-big' });
   assert.equal(response.status, 413);
 });
@@ -140,7 +189,7 @@ test('a source error becomes a 502 with a readable message', async () => {
 test('the endpoint refuses a client after its burst', async () => {
   const response = await handleProxy(
     proxyRequest(target),
-    { fetchImpl: async () => ok(new Uint8Array([1])), cache: null, clientKey: 'test-limit', now: 5_000_000 },
+    { fetchImpl: async () => ok(MIDI_BYTES), cache: null, clientKey: 'test-limit', now: 5_000_000 },
   );
   assert.equal(response.status, 200);
 
@@ -149,7 +198,7 @@ test('the endpoint refuses a client after its burst', async () => {
     // Same instant, so the window cannot roll over.
     const next = await handleProxy(
       proxyRequest(target),
-      { fetchImpl: async () => ok(new Uint8Array([1])), cache: null, clientKey: 'test-limit', now: 5_000_000 },
+      { fetchImpl: async () => ok(MIDI_BYTES), cache: null, clientKey: 'test-limit', now: 5_000_000 },
     );
     if (next.status === 429) { blocked = next; break; }
   }
@@ -164,7 +213,7 @@ test('a cache hit is served without touching the source', async () => {
     async put(key, response) { store.set(key.url, response); },
   };
   let calls = 0;
-  const fetchImpl = async () => { calls += 1; return ok(new Uint8Array([7, 7])); };
+  const fetchImpl = async () => { calls += 1; return ok(MIDI_BYTES); };
 
   const first = await handleProxy(proxyRequest(target), { fetchImpl, cache, clientKey: 'test-cache' });
   assert.equal(first.status, 200);
