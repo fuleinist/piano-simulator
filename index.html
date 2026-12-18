@@ -155,6 +155,13 @@
         <button type="button" class="btn small" data-backdrop="blackhole" aria-pressed="false">Blackhole</button>
         <button type="button" class="btn small" data-backdrop="stage" aria-pressed="false">Stage</button>
       </div>
+      <div class="video-controls">
+        <button id="videoBackdrop" type="button" class="btn small" aria-pressed="false" disabled>Video</button>
+        <button id="chooseVideo" type="button" class="btn small">Choose video…</button>
+        <button id="clearVideo" type="button" class="btn small" disabled>Clear video</button>
+        <input id="videoFile" type="file" accept="video/*" aria-label="Choose a local video" hidden />
+      </div>
+      <p id="videoStatus" class="hint video-status" role="status">No video selected</p>
       <p class="hint hint-fine">B cycles through the backdrops</p>
     </section>
     <section>
