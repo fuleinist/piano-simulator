@@ -104,6 +104,12 @@ export class I18nController {
     this._applying = false;
     this._rawText = new WeakMap();
     this._rawAria = new WeakMap();
+    // Last string this controller wrote into an observed node. MutationObserver
+    // callbacks arrive as microtasks after `_applying` has been reset, so a
+    // write of our own must be recognised by its value or the translated text
+    // replaces the cached English source and live language switches stop.
+    this._writtenText = new WeakMap();
+    this._writtenAria = new WeakMap();
     this._observers = [];
     this._topSelect = null;
     this._panelSection = null;
@@ -274,7 +280,10 @@ export class I18nController {
     }
     const raw = this._rawText.get(el);
     const next = translateDynamicText(this._lang, raw);
-    if (el.textContent !== next) el.textContent = next;
+    if (el.textContent !== next) {
+      this._writtenText.set(el, next);
+      el.textContent = next;
+    }
   }
 
   _captureAndTranslateAria(el) {
@@ -284,7 +293,10 @@ export class I18nController {
     }
     const raw = this._rawAria.get(el);
     const next = translateDynamicText(this._lang, raw);
-    if (el.getAttribute('aria-label') !== next) el.setAttribute('aria-label', next);
+    if (el.getAttribute('aria-label') !== next) {
+      this._writtenAria.set(el, next);
+      el.setAttribute('aria-label', next);
+    }
   }
 
   _translateScoreGutter() {
@@ -307,11 +319,19 @@ export class I18nController {
       this._rawText.set(el, el.textContent || '');
       const obs = new MutationObserver(() => {
         if (this._applying) return;
-        this._rawText.set(el, el.textContent || '');
+        const cur = el.textContent || '';
+        if (this._writtenText.get(el) === cur) {
+          this._writtenText.delete(el);
+          return;
+        }
+        this._rawText.set(el, cur);
         this._applying = true;
         try {
-          const next = translateDynamicText(this._lang, this._rawText.get(el));
-          if (el.textContent !== next) el.textContent = next;
+          const next = translateDynamicText(this._lang, cur);
+          if (cur !== next) {
+            this._writtenText.set(el, next);
+            el.textContent = next;
+          }
         } finally {
           this._applying = false;
         }
@@ -325,11 +345,19 @@ export class I18nController {
       this._rawAria.set(playBtn, playBtn.getAttribute('aria-label') || 'Play');
       const obs = new MutationObserver(() => {
         if (this._applying) return;
-        this._rawAria.set(playBtn, playBtn.getAttribute('aria-label') || '');
+        const cur = playBtn.getAttribute('aria-label') || '';
+        if (this._writtenAria.get(playBtn) === cur) {
+          this._writtenAria.delete(playBtn);
+          return;
+        }
+        this._rawAria.set(playBtn, cur);
         this._applying = true;
         try {
-          const next = translateDynamicText(this._lang, this._rawAria.get(playBtn));
-          if (playBtn.getAttribute('aria-label') !== next) playBtn.setAttribute('aria-label', next);
+          const next = translateDynamicText(this._lang, cur);
+          if (cur !== next) {
+            this._writtenAria.set(playBtn, next);
+            playBtn.setAttribute('aria-label', next);
+          }
         } finally {
           this._applying = false;
         }
