@@ -89,7 +89,7 @@ export const BACKDROPS = {
     fog: 0x07090f,
     key: { color: 0xfff0da, intensity: 2.4, pos: [20, 44, 26] },
     hemi: { sky: 0x93a7cc, ground: 0x0c0f16, intensity: 0.55 },
-    rim: { color: 0x5f7dff, intensity: 0.9, pos: [-24, 18, -34] },
+    rim: { color: 0x5f7dff, intensity: 0.6, pos: [-24, 18, -34] },
     warm: { color: 0xffb877, intensity: 0.5 },
     environmentIntensity: 0.55,
     background: { top: 0x07090f, bottom: 0x07090f, stars: false },

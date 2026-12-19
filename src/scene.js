@@ -7,7 +7,7 @@ import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
-import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar } from './backdroppolicy.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
 
@@ -186,8 +186,19 @@ export class Scene {
 
   _environment() {
     const pmrem = new PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envScene = new RoomEnvironment();
+    // Soften RoomEnvironment's bright emissive light panels so glossy piano surfaces
+    // (especially the tilted music desk) receive smooth studio fill without white glare.
+    envScene.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mat = obj.material;
+      if (mat.emissive && mat.emissive.r + mat.emissive.g + mat.emissive.b > 0) {
+        mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * 0.32;
+      }
+    });
+    this.scene.environment = pmrem.fromScene(envScene, 0.16).texture;
     this.scene.environmentIntensity = 0.55;
+    envScene.dispose();
     pmrem.dispose();
   }
 
@@ -206,7 +217,7 @@ export class Scene {
     key.shadow.radius = 4;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0x5f7dff, 0.9);
+    const rim = new THREE.DirectionalLight(0x5f7dff, 0.6);
     rim.position.set(-24, 18, -34);
     this.scene.add(rim);
 
@@ -218,9 +229,10 @@ export class Scene {
   }
 
   _floor() {
+    const side = plateSize(cameraFar());
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(640, 640),
-      new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.55, metalness: 0.25 })
+      new THREE.PlaneGeometry(side, side),
+      new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.88, metalness: 0.04 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = PLATE_Y;
@@ -448,8 +460,9 @@ export class Scene {
     // camera's own distance from the keys, and is untouched at the default
     // view distance.
     const pull = Math.max(1, this.camera.position.distanceTo(this.controls.target) / FOG_REFERENCE);
-    this.scene.fog.near = FOG_NEAR * pull;
-    this.scene.fog.far = FOG_FAR * pull;
+    const fogScale = this.backdrop && this.backdrop.id === 'off' ? 0.72 : 1.0;
+    this.scene.fog.near = FOG_NEAR * pull * fogScale;
+    this.scene.fog.far = FOG_FAR * pull * fogScale;
 
     // A gesture owns the camera while it runs.
     if (this._dragging) {
