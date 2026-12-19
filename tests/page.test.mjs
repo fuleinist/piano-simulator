@@ -252,6 +252,7 @@ test('the remote search is wired to a Worker proxy', () => {
   const dialog = html.match(/<dialog\b[^>]*\bid="searchDialog"[^>]*>/);
   assert.ok(dialog, 'index.html carries no #searchDialog');
   const labelled = attr(dialog[0], 'aria-labelledby');
+  assert.ok(labelled, 'the dialog needs a name');
   assert.ok(html.includes(`id="${labelled}"`), 'aria-labelledby must name a real element');
   assert.match(html, /<input\b[^>]*\bid="searchInput"/, 'the dialog needs a search field');
   assert.match(html, /<ul\b[^>]*\bid="searchResults"/, 'the dialog needs a result list');
@@ -279,7 +280,7 @@ test('the remote search is wired to a Worker proxy', () => {
 
 test('the backdrop has a button per scene, a key to cycle, and a draw before the stage', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-backdrop="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'], 'one button per backdrop, in cycle order');
+  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'], 'one button per backdrop, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-backdrop="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'a backdrop button must announce its state');
   }
