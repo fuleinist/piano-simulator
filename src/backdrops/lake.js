@@ -35,7 +35,7 @@ const SUN_DISTANCE = 520;
 const SUN_RADIUS = 82;
 const MOUNTAIN_RADIUS = 455;
 const MOUNTAIN_BASE_Z = -4.0;
-const MOUNTAIN_HEIGHT = 26.0;
+const MOUNTAIN_HEIGHT = 52.0;
 
 /** Real geometry detail per quality tier (objects stay constant; triangles scale down). */
 const LAKE_TIERS = Object.freeze([
@@ -145,16 +145,16 @@ function evalLakeSkyLinear(dir, ctx, u, isReflection = false) {
   const sunDot = max(dot(dir, sunDir), 0.0);
 
   // Base Rayleigh/Mie sky ramp: cobalt zenith -> luminous periwinkle -> apricot horizon.
-  const sky = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.68).toVar();
+  const sky = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.42).toVar();
 
   // Warm peach-apricot sunset horizon glow fanning symmetrically around the low sun.
   const horizonBand = exp(elev.mul(elev).negate().mul(22.0));
   const sunSpread = pow(sunDot, 2.6).mul(0.55).add(pow(sunDot, 10.0).mul(0.65));
-  sky.addAssign(vec3(0.98, 0.54, 0.28).mul(horizonBand).mul(sunSpread).mul(0.58));
+  sky.addAssign(vec3(0.98, 0.54, 0.28).mul(horizonBand).mul(sunSpread).mul(0.28));
 
   // Perspective-projected cloud canopy coordinates radiating from the horizon.
   const proj = dir.xz.div(elev.add(0.145));
-  const drift = vec2(u.uTime.mul(0.012), u.uTime.mul(0.007));
+  const drift = vec2(u.uTime.mul(0.024), u.uTime.mul(0.014));
 
   // Primary altocumulus / cirrocumulus cloud field (uses ROT + uOctaves via ctx.fbm).
   const cloudP = ROT.mul(proj.mul(0.56)).add(drift);
@@ -170,15 +170,15 @@ function evalLakeSkyLinear(dir, ctx, u, isReflection = false) {
   // Iconic wide-angle composition: luminous clear blue sky window above the sun,
   // dramatic warm-lit cloud wings sweeping left/right and overhanging overhead.
   const sunWindow = exp(pow(proj.x.add(0.18).div(1.25), 2.0).add(pow(proj.y.add(1.65).div(1.35), 2.0)).negate());
-  const overheadMass = smoothstep(0.18, 0.62, elev).mul(exp(pow(proj.x.div(2.2), 2.0).negate())).mul(0.32);
-  const rightStreaks = smoothstep(0.35, 1.85, proj.x).mul(smoothstep(0.05, 0.40, elev))
-    .mul(smoothstep(0.34, 0.76, streakNoise)).mul(0.42);
-  const leftFlock = smoothstep(-0.25, -1.6, proj.x).mul(smoothstep(0.06, 0.45, elev)).mul(0.26);
+  const overheadMass = smoothstep(0.08, 0.52, elev).mul(exp(pow(proj.x.div(2.2), 2.0).negate())).mul(0.34);
+  const rightStreaks = smoothstep(0.35, 1.85, proj.x).mul(smoothstep(0.02, 0.34, elev))
+    .mul(smoothstep(0.34, 0.76, streakNoise)).mul(0.45);
+  const leftFlock = smoothstep(-0.25, -1.6, proj.x).mul(smoothstep(0.02, 0.38, elev)).mul(0.30);
 
   const rawDensity = baseNoise.mul(0.78).add(streakNoise.mul(0.24))
     .add(overheadMass).add(rightStreaks).add(leftFlock)
     .sub(sunWindow.mul(0.34));
-  const horizonFade = smoothstep(0.025, 0.16, elev);
+  const horizonFade = smoothstep(0.008, 0.055, elev);
   const cloudAlpha = smoothstep(0.44, 0.78, rawDensity).mul(horizonFade);
 
   // Cloud lighting: radiant apricot-gold undersides facing the sun, soft rose-pink
@@ -216,8 +216,8 @@ function buildLakeSky(ctx, u) {
   const skyLin = evalLakeSkyLinear(dir, ctx, u, false);
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const horizonFog = exp(elev.mul(elev).negate().mul(34.0)).mul(0.88)
-    .add(float(1.0).sub(smoothstep(0.0, 0.16, elev)).mul(0.12));
+  const horizonFog = pow(float(1.0).sub(elev), 14.0).mul(0.82)
+    .add(float(1.0).sub(smoothstep(0.0, 0.055, elev)).mul(0.16));
   const col = mix(skySrgb, u.uFogColor, clamp(horizonFog, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
@@ -261,7 +261,7 @@ function buildLakeMountains(_ctx, u) {
   const baseMountain = mix(vec3(0.08, 0.11, 0.26), vec3(0.14, 0.18, 0.38), ridgeT);
   const sunRim = vec3(0.95, 0.56, 0.30).mul(pow(sunAlign, 8.0)).mul(smoothstep(0.35, 1.0, ridgeT)).mul(0.38);
   const hazeCol = mix(fogLin, vec3(0.98, 0.68, 0.42), pow(sunAlign, 4.0).mul(0.45));
-  const col = mix(baseMountain.add(sunRim), hazeCol, float(0.42).add(float(1.0).sub(ridgeT).mul(0.28)));
+  const col = mix(baseMountain.add(sunRim), hazeCol, float(0.24).add(float(1.0).sub(ridgeT).mul(0.18)));
 
   const cBase = toSRGB(toneFit(col, u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
@@ -300,12 +300,12 @@ function buildLakeVertex(_ctx, u, vLakeNormal, vCrustMask, vViewDepth) {
   const nearAtten = float(1.0).sub(smoothstep(35.0, 180.0, camDist));
   const crust = evalSaltCrustMask(pos.xy);
 
-  // Ultra-subtle ambient capillary breath on open water so the mirror feels alive, not frozen.
-  const pA = pos.x.mul(0.11).add(pos.y.mul(0.19)).sub(t.mul(0.32));
-  const pB = pos.x.mul(-0.16).add(pos.y.mul(0.13)).add(t.mul(0.24));
-  const waterH = sin(pA).mul(0.035).add(cos(pB).mul(0.025)).mul(nearAtten).mul(float(1.0).sub(crust));
-  const dWaterDx = cos(pA).mul(0.035 * 0.11).add(sin(pB).mul(0.025 * 0.16)).mul(nearAtten).mul(float(1.0).sub(crust));
-  const dWaterDy = cos(pA).mul(0.035 * 0.19).sub(sin(pB).mul(0.025 * 0.13)).mul(nearAtten).mul(float(1.0).sub(crust));
+  // Ambient capillary ripples on open water so reflections shimmer visibly while keeping mirror clarity.
+  const pA = pos.x.mul(0.14).add(pos.y.mul(0.22)).sub(t.mul(0.95));
+  const pB = pos.x.mul(-0.19).add(pos.y.mul(0.16)).add(t.mul(0.78));
+  const waterH = sin(pA).mul(0.14).add(cos(pB).mul(0.10)).mul(nearAtten).mul(float(1.0).sub(crust));
+  const dWaterDx = cos(pA).mul(0.14 * 0.14).add(sin(pB).mul(0.10 * 0.19)).mul(nearAtten).mul(float(1.0).sub(crust));
+  const dWaterDy = cos(pA).mul(0.14 * 0.22).sub(sin(pB).mul(0.10 * 0.16)).mul(nearAtten).mul(float(1.0).sub(crust));
 
   // Low-relief 3D sculpted wet salt-crust ridges in the foreground shallows.
   const cA = pos.x.mul(0.26).add(pos.y.mul(0.34));
@@ -351,23 +351,23 @@ function buildLakeFragment(
   // Fine wet salt-crust granular relief & ultra-calm capillary micro-ripple field.
   const crustDetail = ctx.fbm(ROT.mul(vec2(px.mul(0.46), py.mul(0.52))));
   const crustAA = float(1.0).sub(smoothstep(0.65, 2.2, fwidth(px.mul(0.46)).add(fwidth(py.mul(0.52)))));
-  const microRipple = sin(py.mul(1.85).sub(t.mul(0.85)).add(crustDetail.mul(2.4)))
+  const microRipple = sin(py.mul(1.95).sub(t.mul(2.15)).add(crustDetail.mul(2.6)))
     .mul(0.5).add(0.5).mul(nearDetail);
 
   // Foreground wet salt-crust emergence mask (leaves glassy water puddles between crusts).
   const rawCrust = evalSaltCrustMask(vec2(px, py));
-  const crustPatch = smoothstep(0.36, 0.72, crustDetail.mul(0.75).add(rawCrust.mul(0.55)));
+  const crustPatch = smoothstep(0.42, 0.66, crustDetail.mul(0.78).add(rawCrust.mul(0.52)));
   const emergentCrust = clamp(rawCrust.mul(crustPatch).mul(1.25), 0.0, 1.0);
 
-  // Almost glass-flat mirror normal on open lake; crisp granular bump on emergent salt crust.
+  // Mirror normal with live capillary ripple motion on open lake; crisp granular bump on emergent salt crust.
   const vN = normalize(vLakeNormal);
-  const waterPerturb = float(0.008).mul(nearDetail);
-  const crustPerturb = float(0.22).mul(emergentCrust).mul(nearDetail).mul(crustAA);
+  const waterPerturb = float(0.026).mul(nearDetail);
+  const crustPerturb = float(0.28).mul(emergentCrust).mul(nearDetail).mul(crustAA);
   const perturb = waterPerturb.add(crustPerturb);
   const N = normalize(vec3(
-    vN.x.add(crustDetail.sub(0.5).mul(perturb)).add(microRipple.sub(0.5).mul(0.006).mul(float(1.0).sub(emergentCrust))),
+    vN.x.add(crustDetail.sub(0.5).mul(perturb)).add(microRipple.sub(0.5).mul(0.032).mul(float(1.0).sub(emergentCrust))),
     vN.y,
-    vN.z.add(crustDetail.sub(0.5).mul(perturb.mul(0.9))).add(microRipple.sub(0.5).mul(0.009).mul(float(1.0).sub(emergentCrust))),
+    vN.z.add(crustDetail.sub(0.5).mul(perturb.mul(0.9))).add(microRipple.sub(0.5).mul(0.044).mul(float(1.0).sub(emergentCrust))),
   ));
 
   // Reflected ray into the synchronized golden-hour sky + clouds + sun.
@@ -418,7 +418,7 @@ function buildLakeFragment(
 
   // Rayleigh/Mie aerial perspective dissolving the far mirror seamlessly into BACKDROPS.lake.fog.
   const sunAlign = max(dot(normalize(V.xz.add(1e-5)), normalize(u.uSunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 95.0, 340.0, sunAlign, vec3(1.0, 0.72, 0.44), 0.78));
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 120.0, 360.0, sunAlign, vec3(1.0, 0.72, 0.44), 0.56));
   return ctx.finish(col);
 }
 

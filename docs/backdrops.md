@@ -12,6 +12,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `clouds` | `#e8a978` (`0xe8a978`) | `12 / 60,000 / 0` | `8 / 41,112 / 0` | `6 / 6,808 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `ocean` | `#5c759a` (`0x5c759a`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
+| `lake` | `#edb78a` (`0xedb78a`) | `10 / 80,000 / 0` | `4 / 53,080 / 0` | `4 / 11,864 / 0` | None |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
@@ -77,6 +78,19 @@ A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand
 
 ---
 
+## Lake (`lake`)
+
+A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mountain ridge (`MOUNTAIN_HEIGHT = 52`). Perspective-projected altocumulus and lenticular clouds sweep across a cobalt-to-apricot sky dome and reflect 1:1 across shallow water animated by live capillary ripples, framed by sculpted wet salt-crust flats in the foreground.
+
+- **Objects drawn**: Inverted golden-hour sky dome (`lake:sky`), low starburst sun disc (`lake:sun`), panoramic distant mountain silhouette ring (`lake:mountains`), and graded reflective lake / salt-flat surface (`lake:surface`; scales segments across tiers 0 / 1 / 2).
+- **Policy ceiling (`budgetFor('lake')`)**: 10 objects, 80,000 triangles, 0 particles.
+- **Measured budget**: Tier 0 — 4 objects, 53,080 triangles, 0 particles; Tier 2 — 4 objects, 11,864 triangles, 0 particles.
+- **MIDI signals**: None (pure continuous ambient animation).
+- **Fog colour**: `#edb78a` (`0xedb78a`).
+- **Shader cost**: 3 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
+
+---
+
 ## Stars (`stars`)
 
 A rotating 3D night cosmos turning at `starsSpinRate()`, pairing concentric parallax star shells with a warm tilted Milky Way ribbon, soft nebula billboards, a warm horizon dust band, and an anchored celestial glow behind the sheet panel.
@@ -107,7 +121,7 @@ A late-afternoon 3D desert heightfield sculpted by two octaves of asymmetric rid
 
 ## Impasto (`impasto`)
 
-A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
+A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstrokes flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
 
 - **Objects drawn**: Starry Night painted sky dome (`impasto:sky`), 5 sculpted organic oil-paint slabs (`impasto:slab:ground`, `backdrop`, `vortex-main`, `vortex-sub`, `orb-halo`; reduced to 2 slabs at tier 2), and 3 instanced 3D curved brushstroke ribbon layers (`impasto:strokes:sky-swirl`, `ground-swirl`, `orb`; stroke counts and ribbon subdivisions scale across tiers 0 / 1 / 2).
 - **Policy ceiling (`budgetFor('impasto')`)**: 30 objects, 100,000 triangles, 0 particles.

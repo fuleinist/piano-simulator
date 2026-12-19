@@ -177,7 +177,7 @@ export const BACKDROPS = {
       stars: false,
       glow: { x: 0.45, y: 0.74, rx: 0.42, ry: 0.16, color: 0xffe09e, strength: 0.72, disc: 0.028 },
     },
-    shadow: 0.16,
+    shadow: 0,
     shadowColor: 0x2c2648,
     sun: [-6, 14, -46],
   },
