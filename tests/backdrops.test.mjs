@@ -14,7 +14,7 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -155,6 +155,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
+  assert.deepEqual(costOf('lake'), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
@@ -291,6 +292,27 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(b0.triangles > b1.triangles && b1.triangles > b2.triangles, 'beach coast triangles decrease across tiers');
   beach.dispose();
 
+  // Lake: mirror surface and panoramic mountain ring scale down across tiers and dispose replaced geometries.
+  const lake = buildHeadlessWorld('lake', u);
+  const lk0 = lake.budget();
+  const lk0Geos = [];
+  lake.group.traverse((o) => {
+    if (o.isMesh && (o.name === 'lake:surface' || o.name === 'lake:mountains')) lk0Geos.push(o.geometry);
+  });
+  assert.equal(lk0Geos.length, 2, 'lake mounts named surface and mountains meshes');
+  let lkDisposed = 0;
+  for (const g of lk0Geos) {
+    const orig = g.dispose.bind(g);
+    g.dispose = () => { lkDisposed += 1; orig(); };
+  }
+  lake.setTier(1);
+  const lk1 = lake.budget();
+  assert.equal(lkDisposed, 2, 'lake disposes replaced surface and mountain geometries on tier change');
+  lake.setTier(2);
+  const lk2 = lake.budget();
+  assert.ok(lk0.triangles > lk1.triangles && lk1.triangles > lk2.triangles, 'lake triangles decrease across tiers');
+  lake.dispose();
+
   // Stars: tier 2 drops far star shell and nebula; budget matches instanced triangle arithmetic.
   const stars = buildHeadlessWorld('stars', u);
   const s0 = stars.budget();
@@ -408,6 +430,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     clouds: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     ocean: ['uEnergy', 'uKeyTexture'],
     beach: ['uEnergy', 'uKeyTexture'],
+    lake: [],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],

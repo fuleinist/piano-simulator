@@ -521,7 +521,7 @@ export class I18nController {
         if (bgSec) {
           setText(bgSec.querySelector('h2'), 'backdrop.heading');
           setAria(bgSec.querySelector('.backdrop-grid'), 'backdrop.groupAria');
-          for (const id of ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']) {
+          for (const id of ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']) {
             setText(bgSec.querySelector(`[data-backdrop="${id}"]`), `backdrop.${id}`);
           }
           setText(bgSec.querySelector('.hint-fine'), 'backdrop.hint');
