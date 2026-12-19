@@ -196,14 +196,14 @@ test('video bypasses all ground, restores Off lighting and safely recovers from 
   backdrop.dispose();
 });
 
-const SCENES = ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+const SCENES = ['clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
 
-test('the backdrop cycle runs off, clouds, ocean, beach, stars, dunes, impasto, blackhole, stage and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+test('the backdrop cycle runs off, clouds, ocean, beach, lake, stars, dunes, impasto, blackhole, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
   let id = 'off';
   const walk = [];
   for (let i = 0; i < BACKDROP_ORDER.length; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage', 'off']);
+  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
