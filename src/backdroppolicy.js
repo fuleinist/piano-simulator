@@ -2,9 +2,9 @@
 // global, so node --test can import every function here.
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
-// golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, the Milky Way,
-// a sand sea, a 3D Starry Night oil painting, a relativistic black hole, or a
-// concert stage. Each scene also carries the colours the stage must take on, so
+// golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, reflective
+// mirror lake, the Milky Way, a sand sea, a 3D Starry Night oil painting, a
+// relativistic black hole, or a concert stage. Each scene also carries the colours the stage must take on, so
 // the fog, the lights and the reflections agree with the ground the piano sits
 // over.
 //
@@ -159,6 +159,28 @@ export const BACKDROPS = {
     shadowColor: 0x2a3b4c,
     sun: [28, 28, -36],
   },
+  lake: {
+    label: 'Lake',
+    // Golden-hour mirror salt lake: low horizon sun bursts over a distant
+    // blue-violet mountain ridge, reflecting cobalt skies and warm apricot-gold
+    // clouds across glass-still shallow water framed by wet salt-crust flats.
+    fog: 0xedb78a,
+    key: { color: 0xffd08e, intensity: 2.6, pos: [-6, 14, -46] },
+    hemi: { sky: 0x7ea4eb, ground: 0x3e3a5c, intensity: 0.72 },
+    rim: { color: 0x6b94ff, intensity: 1.05, pos: [26, 18, 28] },
+    warm: { color: 0xffb874, intensity: 52 },
+    environmentIntensity: 0.68,
+    background: {
+      top: 0x2652c2,
+      mid: 0x7a9ce8,
+      bottom: 0xedb78a,
+      stars: false,
+      glow: { x: 0.45, y: 0.74, rx: 0.42, ry: 0.16, color: 0xffe09e, strength: 0.72, disc: 0.028 },
+    },
+    shadow: 0.16,
+    shadowColor: 0x2c2648,
+    sun: [-6, 14, -46],
+  },
   stars: {
     label: 'Stars',
     // Night: silver-blue moonlight from the upper left balances the Milky Way
@@ -265,7 +287,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -390,6 +412,14 @@ export const WORLD_BUDGETS = Object.freeze({
     /** 3D coastal beach: sunny sky dome, afternoon sun disc, and half-sand/half-ocean mesh. */
     objects: 10,
     /** Upper bound across sky dome, sun disc, and high-tier coastal mesh. */
+    triangles: 80000,
+    /** No particle systems. */
+    particles: 0,
+  }),
+  lake: Object.freeze({
+    /** 3D mirror lake: golden-hour sky dome, starburst sun disc, distant mountain ring, and reflective lake/salt-flat mesh. */
+    objects: 10,
+    /** Upper bound across sky dome, sun disc, mountain silhouette ring, and high-tier mirror lake mesh. */
     triangles: 80000,
     /** No particle systems. */
     particles: 0,

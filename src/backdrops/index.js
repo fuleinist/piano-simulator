@@ -5,6 +5,7 @@ import { OffWorld } from './off.js';
 import { CloudsWorld } from './clouds.js';
 import { OceanWorld } from './ocean.js';
 import { BeachWorld } from './beach.js';
+import { LakeWorld } from './lake.js';
 import { StarsWorld } from './stars.js';
 import { DunesWorld } from './dunes.js';
 import { ImpastoWorld } from './impasto.js';
@@ -18,6 +19,7 @@ const WORLD_MAP = {
   clouds: CloudsWorld,
   ocean: OceanWorld,
   beach: BeachWorld,
+  lake: LakeWorld,
   stars: StarsWorld,
   dunes: DunesWorld,
   impasto: ImpastoWorld,
@@ -49,6 +51,7 @@ export {
   CloudsWorld,
   OceanWorld,
   BeachWorld,
+  LakeWorld,
   StarsWorld,
   DunesWorld,
   ImpastoWorld,
