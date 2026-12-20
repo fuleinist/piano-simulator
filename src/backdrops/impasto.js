@@ -35,10 +35,10 @@ const FLOW_ASPECT = 1.65;
 const PAN_CX = 0.0;
 const PAN_CY = 186.0;
 const PAN_CZ = 62.0;
-const PAN_RX = 232.0;
-const PAN_RY = 118.0;
+const PAN_RX = 380.0;
+const PAN_RY = 124.0;
 const PAN_PITCH = 1.38;
-const PAN_BOW = 0.00075;
+const PAN_BOW = 0.00038;
 
 // Deep swirling ground canvas beneath the piano framing top and close views.
 const GND_CX = 0.0;
@@ -48,19 +48,19 @@ const GND_RX = 88.0;
 const GND_RY = 56.0;
 
 // Iconic Starry Night feature coordinates in normalized canvas space (nx, ny).
-const VORTEX_MAIN_NX = -0.34;
+const VORTEX_MAIN_NX = -0.22;
 const VORTEX_MAIN_NY = 0.04;
-const VORTEX_SUB_NX = 0.38;
+const VORTEX_SUB_NX = 0.24;
 const VORTEX_SUB_NY = -0.34;
-const ORB_MAIN_NX = 0.54;
+const ORB_MAIN_NX = 0.34;
 const ORB_MAIN_NY = 0.34;
-const ORB_TOP_NX = 0.06;
+const ORB_TOP_NX = 0.04;
 const ORB_TOP_NY = 0.78;
 
 /** Five sculpted 3D Starry Night underpainting & vortex relief slabs. */
 const SLAB_SPECS = Object.freeze([
   { id: 'ground', cx: 0, cy: 14, cz: -3.4, rx: 380, ry: 380, rot: 0.0, pitch: 0.0, yaw: 0.0, bow: 0.0, relief: 1.55, freq: 0.14, seed: 1.3, depth: 0.0, warm: 0.0, isGround: 1, isOrb: 0, order: 1 },
-  { id: 'backdrop', cx: PAN_CX, cy: PAN_CY + 4.0, cz: PAN_CZ, rx: 248, ry: 128, rot: 0.0, pitch: PAN_PITCH, yaw: 0.0, bow: PAN_BOW, relief: 2.95, freq: 0.16, seed: 4.7, depth: 0.44, warm: -0.18, isGround: 0, isOrb: 0, order: 2 },
+  { id: 'backdrop', cx: PAN_CX, cy: PAN_CY + 4.0, cz: PAN_CZ, rx: 400, ry: 136, rot: 0.0, pitch: PAN_PITCH, yaw: 0.0, bow: PAN_BOW, relief: 2.95, freq: 0.16, seed: 4.7, depth: 0.44, warm: -0.18, isGround: 0, isOrb: 0, order: 2 },
   { id: 'vortex-main', cx: PAN_CX + VORTEX_MAIN_NX * PAN_RX, cy: PAN_CY - 3.0, cz: PAN_CZ + VORTEX_MAIN_NY * PAN_RY, rx: 112, ry: 88, rot: 0.16, pitch: PAN_PITCH - 0.02, yaw: 0.12, bow: PAN_BOW * 0.65, relief: 3.75, freq: 0.19, seed: 9.4, depth: 0.72, warm: -0.04, isGround: 0, isOrb: 0, order: 3 },
   { id: 'vortex-sub', cx: PAN_CX + VORTEX_SUB_NX * PAN_RX, cy: PAN_CY - 4.0, cz: PAN_CZ + VORTEX_SUB_NY * PAN_RY, rx: 78, ry: 60, rot: -0.24, pitch: PAN_PITCH - 0.04, yaw: -0.14, bow: PAN_BOW * 0.55, relief: 3.35, freq: 0.21, seed: 15.2, depth: 0.80, warm: 0.06, isGround: 0, isOrb: 0, order: 4 },
   { id: 'orb-halo', cx: PAN_CX + ORB_MAIN_NX * PAN_RX, cy: PAN_CY - 5.0, cz: PAN_CZ + ORB_MAIN_NY * PAN_RY, rx: 56, ry: 56, rot: 0.0, pitch: PAN_PITCH, yaw: -0.08, bow: 0.0, relief: 2.45, freq: 0.20, seed: 22.8, depth: 0.96, warm: 0.95, isGround: 0, isOrb: 1, order: 5 },
@@ -68,13 +68,13 @@ const SLAB_SPECS = Object.freeze([
 
 /**
  * Adaptive quality tiers (0 = desktop high, 1 = mid/tablet, 2 = low/weak GPU).
- * Tier 0 total: 9 objects / 88,576 triangles / 0 particles (ceiling 30 / 100,000 / 0).
- * Tier 2 total: 6 objects / 7,060 triangles / 0 particles.
+ * Tier 0 total: 9 objects / ~95,696 triangles / 0 particles (ceiling 30 / 100,000 / 0).
+ * Tier 2 total: 6 objects / ~7,252 triangles / 0 particles.
  */
 const IMPASTO_TIERS = Object.freeze([
-  { slabs: [0, 1, 2, 3, 4], radialSegs: 24, angularSegs: 48, skyStrokes: 1650, groundStrokes: 1100, orbStrokes: 420, segU: 6, segV: 2 },
-  { slabs: [0, 1, 2, 4], radialSegs: 18, angularSegs: 36, skyStrokes: 950, groundStrokes: 620, orbStrokes: 240, segU: 4, segV: 2 },
-  { slabs: [0, 1], radialSegs: 12, angularSegs: 24, skyStrokes: 420, groundStrokes: 260, orbStrokes: 110, segU: 3, segV: 1 },
+  { slabs: [0, 1, 2, 3, 4], radialSegs: 24, angularSegs: 48, skyStrokes: 1380, groundStrokes: 860, orbStrokes: 360, segU: 8, segV: 2 },
+  { slabs: [0, 1, 2, 4], radialSegs: 18, angularSegs: 36, skyStrokes: 800, groundStrokes: 500, orbStrokes: 200, segU: 6, segV: 2 },
+  { slabs: [0, 1], radialSegs: 12, angularSegs: 24, skyStrokes: 360, groundStrokes: 220, orbStrokes: 90, segU: 4, segV: 1 },
 ]);
 
 // Reference Starry Night oil-paint palette (pre-converted to scene-linear RGB).
@@ -131,15 +131,15 @@ function slabOutlineRadius(theta, seed, isGround) {
  */
 function evalStarryFlow(p, t = float(0.0)) {
   // Subtle organic breathing of vortex centres so streamlines gently sway over time.
-  const sway1 = vec2(sin(t.mul(0.24)).mul(0.045), cos(t.mul(0.19)).mul(0.035));
-  const sway2 = vec2(cos(t.mul(0.29)).mul(0.038), sin(t.mul(0.23)).mul(0.032));
+  const sway1 = vec2(sin(t.mul(0.06)).mul(0.035), cos(t.mul(0.05)).mul(0.028));
+  const sway2 = vec2(cos(t.mul(0.07)).mul(0.030), sin(t.mul(0.06)).mul(0.026));
 
   const c1 = vec2(VORTEX_MAIN_NX * FLOW_ASPECT, VORTEX_MAIN_NY).add(sway1);
   const d1 = p.sub(c1);
   const r1 = length(d1).add(0.015);
   const cw1 = vec2(d1.y, d1.x.negate()).div(r1);
   const in1 = d1.negate().div(r1);
-  const pulse1 = float(1.45).add(sin(t.mul(0.38)).mul(0.16));
+  const pulse1 = float(1.45).add(sin(t.mul(0.10)).mul(0.12));
   const w1 = exp(r1.mul(r1).negate().mul(1.02));
   const v1 = cw1.add(in1.mul(0.12)).mul(w1).mul(pulse1);
 
@@ -148,7 +148,7 @@ function evalStarryFlow(p, t = float(0.0)) {
   const r2 = length(d2).add(0.015);
   const cw2 = vec2(d2.y, d2.x.negate()).div(r2);
   const in2 = d2.negate().div(r2);
-  const pulse2 = float(1.32).add(cos(t.mul(0.44)).mul(0.16));
+  const pulse2 = float(1.32).add(cos(t.mul(0.11)).mul(0.12));
   const w2 = exp(r2.mul(r2).negate().mul(2.35));
   const v2 = cw2.add(in2.mul(0.16)).mul(w2).mul(pulse2);
 
@@ -160,8 +160,8 @@ function evalStarryFlow(p, t = float(0.0)) {
   const v3 = ccw3.mul(w3).mul(1.0);
 
   // Travelling sinusoidal wind current braiding the sky spirals together.
-  const waveY = cos(p.x.mul(1.65).add(0.55).sub(t.mul(0.28))).mul(0.38)
-    .add(sin(p.y.mul(2.3).add(t.mul(0.22))).mul(0.12));
+  const waveY = cos(p.x.mul(1.65).add(0.55).sub(t.mul(0.07))).mul(0.38)
+    .add(sin(p.y.mul(2.3).add(t.mul(0.055))).mul(0.12));
   const baseFlow = vec2(0.62, waveY);
 
   const vel = v1.add(v2).add(v3).add(baseFlow.mul(0.54));
@@ -169,7 +169,7 @@ function evalStarryFlow(p, t = float(0.0)) {
 
   // Smoothly transition into rolling luminous waves along the lower horizon band.
   const horizonMask = smoothstep(-0.50, -0.84, p.y);
-  const hSlope = cos(p.x.mul(2.05).sub(t.mul(0.36))).mul(0.28).add(0.16);
+  const hSlope = cos(p.x.mul(2.05).sub(t.mul(0.09))).mul(0.28).add(0.16);
   const hVec = vec2(float(0.96), hSlope);
   const horizonDir = hVec.div(length(hVec).add(1e-4));
 
@@ -278,8 +278,8 @@ function createPaintSlabGeometry(spec, radialSegs, angularSegs) {
 function evalVortexRelief(localXY, seed, t) {
   const r = length(localXY).mul(0.055);
   const ang = atan(localXY.y, localXY.x);
-  const spiralA = r.mul(4.8).add(ang.mul(2.0)).sub(t.mul(0.55)).add(seed);
-  const spiralB = localXY.x.mul(0.075).add(sin(localXY.y.mul(0.065).add(seed)).mul(1.8)).sub(t.mul(0.32));
+  const spiralA = r.mul(4.8).add(ang.mul(2.0)).sub(t.mul(0.15)).add(seed);
+  const spiralB = localXY.x.mul(0.075).add(sin(localXY.y.mul(0.065).add(seed)).mul(1.8)).sub(t.mul(0.09));
   const crest1 = float(1.0).sub(abs(sin(spiralA)));
   const crest2 = float(1.0).sub(abs(cos(spiralB)));
   return crest1.mul(crest1).mul(0.68).add(crest2.mul(crest2).mul(0.40)).sub(0.44);
@@ -418,7 +418,7 @@ function buildSlabFragment(
   const reliefH = vStyle.w;
   const isUpper = vUv.z;
 
-  const t = u.uTime.mul(0.095);
+  const t = u.uTime.mul(0.028);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.impasto.fog));
@@ -472,7 +472,7 @@ function buildSlabFragment(
   const highBlue = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.iceCyan), smoothstep(0.42, 0.84, bristle));
 
   // Rippling concentric golden-cream bands on the celestial orb halo slab.
-  const orbRings = sin(rNorm.mul(22.0).sub(u.uTime.mul(1.65)).add(stroke.mul(2.2))).mul(0.5).add(0.5);
+  const orbRings = sin(rNorm.mul(22.0).sub(u.uTime.mul(0.42)).add(stroke.mul(2.2))).mul(0.5).add(0.5);
   const orbCore = float(1.0).sub(smoothstep(0.0, 0.42, rNorm));
   const orbMid = mix(vec3(...PALETTE.cerulean), vec3(...PALETTE.warmGold), smoothstep(0.78, 0.22, rNorm));
   const orbHigh = mix(vec3(...PALETTE.creamWhite), vec3(...PALETTE.butterCore), orbCore.mul(0.82).add(orbRings.mul(0.18)));
@@ -482,7 +482,7 @@ function buildSlabFragment(
 
   const load = smoothstep(0.24, 0.74, stroke);
   const ridgeMask = smoothstep(0.36, 0.78, bristle.add(grooveCrest.mul(0.24)).add(clamp(reliefH.mul(0.11), -0.18, 0.22)));
-  const grooveAO = float(0.60).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.40)).mul(selfShadow);
+  const grooveAO = float(0.68).add(smoothstep(0.18, 0.78, bristle.add(grooveCrest.mul(0.28))).mul(0.32)).mul(selfShadow);
 
   const col = mix(grooveDark, midPigment, load).mul(grooveAO).toVar();
   col.assign(mix(col, highPigment, ridgeMask.mul(0.76).mul(ndl.mul(0.55).add(0.45))));
@@ -493,11 +493,11 @@ function buildSlabFragment(
   const layerMist = float(1.0).sub(depthFactor).mul(mix(float(0.14), float(0.05), isUpper));
   col.assign(mix(col, fogLin, layerMist));
 
-  // Subdue directly beneath the keyboard so keys, hands, and bars remain crisp.
+  // Darken ground paint beneath the keyboard so keys, hands, and bars stay high-contrast.
   const kx = positionWorld.x.div(34.0);
   const kz = positionWorld.z.add(5.0).div(16.0);
   const keyZone = exp(kx.mul(kx).negate().sub(kz.mul(kz)));
-  col.mulAssign(float(1.0).sub(keyZone.mul(0.20).mul(isGround)));
+  col.mulAssign(float(1.0).sub(keyZone.mul(0.54).mul(isGround)));
 
   const keyX = keyGlow(positionWorld.x);
   const inBoard = smoothstep(X_MIN - 4.0, X_MIN + 2.0, positionWorld.x)
@@ -506,14 +506,15 @@ function buildSlabFragment(
   const keyReach = exp(positionWorld.z.add(8.0).div(34.0).mul(positionWorld.z.add(8.0).div(34.0)).negate());
   col.addAssign(vec3(...PALETTE.warmGold).mul(keyV).mul(keyReach).mul(float(0.45).add(depthFactor.mul(0.45))).mul(float(0.45).add(energy.mul(0.55))));
 
-  // Graded horizon haze into BACKDROPS.impasto.fog (kept soft on panoramic upper slabs).
+  // Graded horizon haze into BACKDROPS.impasto.fog so ground and panoramic wall blend seamlessly.
   const lowerHaze = clamp(
-    smoothstep(96.0, 290.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 5.5).mul(0.48)),
+    smoothstep(72.0, 190.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.2).mul(0.62)),
     0.0,
     1.0,
   );
-  const upperHaze = smoothstep(285.0, 440.0, viewDist).mul(0.32);
-  col.assign(mix(col, fogLin, mix(lowerHaze.mul(0.84), upperHaze, isUpper)));
+  const wallBaseMist = smoothstep(-32.0, -108.0, vUv.y).mul(0.82);
+  const upperHaze = clamp(smoothstep(295.0, 460.0, viewDist).mul(0.32).add(wallBaseMist), 0.0, 0.92);
+  col.assign(mix(col, fogLin, mix(lowerHaze.mul(0.96), upperHaze, isUpper)));
 
   const fin = ctx.finish(col);
   const raggedRadius = rNorm.add(stroke.sub(0.5).mul(0.24)).add(bristle.sub(0.5).mul(0.12));
@@ -617,8 +618,8 @@ function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const uLocal = positionLocal.x;
   const vLocal = positionLocal.y;
 
-  // Continuous staggered painting lifecycle: smooth fade-in, expressive flow glide, smooth lift-off.
-  const cycle = fract(phase.add(t.mul(speed).mul(0.088)));
+  // Slow, calm staggered painting lifecycle (4x slower advection to eliminate frame-to-frame popping).
+  const cycle = fract(phase.add(t.mul(speed).mul(0.022)));
   const lifeAlpha = smoothstep(0.0, 0.16, cycle).mul(smoothstep(1.0, 0.80, cycle));
 
   // 3-step RK2 advection so every brushstroke visibly glides along sweeping spiral arcs.
@@ -655,8 +656,8 @@ function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   // Calligraphic tip taper, travelling brush-pressure swell, and expressive serpentine sway.
   const absU = abs(uLocal.mul(2.0));
   const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.42));
-  const pressureWave = float(1.0).add(sin(uLocal.mul(5.2).sub(t.mul(2.4)).add(phase.mul(6.28318))).mul(0.18));
-  const sway = sin(uLocal.mul(6.28318).sub(t.mul(1.8)).add(phase.mul(6.28318))).mul(strokeWid).mul(0.32);
+  const pressureWave = float(1.0).add(sin(uLocal.mul(5.2).sub(t.mul(0.60)).add(phase.mul(6.28318))).mul(0.14));
+  const sway = sin(uLocal.mul(6.28318).sub(t.mul(0.45)).add(phase.mul(6.28318))).mul(strokeWid).mul(0.22);
 
   const finalP = segP.add(perp2D.mul(vLocal.mul(strokeWid).mul(tipTaper).mul(pressureWave).add(sway)));
   const finalNx = finalP.x.div(FLOW_ASPECT);
@@ -664,7 +665,7 @@ function buildSwirlStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
 
   // Flowing 3D depth undulation so bright crests weave physically over Prussian shadows.
   const waveAmp = mix(float(2.15), float(0.34), isGround);
-  const waveZ = sin(length(segP).mul(5.2).sub(t.mul(1.25)).add(phase.mul(6.28318))).mul(waveAmp);
+  const waveZ = sin(length(segP).mul(5.2).sub(t.mul(0.32)).add(phase.mul(6.28318))).mul(waveAmp);
   const archScale = strokeWid.mul(mix(float(26.0), float(6.0), isGround));
 
   const { platePos, normalW, bitanW } = placeStrokeInPlate(
@@ -714,20 +715,21 @@ function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const uLocal = positionLocal.x;
   const vLocal = positionLocal.y;
 
-  const angularSpeed = float(0.22).add(float(0.16).div(radiusNorm.add(0.12))).mul(speed);
+  const angularSpeed = float(0.055).add(float(0.042).div(radiusNorm.add(0.12))).mul(speed);
   const angle = baseAngle.add(t.mul(angularSpeed));
-  const arcShimmer = float(0.88).add(sin(t.mul(1.9).add(phase.mul(6.28318))).mul(0.14));
+  const arcShimmer = float(0.92).add(sin(t.mul(0.48).add(phase.mul(6.28318))).mul(0.08));
   const arcOffset = uLocal.mul(strokeLen).mul(arcShimmer).div(max(radiusNorm, 0.032));
   const segAngle = angle.add(arcOffset);
 
-  const radialBreath = float(1.0).add(sin(t.mul(1.45).sub(radiusNorm.mul(12.0)).add(phase.mul(6.28318))).mul(0.048));
-  const wobble = sin(segAngle.mul(4.0).add(phase.mul(6.28318)).add(t.mul(0.95))).mul(0.0085);
+  const radialBreath = float(1.0).add(sin(t.mul(0.36).sub(radiusNorm.mul(12.0)).add(phase.mul(6.28318))).mul(0.032));
+  const wobble = sin(segAngle.mul(4.0).add(phase.mul(6.28318)).add(t.mul(0.24))).mul(0.0065);
   const r = radiusNorm.mul(radialBreath).add(wobble);
 
   const centerFlow = vec2(centerNx.mul(FLOW_ASPECT), centerNy);
   const segP = centerFlow.add(vec2(cos(segAngle), sin(segAngle)).mul(r));
   const dir2D = vec2(sin(segAngle).negate(), cos(segAngle));
-  const perp2D = vec2(cos(segAngle), sin(segAngle));
+  // Inward radial bitangent keeps (dir2D, perp2D) right-handed so FrontSide faces the camera.
+  const perp2D = vec2(cos(segAngle).negate(), sin(segAngle).negate());
 
   const absU = abs(uLocal.mul(2.0));
   const tipTaper = float(1.0).sub(absU.mul(absU).mul(absU).mul(0.36));
@@ -735,9 +737,9 @@ function buildOrbStrokeVertex(_ctx, u, vUvMeta, vColA, vColB, vNorm, vBitan) {
   const finalNx = finalP.x.div(FLOW_ASPECT);
   const finalNy = finalP.y;
 
-  const pulse = float(0.88).add(sin(t.mul(2.1).add(phase.mul(6.28318))).mul(0.12));
+  const pulse = float(0.90).add(sin(t.mul(0.52).add(phase.mul(6.28318))).mul(0.10));
   const waveAmp = mix(float(1.15), float(0.20), isGround);
-  const waveZ = sin(segAngle.mul(2.0).add(t.mul(1.45))).mul(waveAmp);
+  const waveZ = sin(segAngle.mul(2.0).add(t.mul(0.36))).mul(waveAmp);
   const archScale = strokeWid.mul(mix(float(24.0), float(5.5), isGround));
 
   const { platePos, normalW, bitanW } = placeStrokeInPlate(
@@ -791,7 +793,7 @@ function buildStrokeFragment(
   const grooveAA = float(1.0).sub(smoothstep(1.5, 3.8, fwidth(groovePhase)));
   const fineBristles = sin(groovePhase).mul(0.5).add(0.5).mul(grooveAA);
   const edgeBead = smoothstep(0.42, 0.80, absY).mul(float(1.0).sub(smoothstep(0.80, 0.98, absY)));
-  const paintFlow = sin(suv.x.mul(9.5).sub(u.uTime.mul(1.55)).add(seedHash.mul(23.0))).mul(0.5).add(0.5);
+  const paintFlow = sin(suv.x.mul(9.5).sub(u.uTime.mul(0.40)).add(seedHash.mul(23.0))).mul(0.5).add(0.5);
   const reliefH = fineBristles.mul(0.45).add(edgeBead.mul(0.65)).add(paintFlow.mul(0.28));
 
   const dHdV = cos(groovePhase).mul(0.52).mul(grooveAA).add(edgeBead.mul(centered.y).mul(0.85));
@@ -816,11 +818,11 @@ function buildStrokeFragment(
     .add(mix(vec3(...PALETTE.chromeYellow), baseCol, 0.55).mul(glowWeight).mul(0.62))
     .toVar();
 
-  // Gently subdue ground strokes directly under the keyboard for key/bar readability.
-  const kx = positionWorld.x.div(32.0);
-  const kz = positionWorld.z.add(5.0).div(15.0);
+  // Subdue ground strokes beneath the keyboard so white crests do not fight key/bar contrast.
+  const kx = positionWorld.x.div(34.0);
+  const kz = positionWorld.z.add(5.0).div(16.0);
   const keyZone = exp(kx.mul(kx).negate().sub(kz.mul(kz)));
-  lit.mulAssign(float(1.0).sub(keyZone.mul(0.22).mul(isGround)));
+  lit.mulAssign(float(1.0).sub(keyZone.mul(0.58).mul(isGround)));
 
   const cBase = toSRGB(toneFit(lit, u.uExposure));
   const fogDepth = negate(positionView.z);
@@ -839,7 +841,6 @@ function createSwirlStrokeMaterial(u) {
   const vBitan = varying(vec4(0, 1, 0, 0), 'vSnSwirlBitan');
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
-    side: THREE.DoubleSide,
     depthWrite: false,
     depthTest: true,
     fog: false,
@@ -859,7 +860,6 @@ function createOrbStrokeMaterial(u) {
   const vBitan = varying(vec4(0, 1, 0, 0.5), 'vSnOrbBitan');
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
-    side: THREE.DoubleSide,
     depthWrite: false,
     depthTest: true,
     fog: false,
@@ -891,6 +891,9 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
 
   const rand = makeRng(seedNum);
   const horizonCount = Math.floor(count * 0.12);
+  const mainCount = Math.max(1, count - horizonCount);
+  const gridCols = Math.max(1, Math.round(Math.sqrt(mainCount * FLOW_ASPECT)));
+  const gridRows = Math.max(1, Math.ceil(mainCount / gridCols));
   const strokes = new Array(count);
 
   for (let i = 0; i < count; i++) {
@@ -923,9 +926,12 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
         zLift = 0.30 + rand() * 0.20;
       }
     } else {
-      // Main twin interlocking Starry Night sky vortices.
-      nx = rand() * 2.16 - 1.08;
-      ny = rand() * 1.94 - 0.94;
+      // Stratified jittered placement across the twin interlocking vortices to vary spacing without clumping.
+      const mIdx = i - horizonCount;
+      const gx = mIdx % gridCols;
+      const gy = Math.floor(mIdx / gridCols);
+      nx = ((gx + 0.12 + rand() * 0.76) / gridCols) * 2.16 - 1.08;
+      ny = ((gy + 0.12 + rand() * 0.76) / gridRows) * 1.94 - 0.94;
       const px = nx * FLOW_ASPECT;
 
       // Gently nudge strokes out of the tight inner orb core so concentric orb rings read cleanly.
@@ -951,8 +957,12 @@ function createSwirlStrokesMesh(name, count, segU, segV, isGround, seedNum, orde
       );
       const tone = crest * 0.5 + 0.5 + (rand() - 0.5) * 0.30;
 
-      len = 0.15 + rand() * 0.17;
-      wid = 0.022 + rand() * 0.024;
+      // Taper stroke length near vortex cores (especially on the ground) to prevent pinwheel twists.
+      const coreDist = Math.min(dMain / 0.28, dSub / 0.24);
+      const coreScale = Math.min(1.0, 0.50 + 0.50 * Math.max(0.0, coreDist));
+      const baseLen = isGround ? (0.12 + rand() * 0.13) : (0.15 + rand() * 0.16);
+      len = baseLen * coreScale;
+      wid = 0.020 + rand() * 0.024;
 
       if (tone < 0.27) {
         colA = PALETTE.deepPrussian;
