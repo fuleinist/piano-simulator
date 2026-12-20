@@ -18,7 +18,7 @@ import {
 // keyboard, +Y toward the dusk horizon, +Z up out of the water surface).
 // Uses 6 disjoint spectral Gerstner orbital wave cascades (horizontal + vertical
 // rolling motion) modulated by traveling ocean swell sets, analytical Jacobian
-// crest-folding foam with trailing Langmuir windrows, Beer-Lambert depth
+// crest-folding foam with trailing Langmuir windrows, deep cobalt + crest scatter
 // tinting, Schlick Fresnel sky coupling, Rayleigh/Mie horizon haze, and
 // uKeyTexture bioluminescent wakes.
 
@@ -312,8 +312,8 @@ function createWaterMaterial(u, waveCount) {
   // Selective MRT emissive: emits ONLY crisp sun-glitter highlights along uSunDir when bloom is enabled.
   setBloomEmissive(mat, Fn(() => {
     const V = normalize(cameraPosition.sub(positionWorld));
-    const reflDot = max(dot(reflect(u.uSunDir.negate(), normalize(vWaveNormal)), V.negate()), 0.0);
-    const glint = pow(reflDot, 90.0).mul(1.85).mul(float(1.0).sub(smoothstep(90.0, 260.0, vViewDepth)));
+    const reflDot = max(dot(reflect(normalize(u.uSunDir).negate(), normalize(vWaveNormal)), V), 0.0);
+    const glint = pow(reflDot, 260.0).mul(1.85).mul(float(1.0).sub(smoothstep(90.0, 260.0, vViewDepth)));
     const glintCol = mix(u.uSunColor, vec3(1.0, 0.80, 0.70), 0.35);
     return vec4(glintCol.mul(glint), 1.0);
   })());

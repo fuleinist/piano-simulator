@@ -122,7 +122,7 @@ export const BACKDROPS = {
     // Blue hour: the sun sits low on the left after dusk, leaving a faint rose
     // mist on the horizon and a silver twilight path across cobalt swells.
     fog: 0x5c759a,
-    key: { color: 0xd0e2ff, intensity: 2.35, pos: [-10, 11, -44] },
+    key: { color: 0xd0e2ff, intensity: 2.35, pos: [-10, 5.5, -44] },
     hemi: { sky: 0x94bcf0, ground: 0x26446e, intensity: 0.9 },
     rim: { color: 0x7db0f2, intensity: 1.15, pos: [24, 16, 26] },
     warm: { color: 0xffb370, intensity: 56 },
@@ -132,11 +132,11 @@ export const BACKDROPS = {
       mid: 0x365582,
       bottom: 0x5c759a,
       stars: false,
-      glow: { x: 0.32, y: 0.78, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
+      glow: { x: 0.32, y: 0.86, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
     },
     shadow: 0.10,
     shadowColor: 0x0a162c,
-    sun: [-10, 11, -44],
+    sun: [-10, 5.5, -44],
   },
   beach: {
     label: 'Beach',
