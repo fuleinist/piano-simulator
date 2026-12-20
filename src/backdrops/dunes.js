@@ -79,22 +79,30 @@ function evalDuneField(pXY, windPlate, t) {
   const along = dot(q, windPlate);
   const across = dot(q, crossPlate);
 
-  // Organic lateral meander that evolves slowly in the cross-wind.
-  const wander = sin(along.mul(0.032).add(across.mul(0.048)).sub(t.mul(0.14))).mul(1.65)
-    .add(cos(along.mul(0.023).sub(across.mul(0.061)).add(t.mul(0.09))).mul(1.15));
+  // Low-frequency domain warp varying dune spacing & orientation so no regular contour stripes form.
+  const spacingWarp = sin(along.mul(0.017).sub(across.mul(0.029)).add(0.7)).mul(3.4)
+    .add(cos(across.mul(0.019).add(along.mul(0.013)).sub(t.mul(0.06))).mul(2.6));
+  const alongWarped = along.add(spacingWarp);
+  const acrossWarped = across.add(sin(along.mul(0.021).add(across.mul(0.015))).mul(3.0));
 
-  // Octave 1: primary asymmetric wind-sculpted ridged dunes.
-  const u1 = along.mul(0.165).add(wander);
-  const u1a = u1.add(sin(u1).mul(0.38));
+  // Organic lateral meander that evolves slowly in the cross-wind.
+  const wander = sin(alongWarped.mul(0.032).add(acrossWarped.mul(0.048)).sub(t.mul(0.14))).mul(1.85)
+    .add(cos(alongWarped.mul(0.023).sub(acrossWarped.mul(0.061)).add(t.mul(0.09))).mul(1.35));
+
+  // Octave 1: primary asymmetric wind-sculpted ridged dunes with varying spacing.
+  const freqMod = sin(along.mul(0.012).add(across.mul(0.018))).mul(0.024).add(0.148);
+  const u1 = alongWarped.mul(freqMod).add(wander);
+  const u1a = u1.add(sin(u1).mul(0.42));
   const s1 = sin(u1a);
-  const r1 = float(1.0).sub(sqrt(s1.mul(s1).add(0.022)));
+  const r1 = float(1.0).sub(sqrt(s1.mul(s1).add(0.024)));
 
   // Octave 2: secondary oblique cross-ridges breaking uniformity.
-  const u2 = along.mul(0.78).add(across.mul(0.62)).mul(0.34).sub(wander.mul(0.62)).sub(t.mul(0.18));
+  const u2 = alongWarped.mul(0.74).add(acrossWarped.mul(0.67)).mul(0.29).sub(wander.mul(0.72)).sub(t.mul(0.18));
   const s2 = sin(u2);
-  const r2 = float(1.0).sub(sqrt(s2.mul(s2).add(0.035)));
+  const r2 = float(1.0).sub(sqrt(s2.mul(s2).add(0.038)));
 
-  const hRaw = r1.mul(2.95).add(r2.mul(1.10)).sub(1.95);
+  const ampVar = sin(along.mul(0.019).sub(across.mul(0.024))).mul(0.22).add(1.0);
+  const hRaw = r1.mul(2.95).mul(ampVar).add(r2.mul(1.18)).sub(1.95);
   const hNorm = clamp(hRaw.add(1.95).div(3.45), 0.0, 1.0);
   const ridgeCrest = clamp(r1.mul(1.18), 0.0, 1.0);
   return { hRaw, hNorm, ridgeCrest, across, wander };
@@ -119,7 +127,7 @@ function buildDuneSky(_ctx, u) {
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   // Wide smooth desert haze band centered at dir.y = 0 so flattened dunes meet sky seamlessly.
-  const hazeBell = exp(elev.mul(elev).negate().mul(38.0)).mul(0.92).add(float(1.0).sub(smoothstep(0.0, 0.18, elev)).mul(0.08));
+  const hazeBell = exp(elev.mul(elev).negate().mul(56.0)).mul(0.86).add(float(1.0).sub(smoothstep(0.0, 0.10, elev)).mul(0.12));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
@@ -235,16 +243,17 @@ function buildDuneFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec4(0.5, 0.
   const stream = ctx.vnoise(vec2(across.mul(0.32).add(sin(t.mul(0.42)).mul(0.8)).add(1.5), alongW.mul(0.09).sub(t.mul(1.65).mul(gustSpeed))));
   const gustWave = sin(alongW.mul(0.042).sub(t.mul(1.25)).add(cos(across.mul(0.055).sub(t.mul(0.35))).mul(1.6)).add(stream.mul(2.4))).mul(0.42).add(0.58);
   const ribbonStreak = sin(across.mul(0.95).add(stream.mul(4.5)).sub(t.mul(0.55))).mul(0.25).add(0.75);
-  const blow = smoothstep(0.54, 0.92, ridgeCrest)
-    .mul(smoothstep(0.30, 0.76, stream))
+  const plumeMask = smoothstep(0.76, 0.96, ridgeCrest)
+    .mul(awayFromSun.mul(0.72).add(0.28))
+    .mul(smoothstep(0.54, 0.86, stream))
     .mul(gustWave)
-    .mul(ribbonStreak)
-    .mul(float(0.52).add(energy.mul(0.48)));
-  col.assign(mix(col, vec3(1.08, 0.91, 0.68), clamp(blow, 0.0, 0.80)));
+    .mul(ribbonStreak);
+  const blow = plumeMask.mul(float(0.34).add(energy.mul(0.32)));
+  col.assign(mix(col, vec3(1.08, 0.91, 0.68), clamp(blow, 0.0, 0.36)));
 
-  // Low saltation sand veil skimming the troughs as each wind gust sweeps across.
-  const troughVeil = float(1.0).sub(hNorm).mul(smoothstep(0.42, 0.88, stream)).mul(gustWave).mul(float(0.18).add(energy.mul(0.18)));
-  col.assign(mix(col, vec3(0.94, 0.78, 0.56), clamp(troughVeil, 0.0, 0.42)));
+  // Subtle low saltation sand veil skimming the troughs as each wind gust sweeps across.
+  const troughVeil = float(1.0).sub(hNorm).mul(smoothstep(0.58, 0.90, stream)).mul(gustWave).mul(float(0.10).add(energy.mul(0.12)));
+  col.assign(mix(col, vec3(0.94, 0.78, 0.56), clamp(troughVeil, 0.0, 0.16)));
 
   // MIDI: uKeyTexture brightens dune crests directly above the sounding keys.
   const keyX = keyGlow(xz.x);
@@ -274,12 +283,12 @@ function buildMoteFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.
   const p = vUvNode.sub(0.5).mul(2.0);
   // Subtle aerodynamic elongation along the wind axis during passing gusts.
   const r2 = p.x.mul(p.x).mul(0.62).add(p.y.mul(p.y).mul(1.35));
-  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.65);
+  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.25);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const shimmer = sin(u.uTime.mul(4.5).add(vMetaNode.w)).mul(0.18).add(0.88);
-  const moteCol = mix(vec3(1.04, 0.86, 0.60), u.uSunColor.mul(1.42), float(0.38).add(energy.mul(0.35))).mul(shimmer);
+  const shimmer = sin(u.uTime.mul(4.5).add(vMetaNode.w)).mul(0.20).add(0.92);
+  const moteCol = mix(vec3(1.48, 1.28, 0.96), u.uSunColor.mul(1.90), float(0.45).add(energy.mul(0.35))).mul(shimmer);
   const fin = ctx.finish(moteCol);
-  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y).mul(float(0.42).add(energy.mul(0.38))), 0.0, 1.0);
+  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y).mul(float(0.68).add(energy.mul(0.28))), 0.0, 1.0);
   return vec4(fin.rgb, alpha);
 }
 
@@ -351,7 +360,7 @@ function createDustMotesMesh(count, material) {
       (rand() - 0.5) * span,
       (rand() - 0.5) * span + 18,
       0.25 + rand() * 1.65,
-      0.42 + rand() * 0.98,
+      0.56 + rand() * 1.15,
     ], o);
     metaArr.set([
       3.4 + rand() * 4.8,

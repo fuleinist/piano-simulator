@@ -203,24 +203,24 @@ export const BACKDROPS = {
   },
   dunes: {
     label: 'Dunes',
-    // Late afternoon: warm sun from the left lights the long windward slopes
+    // Late afternoon: warm sun from the front-left lights the long windward slopes
     // and leaves cool violet shade on the slip faces.
     fog: 0xdca972,
-    key: { color: 0xffcf92, intensity: 2.6, pos: [-46, 20, -8] },
+    key: { color: 0xffcf92, intensity: 2.6, pos: [-18, 17, -42] },
     hemi: { sky: 0x8db6eb, ground: 0xb28248, intensity: 0.65 },
     rim: { color: 0x6e9eff, intensity: 0.95, pos: [28, 16, 24] },
     warm: { color: 0xffba74, intensity: 45 },
     environmentIntensity: 0.62,
     background: {
-      top: 0x4376b8,
-      mid: 0x8ea4c2,
+      top: 0x1e4c96,
+      mid: 0x5e84b8,
       bottom: 0xdca972,
       stars: false,
-      glow: { x: 0.04, y: 0.77, rx: 0.48, ry: 0.18, color: 0xffd28e, strength: 0.60, disc: 0 },
+      glow: { x: 0.22, y: 0.78, rx: 0.44, ry: 0.16, color: 0xffd28e, strength: 0.62, disc: 0.026 },
     },
-    shadow: 0.28,
+    shadow: 0,
     shadowColor: 0x282034,
-    sun: [-46, 20, -8],
+    sun: [-18, 17, -42],
   },
   impasto: {
     label: 'Impasto',
