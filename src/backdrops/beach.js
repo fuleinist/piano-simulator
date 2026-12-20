@@ -135,9 +135,9 @@ function buildBeachSky(_ctx, u) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.64);
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.40);
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const hazeBell = exp(elev.mul(elev).negate().mul(26.0)).mul(0.90).add(float(1.0).sub(smoothstep(0.0, 0.22, elev)).mul(0.10));
+  const hazeBell = exp(elev.mul(elev).negate().mul(52.0)).mul(0.60).add(float(1.0).sub(smoothstep(0.0, 0.10, elev)).mul(0.12));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
@@ -148,12 +148,12 @@ function buildBeachSun(_ctx, u) {
   const glowLin = hexToSceneLinear(BACKDROPS.beach.background.glow.color);
   const p = uv().sub(0.5).mul(2.0);
   const r = length(p);
-  const halo = exp(r.mul(r).negate().mul(4.8)).mul(0.52);
-  const core = smoothstep(0.24, 0.07, r).mul(0.88);
-  const rimFade = smoothstep(1.0, 0.52, r);
+  const halo = exp(r.mul(r).negate().mul(4.4)).mul(0.58);
+  const core = smoothstep(0.28, 0.08, r).mul(1.08);
+  const rimFade = smoothstep(1.0, 0.50, r);
   const intensity = halo.add(core);
 
-  const discCol = mix(vec3(...glowLin), u.uSunColor.mul(2.1), smoothstep(0.42, 0.0, r));
+  const discCol = mix(vec3(...glowLin), u.uSunColor.mul(2.35), smoothstep(0.46, 0.0, r));
   const cBase = toSRGB(toneFit(discCol.mul(intensity.add(0.40)), u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   const alpha = clamp(intensity.mul(rimFade), 0.0, 1.0);
@@ -353,24 +353,23 @@ function buildBeachFragment(
   const sandRipple = sin(ripplePhase).mul(0.5).add(0.5).mul(rippleAA).mul(nearDetail).mul(smoothstep(-0.5, -5.5, restDist));
 
   // Footprint-damped quartz micro-glints on dry sunlit sand.
-  const qCell = floor(xz.mul(4.2));
-  const qSparkle = smoothstep(0.95, 0.996, hash12(qCell.add(vec2(7.3, 19.1))))
-    .mul(pow(ndh, 22.0)).mul(ndl).mul(nearDetail)
-    .mul(float(1.0).sub(smoothstep(0.25, 0.85, fwidth(xz.x.mul(4.2))))).mul(0.45);
+  const qCell = floor(xz.mul(3.2));
+  const qSparkle = smoothstep(0.88, 0.985, hash12(qCell.add(vec2(7.3, 19.1))))
+    .mul(pow(ndh, 12.0).add(0.22)).mul(ndl.mul(0.65).add(0.35)).mul(nearDetail)
+    .mul(float(1.0).sub(smoothstep(0.45, 1.35, fwidth(xz.x.mul(3.2))))).mul(2.10);
 
-  const drySand = mix(vec3(0.76, 0.64, 0.46), vec3(0.92, 0.80, 0.60), chop.mul(0.55).add(0.25))
-    .mul(ndl.mul(0.55).add(0.48))
+  const drySandLin = vec3(...hexToSceneLinear(0xebcc99));
+  const drySand = mix(drySandLin.mul(0.88), drySandLin.mul(1.08), chop.mul(0.55).add(0.25))
+    .mul(ndl.mul(0.42).add(0.62))
     .mul(float(1.0).sub(sandRipple.mul(0.08)))
     .add(u.uSunColor.mul(qSparkle));
 
-  // Wet sand: the band the swash has reached this cycle, dark and mirror-glossy,
-  // brightest right at the retreating waterline.
-  // Wet sand: a wide damp band with a darker, mirror-glossy core right where the
-  // swash is running this cycle, then a soft drying gradient back toward dry sand.
-  const dampMask = smoothstep(-SWASH_RUN_PEAK * 5.0, -SWASH_RUN_PEAK * 0.3, restDist).mul(smoothstep(-0.5, 2.5, inland));
-  const wetMask = smoothstep(-SWASH_RUN_PEAK * 2.9, -0.8, restDist).mul(smoothstep(-0.5, 2.5, inland));
-  const wetSandBase = mix(vec3(0.19, 0.155, 0.115), skyRefl, fresnel.mul(0.78));
-  const dampSand = mix(drySand.mul(0.74), wetSandBase, dampMask.mul(0.70));
+  // Wet sand: confined to ~1.1x SWASH_RUN_PEAK so dry golden #ebcc99 sand
+  // dominates inland while a glossy wet/damp band tracks the active swash zone.
+  const dampMask = smoothstep(-SWASH_RUN_PEAK * 1.1, -SWASH_RUN_PEAK * 0.25, restDist).mul(smoothstep(0.0, 2.0, inland));
+  const wetMask = smoothstep(-SWASH_RUN_PEAK * 0.72, -0.6, restDist).mul(smoothstep(0.0, 1.8, inland));
+  const wetSandBase = mix(vec3(0.22, 0.175, 0.125), skyRefl, fresnel.mul(0.74));
+  const dampSand = mix(drySand, mix(drySand.mul(0.72), wetSandBase, 0.55), dampMask);
   const sandCol = mix(dampSand, wetSandBase, wetMask);
 
   // --- Ocean half: Beer-Lambert absorption + drifting caustics + breaking whitewater ---
@@ -382,10 +381,10 @@ function buildBeachFragment(
   const cA = sin(px.mul(0.92).add(chop.mul(3.4)).sub(t.mul(2.30)));
   const cB = cos(py.mul(0.84).sub(chop.mul(2.9)).add(t.mul(1.75)));
   const causticWave = clamp(cA.mul(cB), 0.0, 1.0);
-  const caustics = pow(causticWave, 2.0)
-    .mul(exp(openDepth.negate().mul(0.16))).mul(nearDetail).mul(0.34);
+  const caustics = pow(causticWave, 1.6)
+    .mul(exp(openDepth.negate().mul(0.11))).mul(nearDetail).mul(0.88);
 
-  const seabed = mix(wetSandBase.mul(0.92), shallowAqua, smoothstep(0.0, 2.2, openDepth)).add(vec3(0.24, 0.42, 0.38).mul(caustics));
+  const seabed = mix(wetSandBase.mul(0.92), shallowAqua, smoothstep(0.0, 2.2, openDepth)).add(vec3(0.45, 0.74, 0.68).mul(caustics));
   const waterBody = mix(deepWater, seabed, clamp(absorb, 0.0, 1.0))
     .mul(crest.mul(0.26).mul(farFade).add(0.86))
     .add(vec3(0.02, 0.07, 0.09).mul(chop).mul(nearDetail));
@@ -437,7 +436,7 @@ function buildBeachFragment(
 
   // Rayleigh/Mie aerial perspective haze toward BACKDROPS.beach.fog.
   const sunAlign = max(dot(normalize(V.xz.add(1e-5)), normalize(u.uSunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 78.0, 285.0, sunAlign, vec3(0.95, 0.88, 0.74), 0.84));
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 105.0, 310.0, sunAlign, vec3(0.95, 0.88, 0.74), 0.56));
   return ctx.finish(col);
 }
 

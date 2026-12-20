@@ -143,21 +143,21 @@ export const BACKDROPS = {
     // Sunlit coastal afternoon: half warm golden sand beach and half gentle
     // turquoise ocean waves lapping over glossy wet sand under a clear sky.
     fog: 0xb8dce8,
-    key: { color: 0xfff1d6, intensity: 2.55, pos: [28, 28, -36] },
+    key: { color: 0xfff1d6, intensity: 2.55, pos: [12, 6.5, -42] },
     hemi: { sky: 0xaad8f5, ground: 0xc2a87e, intensity: 0.72 },
     rim: { color: 0x6cb8ff, intensity: 0.9, pos: [-26, 18, 26] },
     warm: { color: 0xffd296, intensity: 44 },
     environmentIntensity: 0.68,
     background: {
-      top: 0x2b74b8,
-      mid: 0x7ab8dc,
+      top: 0x1d5fa6,
+      mid: 0x5094cc,
       bottom: 0xb8dce8,
       stars: false,
-      glow: { x: 0.72, y: 0.82, rx: 0.42, ry: 0.16, color: 0xfff0c8, strength: 0.56, disc: 0.026 },
+      glow: { x: 0.65, y: 0.86, rx: 0.36, ry: 0.14, color: 0xfff0c8, strength: 0.52, disc: 0.028 },
     },
-    shadow: 0.24,
+    shadow: 0,
     shadowColor: 0x2a3b4c,
-    sun: [28, 28, -36],
+    sun: [12, 6.5, -42],
   },
   lake: {
     label: 'Lake',
