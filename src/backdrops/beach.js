@@ -353,10 +353,10 @@ function buildBeachFragment(
   const sandRipple = sin(ripplePhase).mul(0.5).add(0.5).mul(rippleAA).mul(nearDetail).mul(smoothstep(-0.5, -5.5, restDist));
 
   // Footprint-damped quartz micro-glints on dry sunlit sand.
-  const qCell = floor(xz.mul(4.2));
-  const qSparkle = smoothstep(0.92, 0.992, hash12(qCell.add(vec2(7.3, 19.1))))
-    .mul(pow(ndh, 14.0).add(0.18)).mul(ndl.mul(0.65).add(0.35)).mul(nearDetail)
-    .mul(float(1.0).sub(smoothstep(0.45, 1.35, fwidth(xz.x.mul(4.2))))).mul(1.35);
+  const qCell = floor(xz.mul(3.2));
+  const qSparkle = smoothstep(0.88, 0.985, hash12(qCell.add(vec2(7.3, 19.1))))
+    .mul(pow(ndh, 12.0).add(0.22)).mul(ndl.mul(0.65).add(0.35)).mul(nearDetail)
+    .mul(float(1.0).sub(smoothstep(0.45, 1.35, fwidth(xz.x.mul(3.2))))).mul(2.10);
 
   const drySandLin = vec3(...hexToSceneLinear(0xebcc99));
   const drySand = mix(drySandLin.mul(0.88), drySandLin.mul(1.08), chop.mul(0.55).add(0.25))
@@ -366,8 +366,8 @@ function buildBeachFragment(
 
   // Wet sand: confined to ~1.1x SWASH_RUN_PEAK so dry golden #ebcc99 sand
   // dominates inland while a glossy wet/damp band tracks the active swash zone.
-  const dampMask = smoothstep(-SWASH_RUN_PEAK * 1.1, -SWASH_RUN_PEAK * 0.25, restDist).mul(smoothstep(-0.5, 2.0, inland));
-  const wetMask = smoothstep(-SWASH_RUN_PEAK * 0.72, -0.6, restDist).mul(smoothstep(-0.5, 1.8, inland));
+  const dampMask = smoothstep(-SWASH_RUN_PEAK * 1.1, -SWASH_RUN_PEAK * 0.25, restDist).mul(smoothstep(0.0, 2.0, inland));
+  const wetMask = smoothstep(-SWASH_RUN_PEAK * 0.72, -0.6, restDist).mul(smoothstep(0.0, 1.8, inland));
   const wetSandBase = mix(vec3(0.22, 0.175, 0.125), skyRefl, fresnel.mul(0.74));
   const dampSand = mix(drySand, mix(drySand.mul(0.72), wetSandBase, 0.55), dampMask);
   const sandCol = mix(dampSand, wetSandBase, wetMask);
