@@ -16,7 +16,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `blackhole` | `#04050c` (`0x04050c`) | `16 / 40,000 / 0` | `9 / 13,756 / 0` | `6 / 3,420 / 0` | None |
-| `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 15,860 / 256` | `8 / 5,500 / 128` | `uEnergy`, `uKeyTexture` |
+| `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 16,208 / 256` | `8 / 5,848 / 128` | `uEnergy`, `uKeyTexture` |
 
 ---
 
@@ -139,11 +139,11 @@ A 3D relativistic black hole world adapted from [`ibra-kdbra/black-hole`](https:
 
 ## Stage (`stage`)
 
-An enclosed dark concert hall featuring a brushed reflective stage floor with six distinct elliptical spotlight pools, dark architectural back and side walls, a slim overhead truss rig with six angled spotlight cans and emissive lenses, six discrete Fresnel-rimmed additive volumetric beam cones clipped flush into the floor, and drifting low floor haze.
+An enclosed dark concert hall featuring a brushed reflective stage floor with six distinct elliptical spotlight pools, a smooth curved cyclorama fading seamlessly into `#3b3f4a` fog, a slim overhead truss rig raised to `LAMP_Z = 58.0` (world `Y = +27.0`) with six angled spotlight cans and emissive lenses, six discrete Fresnel-rimmed additive volumetric beam cones clipped flush into the floor, and drifting low floor haze.
 
-- **Objects drawn**: Dark hall dome (`stage:sky`), 3 acoustic back/side walls (`stage:walls`), slim overhead truss (`stage:truss`), brushed reflective floor (`stage:floor`; halves segments at tier 2), 6 lamp housings (`stage:lamps`), 6 emissive lenses (`stage:lenses`), 6 volumetric beam cones (`stage:beams`; drops outer 2 spotlights at tier 2), and 256 floor haze billboard puffs (`stage:haze`; halves to 128 at tier 2).
+- **Objects drawn**: Dark hall dome (`stage:sky`), curved cyclorama (`stage:walls`), slim overhead truss (`stage:truss` at `LAMP_Z = 58.0`, world `Y = +27.0`), brushed reflective floor (`stage:floor`; halves segments at tier 2), 6 lamp housings (`stage:lamps`), 6 emissive lenses (`stage:lenses`), 6 volumetric beam cones (`stage:beams`; drops outer 2 spotlights at tier 2), and 256 floor haze billboard puffs (`stage:haze`; halves to 128 at tier 2).
 - **Policy ceiling (`budgetFor('stage')`)**: 25 objects, 60,000 triangles, 512 particles.
-- **Measured budget**: Tier 0 — 8 objects, 15,860 triangles, 256 particles; Tier 2 — 8 objects, 5,500 triangles, 128 particles.
+- **Measured budget**: Tier 0 — 8 objects, 16,208 triangles, 256 particles; Tier 2 — 8 objects, 5,848 triangles, 128 particles.
 - **MIDI signals**: `uEnergy` (lifts overall beam intensity, floor pool brightness, and floor haze height), `uKeyTexture` (brightens and narrows the spotlight shaft and floor pool in each active key's column).
 - **Fog colour**: `#3b3f4a` (`0x3b3f4a`).
 
