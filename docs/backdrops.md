@@ -129,8 +129,8 @@ A 3D relativistic black hole world adapted from [`ibra-kdbra/black-hole`](https:
 - **MIDI signals**: None (pure continuous ambient animation).
 - **Fog colour**: `#04050c` (`0x04050c`).
 - **Shader cost**: 3 `fbm`, 3 `vnoise`, 0 loops, 0 texture samples.
-- **Scale and framing**: built at 400x the base radii (shadow radius 8,000 u) with the stage 250x further from the hole (standoff 31,250 u) and shifted left to `BH_X = 8,800` so the full sphere and ring fit Front and Perform while remaining visible in Side; the backdrop pass raises the camera far plane to 104,200 via `renderFar` (restored to 800 before the stage draws).
-- **Animated ring**: orbital phase runs on `uTime * BH_SCALE * ORBIT_TEMPO` so Keplerian rotation stays visible at any scale; the ISCO rim carries an orbiting bright clump and the photon ring / lensed arches carry orbiting hot-spot knots (14 s period) with matching bloom.
+- **Scale and framing**: built at 260x the base radii (shadow radius 5,200 u) with the stage 260x further from the hole (standoff 32,500 u) and framed at `BH_X = -5,000`, `BH_Z = -5,800` so the full sphere and ring fit Front, Perform, and Side; the backdrop pass raises the camera far plane to 81,800 via `renderFar` (restored to 800 before the stage draws).
+- **Animated ring**: orbital phase runs on `uTime * BH_SCALE * ORBIT_TEMPO` so Keplerian rotation stays visible at any scale; the ISCO rim carries an orbiting bright clump and the photon ring / lensed arches carry orbiting hot-spot knots (28 s period) with matching bloom.
 - **Attribution**: Visual design and relativistic shader architecture adapted from [ibra-kdbra/black-hole](https://github.com/ibra-kdbra/black-hole) (MIT License).
 
 ![Blackhole backdrop at front preset](screenshots/backdrops/blackhole.png)

@@ -32,27 +32,25 @@ const SKY_RADIUS = 560;
 
 // Gigantic Gargantua framing: the world's physical radii are multiplied by
 // BH_SCALE and its standoff behind the keyboard by BH_DISTANCE. The hole is
-// 400x the base size (1x = shadow radius 20, rs 7.7) and the stage (camera +
-// piano) sits 250x further from it than the base standoff (125 -> 31,250).
-// Shadow radius 8,000 u at ~31,362 from the front camera (R/d 0.255, camera
+// 260x the base size (1x = shadow radius 20, rs 7.7) and the stage (camera +
+// piano) sits 260x further from it than the base standoff (125 -> 32,500).
+// Shadow radius 5,200 u at ~32,600 from the front camera (R/d 0.160, camera
 // outside the event horizon).
 //
 // The stage camera's 800-unit far plane (cameraFar()) is far too short at
 // this scale, so the world raises the camera's far plane for its own render
 // pass through `renderFar` (see Backdrop._renderWorld) and restores it before
 // the stage draws.
-const BH_SCALE = 400.0;
-const BH_DISTANCE = 250.0;
+const BH_SCALE = 260.0;
+const BH_DISTANCE = 260.0;
 
 // Black hole placement in plate coordinates:
-//   plate (BH_X, 125 * BH_DISTANCE, 7) -> world (BH_X, PLATE_Y + 7, -BH_Y).
-// Framed right of centre so the full shadow sphere and photon ring stay inside
-// Front and Perform without clipping, while remaining visible in Side view.
-const BH_X = 8800.0;
+//   plate (BH_X, BH_Y, BH_Z) -> world (BH_X, PLATE_Y + BH_Z, -BH_Y).
+// Framed so the full shadow sphere and photon ring fit inside Front and
+// Perform without top-edge clipping, and stay visible left of the UI in Side.
+const BH_X = -5000.0;
 const BH_Y = 125.0 * BH_DISTANCE;
-// Lower the hole in plate coordinates as the standoff grows so the whole
-// shadow and photon ring sit inside the front frame below the top edge.
-const BH_Z = 7.0 - 377.0;
+const BH_Z = -5800.0;
 const BH_WORLD = [BH_X, PLATE_Y + BH_Z, -BH_Y];
 
 // Geometric scale in scene units (r_s = 7.7 => r_shadow = sqrt(27)/2 * r_s = 20.0).
@@ -69,9 +67,9 @@ const FLOW_SPEED = 4.6;
 // the disc would look frozen at large scale. Multiply angular rates by the
 // size ratio (SHADOW_RADIUS / 20) to keep physical ratios, then by this
 // constant so the orbit is clearly visible in a few seconds at any scale.
-const ORBIT_TEMPO = 3.5;
+const ORBIT_TEMPO = 0.95;
 const ORBITAL_RATE = BH_SCALE * ORBIT_TEMPO;
-const RING_ORBIT_PERIOD_S = 14.0;
+const RING_ORBIT_PERIOD_S = 28.0;
 const RING_PLANE_SIZE = SHADOW_RADIUS * 5.2;
 const LENS_RADIUS = SHADOW_RADIUS * 3.1;
 const JET_LENGTH = 118.0 * BH_SCALE;
@@ -175,6 +173,22 @@ function plasmaColor(t) {
 }
 
 /** Build the deep-space obsidian cosmic sky dome with subtle nebula wash and dome stars. */
+/** Mask background stars behind the event horizon shadow and full outer accretion disc. */
+function blackholeStarOcclusion(rayDir, discStrength) {
+  const bhVec = vec3(BH_WORLD[0], BH_WORLD[1], BH_WORLD[2]).sub(cameraPosition);
+  const bhDist = length(bhVec);
+  const bhDir = bhVec.div(max(bhDist, 1.0));
+  const bhAlign = max(dot(rayDir, bhDir), 0.0);
+  const sinA = sqrt(max(float(1.0).sub(bhAlign.mul(bhAlign)), 0.0));
+  const impactR = bhDist.mul(sinA);
+  const wSpin = vec3(BASIS.wSpin[0], BASIS.wSpin[1], BASIS.wSpin[2]);
+  const spinOff = abs(dot(rayDir.sub(bhDir.mul(bhAlign)), wSpin)).mul(bhDist);
+  const outsideShadow = smoothstep(SHADOW_RADIUS * 1.15, SHADOW_RADIUS * 1.85, impactR);
+  const inDiscBand = float(1.0).sub(smoothstep(DISC_OUTER * 0.55, DISC_OUTER * 1.08, impactR))
+    .mul(float(1.0).sub(smoothstep(SHADOW_RADIUS * 0.65, SHADOW_RADIUS * 1.48, spinOff)));
+  return outsideShadow.mul(float(1.0).sub(inDiscBand.mul(discStrength)));
+}
+
 function buildBlackholeSky(_ctx, u) {
   const bg = BACKDROPS.blackhole.background;
   const topLin = hexToSceneLinear(bg.top);
@@ -210,17 +224,7 @@ function buildBlackholeSky(_ctx, u) {
   const sj = vec2(hash12(sc.add(19.3)), hash12(sc.add(27.1))).sub(0.5).mul(0.55);
   const sd = length(sf.sub(sj));
   const starMask = smoothstep(0.84, 0.99, sh).mul(float(1.0).sub(smoothstep(0.012, 0.075, sd)));
-  // Occlude dome stars behind the event horizon shadow and bright accretion disc bands.
-  const bhVec = vec3(BH_WORLD[0], BH_WORLD[1], BH_WORLD[2]).sub(cameraPosition);
-  const bhDist = length(bhVec);
-  const sinA = sqrt(max(float(1.0).sub(bhAlign.mul(bhAlign)), 0.0));
-  const impactR = bhDist.mul(sinA);
-  const wSpinSky = vec3(BASIS.wSpin[0], BASIS.wSpin[1], BASIS.wSpin[2]);
-  const spinOff = abs(dot(dir.sub(bhDir.mul(bhAlign)), wSpinSky)).mul(bhDist);
-  const outsideShadow = smoothstep(SHADOW_RADIUS * 1.15, SHADOW_RADIUS * 1.85, impactR);
-  const inDiscBand = float(1.0).sub(smoothstep(DISC_OUTER * 0.32, DISC_OUTER * 0.72, impactR))
-    .mul(float(1.0).sub(smoothstep(SHADOW_RADIUS * 0.45, SHADOW_RADIUS * 1.15, spinOff)));
-  const outsideCore = outsideShadow.mul(float(1.0).sub(inDiscBand.mul(0.92)));
+  const outsideCore = blackholeStarOcclusion(dir, 0.94);
   const starTint = mix(vec3(0.76, 0.84, 1.0), vec3(1.0, 0.86, 0.68), hash12(sc.add(41.9)));
   skyLin.addAssign(starTint.mul(starMask).mul(outsideCore).mul(0.46));
 
@@ -550,7 +554,7 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const angA = theta.sub(rigid.add(shear.mul(offsetA)));
   const angB = theta.sub(rigid.add(shear.mul(offsetB)));
   const radScale = float(1.45).add(rNorm.mul(3.4));
-  const inflow = t.mul(0.24);
+  const inflow = t.mul(0.065);
   const spiralTwist = rNorm.mul(5.2);
 
   // Seamless periodic evaluation on (cos(ang), sin(ang)) — zero seam at 0/2pi.
@@ -585,11 +589,11 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   // that travels around with the flow (same Keplerian rate as the spot).
   const rimPhase = theta.sub(tOrb.mul(spotOmega * FLOW_SPEED));
   const rimKnot = exp(cos(rimPhase).sub(1.0).mul(3.2));
-  const rimBoost = float(0.82).add(rimKnot.mul(0.38));
+  const rimBoost = float(0.88).add(rimKnot.mul(0.22));
   const rimWeight = smoothstep(0.42, 0.06, rNorm);
 
   // Concentric shear filaments + turbulent plasma density.
-  const bands = sin(rNorm.mul(26.0).add(plasma.mul(5.5)).add(t.mul(0.65))).mul(0.16).add(0.84);
+  const bands = sin(rNorm.mul(26.0).add(plasma.mul(5.5)).add(t.mul(0.18))).mul(0.12).add(0.88);
   const density = clamp(radialEnv.mul(float(0.45).add(plasma.mul(0.85))).mul(bands), 0.0, 1.0)
     .mul(nearFade).mul(mix(float(1.0), rimBoost, rimWeight));
   const heat = clamp(float(1.0).sub(rNorm).mul(0.82).add(plasma.sub(0.36).mul(0.46)), 0.0, 1.0);
@@ -600,7 +604,7 @@ function buildDiscFragment(ctx, u, vDisc = vec4(48.0, 0.0, 0.25, 0.0)) {
   const spotPulse = sin(t.mul(0.45)).mul(0.16).add(0.84);
   const spot = exp(spotAngle.div(0.055).mul(spotAngle.div(0.055)).add(spotRad.mul(spotRad)).negate())
     .mul(spotPulse).mul(radialEnv).mul(nearFade);
-  col.addAssign(vec3(1.52, 1.16, 0.72).mul(spot).mul(0.75));
+  col.addAssign(vec3(1.52, 1.16, 0.72).mul(spot).mul(0.42));
 
   // Relativistic Doppler beaming: beta = sqrt(rs / (2 r)), tangential velocity in world space.
   const beta = clamp(sqrt(float(RS).div(r.mul(2.0))), 0.0, 0.62);
@@ -737,20 +741,7 @@ function buildStarFragment(_ctx, u, vUvNode = uv(), vColorNode = vec3(1, 1, 1), 
   const baseBright = vMetaNode.z;
   const twinkle = float(0.75).add(sin(u.uTime.mul(speed).add(phase)).mul(0.25));
 
-  // Mask background star sprites behind the black hole shadow and bright accretion disc bands.
-  const rayDir = normalize(positionWorld.sub(cameraPosition));
-  const bhVec = vec3(BH_WORLD[0], BH_WORLD[1], BH_WORLD[2]).sub(cameraPosition);
-  const bhDist = length(bhVec);
-  const bhDir = bhVec.div(max(bhDist, 1.0));
-  const bhAlign = max(dot(rayDir, bhDir), 0.0);
-  const sinA = sqrt(max(float(1.0).sub(bhAlign.mul(bhAlign)), 0.0));
-  const impactR = bhDist.mul(sinA);
-  const wSpinStar = vec3(BASIS.wSpin[0], BASIS.wSpin[1], BASIS.wSpin[2]);
-  const spinOff = abs(dot(rayDir.sub(bhDir.mul(bhAlign)), wSpinStar)).mul(bhDist);
-  const outsideShadow = smoothstep(SHADOW_RADIUS * 1.15, SHADOW_RADIUS * 1.85, impactR);
-  const inDiscBand = float(1.0).sub(smoothstep(DISC_OUTER * 0.32, DISC_OUTER * 0.72, impactR))
-    .mul(float(1.0).sub(smoothstep(SHADOW_RADIUS * 0.45, SHADOW_RADIUS * 1.15, spinOff)));
-  const occMask = outsideShadow.mul(float(1.0).sub(inDiscBand.mul(0.95)));
+  const occMask = blackholeStarOcclusion(normalize(positionWorld.sub(cameraPosition)), 0.96);
 
   const starLin = vColorNode.mul(core.add(halo)).mul(baseBright).mul(twinkle).mul(occMask);
   const cBase = toSRGB(toneFit(starLin, u.uExposure));
