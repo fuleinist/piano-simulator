@@ -227,6 +227,14 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   hidden.visible = false;
   grp.add(hidden);
   assert.deepEqual(measureGroupBudget(grp), { objects: 1, triangles: 50, particles: 0 });
+  // DoubleSide materials rasterize both faces (2 passes), so budget accounting must double their triangles.
+  const dsMat = new MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+  const dsMesh = new THREE.Mesh(instGeo, dsMat);
+  const dsGrp = new THREE.Group();
+  dsGrp.add(dsMesh);
+  assert.deepEqual(measureGroupBudget(dsGrp), { objects: 1, triangles: 100, particles: 0 });
+  assert.equal(fitsBudget('impasto', { objects: 9, triangles: 165322, particles: 0 }), false, 'double-sided triangle overrun fails fitsBudget');
+  dsMat.dispose();
   instGeo.dispose(); hidden.geometry.dispose();
   let cDisposed = 0;
   for (const g of c0LayerGeos) {
