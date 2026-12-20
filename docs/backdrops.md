@@ -15,7 +15,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
-| `blackhole` | `#04050c` (`0x04050c`) | `16 / 40,000 / 0` | `9 / 13,756 / 0` | `6 / 3,420 / 0` | None |
+| `blackhole` | `#04050c` (`0x04050c`) | `16 / 40,000 / 0` | `9 / 17,548 / 0` | `6 / 3,764 / 0` | None |
 | `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 16,208 / 256` | `8 / 5,848 / 128` | `uEnergy`, `uKeyTexture` |
 
 ---
@@ -125,12 +125,12 @@ A 3D relativistic black hole world adapted from [`ibra-kdbra/black-hole`](https:
 
 - **Objects drawn**: Deep-space cosmic dome (`blackhole:sky`), opaque event-horizon shadow sphere (`blackhole:shadow`), shimmering photon ring (`blackhole:photonRing`), gravitational-lensing arches (`blackhole:lensArch`), relativistic accretion disc (`blackhole:disc`), north/south synchrotron polar jets (`blackhole:jet:north`, `blackhole:jet:south`; dropped at tier 2), and two Planckian blackbody starfield shells (`blackhole:stars:near`, `blackhole:stars:far`; `far` dropped at tier 2).
 - **Policy ceiling (`budgetFor('blackhole')`)**: 16 objects, 40,000 triangles, 0 particles.
-- **Measured budget**: Tier 0 — 9 objects, 13,756 triangles, 0 particles; Tier 2 — 6 objects, 3,420 triangles, 0 particles.
+- **Measured budget**: Tier 0 — 9 objects, 17,548 triangles, 0 particles; Tier 2 — 6 objects, 3,764 triangles, 0 particles.
 - **MIDI signals**: None (pure continuous ambient animation).
 - **Fog colour**: `#04050c` (`0x04050c`).
 - **Shader cost**: 3 `fbm`, 3 `vnoise`, 0 loops, 0 texture samples.
-- **Scale and framing**: built at 500x the base radii (shadow radius 10,000 u) with the stage 250x further from the hole (standoff 31,250 u); the backdrop pass raises the camera far plane to 121,300 via `renderFar` (restored to 800 before the stage draws).
-- **Animated ring**: orbital phase runs on `uTime * BH_SCALE * ORBIT_TEMPO` so Keplerian rotation stays visible at any scale; the ISCO rim carries an orbiting bright clump and the photon ring / lensed arches carry orbiting hot-spot knots (5 s period) with matching bloom.
+- **Scale and framing**: built at 260x the base radii (shadow radius 5,200 u) with the stage 260x further from the hole (standoff 32,500 u) and framed at `BH_X = -5,000`, `BH_Z = -5,800` so the full sphere and ring fit Front, Perform, and Side; the backdrop pass raises the camera far plane to 81,800 via `renderFar` (restored to 800 before the stage draws).
+- **Animated ring**: orbital phase runs on `uTime * BH_SCALE * ORBIT_TEMPO` so Keplerian rotation stays visible at any scale; the ISCO rim carries an orbiting bright clump and the photon ring / lensed arches carry orbiting hot-spot knots (28 s period) with matching bloom.
 - **Attribution**: Visual design and relativistic shader architecture adapted from [ibra-kdbra/black-hole](https://github.com/ibra-kdbra/black-hole) (MIT License).
 
 ![Blackhole backdrop at front preset](screenshots/backdrops/blackhole.png)
