@@ -8,7 +8,7 @@ import {
 } from 'three/tsl';
 import { BACKDROPS, CLOUD_SCALE, budgetFor } from '../backdroppolicy.js';
 import {
-  aerialPerspective, atmosphereScattering, createContext, hash12, hgPhase,
+  aerialPerspective, createContext, hash12, hgPhase,
   keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
@@ -119,11 +119,21 @@ function buildCloudSky(ctx, u) {
   const ray2 = normalize(dir.xz.add(1e-5));
   const sunAlign = max(dot(ray2, sun2).mul(0.5).add(0.5), 0.0);
 
-  // Upper hemisphere: Rayleigh optical-depth ramp + Henyey-Greenstein Mie sun halo.
-  // Keep #343f74 cobalt-indigo upper sky visible at low elevations in front and perform.
-  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.56).toVar();
-  const upperBlue = smoothstep(0.03, 0.28, dir.y);
-  skyLin.assign(mix(skyLin, topLin, upperBlue.mul(0.58)));
+  // Upper hemisphere: steeper Rayleigh/zenith ramp with localized solar aureole so
+  // the #343f74 cobalt-indigo upper sky is clearly visible across the top of front
+  // while warm golden-hour peach hugs the horizon around the sun.
+  const elev = clamp(dir.y, 0.0, 1.0);
+  const rayleighT = float(1.0).sub(exp(elev.negate().mul(9.0)));
+  const zenithT = float(1.0).sub(exp(elev.negate().mul(5.2)));
+  const lo = mix(botLin, midLin, smoothstep(0.0, 0.45, rayleighT));
+  const skyLin = mix(lo, topLin, smoothstep(0.06, 0.52, zenithT)).toVar();
+  const cosTheta = clamp(dot(dir, sunDir), -1.0, 1.0);
+  const sunAureole = pow(max(cosTheta, 0.0), 56.0).mul(0.45);
+  const mieHorizon = pow(max(cosTheta, 0.0), 8.0).mul(0.18).mul(float(1.0).sub(smoothstep(0.02, 0.14, elev)));
+  const horizonGate = smoothstep(-0.08, 0.10, dir.y);
+  skyLin.addAssign(glowLin.mul(sunAureole.add(mieHorizon)).mul(horizonGate));
+  const upperBlue = smoothstep(0.025, 0.16, elev);
+  skyLin.assign(mix(skyLin, topLin, upperBlue.mul(0.88)));
 
   // MIDI horizon warming above the sounding keys along the horizon band.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -142,8 +152,8 @@ function buildCloudSky(ctx, u) {
   // Low, tight horizon haze bell keeps the upper #343f74 blue sky clear in front and perform.
   const hemiMix = smoothstep(-0.38, 0.10, dir.y);
   const rawCol = mix(gapSrgb, skySrgb, hemiMix);
-  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(62.0));
-  const col = mix(rawCol, u.uFogColor, hazeBell.mul(0.62));
+  const hazeBell = exp(dir.y.mul(dir.y).negate().mul(190.0));
+  const col = mix(rawCol, u.uFogColor, hazeBell.mul(0.45));
 
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);

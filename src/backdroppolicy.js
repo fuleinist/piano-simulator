@@ -101,7 +101,7 @@ export const BACKDROPS = {
     // violet shade in the cloud gaps, and a warm haze that the fog and the
     // horizon share.
     fog: 0xe8a978,
-    key: { color: 0xffb36b, intensity: 2.8, pos: [10, 10, -42] },
+    key: { color: 0xffb36b, intensity: 2.8, pos: [8, 5, -42] },
     hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
     rim: { color: 0x8ea2ff, intensity: 1.0, pos: [-26, 16, 24] },
     warm: { color: 0xffb26b, intensity: 55 },
@@ -111,11 +111,11 @@ export const BACKDROPS = {
       mid: 0xbd7d7c,
       bottom: 0xe8a978,
       stars: false,
-      glow: { x: 0.78, y: 0.81, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
+      glow: { x: 0.62, y: 0.88, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
     },
     shadow: 0,
     shadowColor: 0x2a1d3d,
-    sun: [10, 10, -42],
+    sun: [8, 5, -42],
   },
   ocean: {
     label: 'Ocean',
