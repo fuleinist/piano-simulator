@@ -13,6 +13,7 @@ import { createUniforms, createCompositeMaterial } from '../src/backdropcommon.j
 import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.js';
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
+import { GENTLE_WAVES as BEACH_WAVES, SHORE_Y_OFFSET as BEACH_SHORE_Y } from '../src/backdrops/beach.js';
 
 const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
 
@@ -600,4 +601,20 @@ test('Backdrop orchestrator degrades without renderer, mounts incoming on set(),
   assert.deepEqual(backdrop.live(), []);
   assert.equal(backdrop.planeScene.children.length, 0);
   assert.doesNotThrow(() => backdrop.dispose());
+});
+
+test('beach waves align horizontally with the keyboard and sit visibly in top view', () => {
+  assert.ok(BEACH_WAVES.length >= 4, 'beach defines 4 swell trains');
+  for (const w of BEACH_WAVES) {
+    const [dx, dy] = w.dir;
+    const len = Math.hypot(dx, dy);
+    assert.ok(Math.abs(len - 1) < 0.01, `wave direction [${dx}, ${dy}] is unit length`);
+    assert.ok(dy < -0.95, `wave rolls shoreward along -Y (got dy=${dy})`);
+    assert.ok(Math.abs(dx) <= 0.2, `wave crest stays aligned horizontally with keyboard +X (got dx=${dx})`);
+  }
+  assert.equal(BEACH_WAVES[0].dir[0], 0, 'primary swell is strictly horizontal with the keyboard');
+  // In PRESETS.top (y=60, fov=45, VIEW_LIFT=0.11, PLATE_Y=-31), visible plate Y is
+  // [-32.2, +43.2] and the keyboard projects to [-7.7, +2.0], so placing the resting
+  // shoreline just in front of -7.7 keeps swash & breaking surf unobstructed in top view.
+  assert.ok(BEACH_SHORE_Y < -7.7 && BEACH_SHORE_Y > -20, `shoreline Y=${BEACH_SHORE_Y} sits in unobstructed top-view foreground`);
 });
