@@ -171,8 +171,8 @@ export const BACKDROPS = {
     warm: { color: 0xffb874, intensity: 52 },
     environmentIntensity: 0.68,
     background: {
-      top: 0x2652c2,
-      mid: 0x7a9ce8,
+      top: 0x102a78,
+      mid: 0x2856b8,
       bottom: 0xedb78a,
       stars: false,
       glow: { x: 0.45, y: 0.74, rx: 0.42, ry: 0.16, color: 0xffe09e, strength: 0.72, disc: 0.028 },

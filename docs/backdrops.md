@@ -89,6 +89,8 @@ A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mo
 - **Fog colour**: `#edb78a` (`0xedb78a`).
 - **Shader cost**: 3 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
 
+![Lake backdrop at perform preset](screenshots/backdrops/lake.png)
+
 ---
 
 ## Stars (`stars`)
@@ -121,7 +123,7 @@ A late-afternoon 3D desert heightfield sculpted by two octaves of asymmetric rid
 
 ## Impasto (`impasto`)
 
-A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstrokes flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
+A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
 
 - **Objects drawn**: Starry Night painted sky dome (`impasto:sky`), 5 sculpted organic oil-paint slabs (`impasto:slab:ground`, `backdrop`, `vortex-main`, `vortex-sub`, `orb-halo`; reduced to 2 slabs at tier 2), and 3 instanced 3D curved brushstroke ribbon layers (`impasto:strokes:sky-swirl`, `ground-swirl`, `orb`; stroke counts and ribbon subdivisions scale across tiers 0 / 1 / 2).
 - **Policy ceiling (`budgetFor('impasto')`)**: 30 objects, 100,000 triangles, 0 particles.

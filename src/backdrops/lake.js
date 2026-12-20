@@ -8,7 +8,7 @@ import {
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
-  ROT, aerialPerspective, atmosphereScattering, createContext, hash12,
+  ROT, aerialPerspective, createContext, hash12,
   toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
@@ -144,13 +144,19 @@ function evalLakeSkyLinear(dir, ctx, u, isReflection = false) {
   const sunDir = normalize(u.uSunDir);
   const sunDot = max(dot(dir, sunDir), 0.0);
 
-  // Base Rayleigh/Mie sky ramp: cobalt zenith -> luminous periwinkle -> apricot horizon.
-  const sky = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.42).toVar();
+  // Steep cobalt Rayleigh/zenith ramp so deep cobalt sky reads clearly at low
+  // front/side elevations (elev 0.04..0.28) without washing out to pastel lavender.
+  const rayleighT = float(1.0).sub(exp(elev.negate().mul(10.5)));
+  const zenithT = float(1.0).sub(exp(elev.negate().mul(6.0)));
+  const lo = mix(botLin, midLin, smoothstep(0.0, 0.45, rayleighT));
+  const sky = mix(lo, topLin, smoothstep(0.06, 0.58, zenithT)).toVar();
 
-  // Warm peach-apricot sunset horizon glow fanning symmetrically around the low sun.
-  const horizonBand = exp(elev.mul(elev).negate().mul(22.0));
-  const sunSpread = pow(sunDot, 2.6).mul(0.55).add(pow(sunDot, 10.0).mul(0.65));
-  sky.addAssign(vec3(0.98, 0.54, 0.28).mul(horizonBand).mul(sunSpread).mul(0.28));
+  // Tight localized solar aureole + low sunset horizon glow (keeps upper cobalt clean).
+  const sunAureole = pow(sunDot, 96.0).mul(0.26);
+  const horizonBand = exp(elev.mul(elev).negate().mul(140.0));
+  const sunSpread = pow(sunDot, 3.0).mul(0.42).add(pow(sunDot, 12.0).mul(0.52));
+  sky.addAssign(glowLin.mul(sunAureole));
+  sky.addAssign(vec3(0.98, 0.54, 0.28).mul(horizonBand).mul(sunSpread).mul(0.32));
 
   // Perspective-projected cloud canopy coordinates radiating from the horizon.
   const proj = dir.xz.div(elev.add(0.145));
@@ -179,15 +185,15 @@ function evalLakeSkyLinear(dir, ctx, u, isReflection = false) {
     .add(overheadMass).add(rightStreaks).add(leftFlock)
     .sub(sunWindow.mul(0.34));
   const horizonFade = smoothstep(0.008, 0.055, elev);
-  const cloudAlpha = smoothstep(0.44, 0.78, rawDensity).mul(horizonFade);
+  const cloudAlpha = smoothstep(0.38, 0.72, rawDensity).mul(horizonFade);
 
   // Cloud lighting: radiant apricot-gold undersides facing the sun, soft rose-pink
-  // mid-edges, cool twilight slate-violet tops, and warm backlit amber-ochre overhead.
-  const edgeMask = smoothstep(0.42, 0.58, rawDensity).mul(float(1.0).sub(smoothstep(0.62, 0.84, rawDensity)));
-  const goldLit = vec3(1.24, 0.68, 0.28);
-  const roseLit = vec3(0.92, 0.50, 0.56);
-  const violetShade = vec3(0.22, 0.20, 0.38);
-  const ochreBacklit = vec3(0.38, 0.28, 0.20);
+  // mid-edges, deeper twilight slate-violet tops, and warm backlit amber-ochre overhead.
+  const edgeMask = smoothstep(0.36, 0.54, rawDensity).mul(float(1.0).sub(smoothstep(0.58, 0.80, rawDensity)));
+  const goldLit = vec3(1.32, 0.72, 0.28);
+  const roseLit = vec3(0.96, 0.48, 0.52);
+  const violetShade = vec3(0.14, 0.14, 0.30);
+  const ochreBacklit = vec3(0.28, 0.20, 0.16);
 
   const warmSide = clamp(pow(sunDot, 1.8).mul(0.75).add(edgeMask.mul(0.65)), 0.0, 1.0);
   const coreShade = mix(violetShade, ochreBacklit, smoothstep(0.24, 0.68, elev).mul(0.72));
@@ -216,8 +222,8 @@ function buildLakeSky(ctx, u) {
   const skyLin = evalLakeSkyLinear(dir, ctx, u, false);
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const horizonFog = pow(float(1.0).sub(elev), 14.0).mul(0.82)
-    .add(float(1.0).sub(smoothstep(0.0, 0.055, elev)).mul(0.16));
+  const horizonFog = pow(max(float(1.0).sub(elev), 1e-4), 16.0).mul(0.72)
+    .add(float(1.0).sub(smoothstep(0.0, 0.045, elev)).mul(0.16));
   const col = mix(skySrgb, u.uFogColor, clamp(horizonFog, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
