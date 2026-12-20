@@ -12,6 +12,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `clouds` | `#e8a978` (`0xe8a978`) | `12 / 60,000 / 0` | `8 / 41,112 / 0` | `6 / 6,808 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `ocean` | `#5c759a` (`0x5c759a`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
+| `lake` | `#edb78a` (`0xedb78a`) | `10 / 80,000 / 0` | `4 / 53,080 / 0` | `4 / 11,864 / 0` | None |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
@@ -74,6 +75,21 @@ A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand
 - **Shader cost**: 1 `fbm`, 1 `vnoise`, 1 texture sample.
 
 ![Beach backdrop at perform preset](screenshots/backdrops/beach.png)
+
+---
+
+## Lake (`lake`)
+
+A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mountain ridge (`MOUNTAIN_HEIGHT = 52`). Perspective-projected altocumulus and lenticular clouds sweep across a cobalt-to-apricot sky dome and reflect 1:1 across shallow water animated by live capillary ripples, framed by sculpted wet salt-crust flats in the foreground.
+
+- **Objects drawn**: Inverted golden-hour sky dome (`lake:sky`), low starburst sun disc (`lake:sun`), panoramic distant mountain silhouette ring (`lake:mountains`), and graded reflective lake / salt-flat surface (`lake:surface`; scales segments across tiers 0 / 1 / 2).
+- **Policy ceiling (`budgetFor('lake')`)**: 10 objects, 80,000 triangles, 0 particles.
+- **Measured budget**: Tier 0 — 4 objects, 53,080 triangles, 0 particles; Tier 2 — 4 objects, 11,864 triangles, 0 particles.
+- **MIDI signals**: None (pure continuous ambient animation).
+- **Fog colour**: `#edb78a` (`0xedb78a`).
+- **Shader cost**: 3 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
+
+![Lake backdrop at perform preset](screenshots/backdrops/lake.png)
 
 ---
 
