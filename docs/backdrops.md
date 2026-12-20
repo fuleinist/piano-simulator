@@ -79,12 +79,12 @@ A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand
 
 ## Stars (`stars`)
 
-A rotating 3D night cosmos turning at `starsSpinRate()`, pairing concentric parallax star shells with a warm tilted Milky Way ribbon, soft nebula billboards, a warm horizon dust band, and an anchored celestial glow behind the sheet panel.
+A rotating 3D night cosmos turning at `starsSpinRate()`, pairing concentric parallax star shells with a narrowed blue-indigo and amber tilted Milky Way ribbon, subtle indigo-violet nebula layers, thinned horizon dust, and a single silver-blue moon.
 
-- **Objects drawn**: Inverted night sky dome (`stars:sky`), 3 warm nebula billboards (`stars:nebula:upper-core`, `upper-warm`, `lower-band`; dropped at tier 2), 1 instanced Milky Way billboard ribbon (`stars:milkyway`), and 3 concentric instanced star shells (`stars:shell:near`, `mid`, `far`; `far` dropped at tier 2).
+- **Objects drawn**: Inverted night sky dome (`stars:sky`), 3 subtle nebula billboards (`stars:nebula:upper-core`, `upper-warm`, `lower-band`; dropped at tier 2), 1 instanced Milky Way billboard ribbon (`stars:milkyway`), and 3 concentric instanced star shells (`stars:shell:near`, `mid`, `far`; `far` dropped at tier 2).
 - **Policy ceiling (`budgetFor('stars')`)**: 20 objects, 40,000 triangles, 0 particles.
 - **Measured budget**: Tier 0 — 8 objects, 12,872 triangles, 0 particles; Tier 2 — 4 objects, 4,752 triangles, 0 particles.
-- **MIDI signals**: `uEnergy` (lifts star brightness and horizon key bloom), `uSustain` (deepens twinkle and swells nebula/Milky Way glow), `uKeyTexture` (adds a cool-silver bloom along the horizon above sounding keys).
+- **MIDI signals**: `uEnergy`, `uSustain`, `uKeyTexture` (wired in the shader and pinned neutral by `MidiBus` during idle continuous ambient animation).
 - **Fog colour**: `#040712` (`0x040712`).
 
 ![Stars backdrop at perform preset](screenshots/backdrops/stars.png)
@@ -107,7 +107,7 @@ A late-afternoon 3D desert heightfield sculpted by two octaves of asymmetric rid
 
 ## Impasto (`impasto`)
 
-A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstroke ribbons flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
+A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstrokes flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
 
 - **Objects drawn**: Starry Night painted sky dome (`impasto:sky`), 5 sculpted organic oil-paint slabs (`impasto:slab:ground`, `backdrop`, `vortex-main`, `vortex-sub`, `orb-halo`; reduced to 2 slabs at tier 2), and 3 instanced 3D curved brushstroke ribbon layers (`impasto:strokes:sky-swirl`, `ground-swirl`, `orb`; stroke counts and ribbon subdivisions scale across tiers 0 / 1 / 2).
 - **Policy ceiling (`budgetFor('impasto')`)**: 30 objects, 100,000 triangles, 0 particles.

@@ -187,10 +187,10 @@ export const BACKDROPS = {
     // rising on the right. A front fill keeps the wrists and keys lit.
     fog: 0x040712,
     key: { color: 0xa4bcff, intensity: 2.2, pos: [-20, 22, -42] },
-    hemi: { sky: 0x3f5494, ground: 0x050814, intensity: 0.65 },
-    rim: { color: 0x6286ff, intensity: 1.25, pos: [24, 18, 30] },
-    warm: { color: 0xffc88c, intensity: 68 },
-    environmentIntensity: 0.5,
+    hemi: { sky: 0x4e68b0, ground: 0x0b1024, intensity: 0.82 },
+    rim: { color: 0x7ca0ff, intensity: 1.85, pos: [24, 18, 30] },
+    warm: { color: 0xffc88c, intensity: 72 },
+    environmentIntensity: 0.62,
     background: {
       top: 0x02040a,
       mid: 0x091024,
