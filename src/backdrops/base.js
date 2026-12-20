@@ -149,7 +149,12 @@ export function measureGroupBudget(group) {
       } else if (obj.isInstancedMesh || obj.isMesh) {
         objects += 1;
         const instances = renderedInstances(obj);
-        triangles += geometryTriangles(obj.geometry) * instances;
+        const mat = obj.material;
+        const doubleSided = Array.isArray(mat)
+          ? mat.some((m) => m && m.side === THREE.DoubleSide)
+          : Boolean(mat && mat.side === THREE.DoubleSide);
+        const passes = doubleSided ? 2 : 1;
+        triangles += geometryTriangles(obj.geometry) * instances * passes;
         if (obj.userData && obj.userData.isParticles) particles += instances;
       } else if (obj.isLine) {
         objects += 1;
