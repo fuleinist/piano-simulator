@@ -89,7 +89,7 @@ export const BACKDROPS = {
     fog: 0x07090f,
     key: { color: 0xfff0da, intensity: 2.4, pos: [20, 44, 26] },
     hemi: { sky: 0x93a7cc, ground: 0x0c0f16, intensity: 0.55 },
-    rim: { color: 0x5f7dff, intensity: 0.9, pos: [-24, 18, -34] },
+    rim: { color: 0x5f7dff, intensity: 0.6, pos: [-24, 18, -34] },
     warm: { color: 0xffb877, intensity: 0.5 },
     environmentIntensity: 0.55,
     background: { top: 0x07090f, bottom: 0x07090f, stars: false },
@@ -101,7 +101,7 @@ export const BACKDROPS = {
     // violet shade in the cloud gaps, and a warm haze that the fog and the
     // horizon share.
     fog: 0xe8a978,
-    key: { color: 0xffb36b, intensity: 2.8, pos: [16, 15, -38] },
+    key: { color: 0xffb36b, intensity: 2.8, pos: [8, 5, -42] },
     hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
     rim: { color: 0x8ea2ff, intensity: 1.0, pos: [-26, 16, 24] },
     warm: { color: 0xffb26b, intensity: 55 },
@@ -111,11 +111,11 @@ export const BACKDROPS = {
       mid: 0xbd7d7c,
       bottom: 0xe8a978,
       stars: false,
-      glow: { x: 0.78, y: 0.81, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
+      glow: { x: 0.62, y: 0.88, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
     },
-    shadow: 0.18,
+    shadow: 0,
     shadowColor: 0x2a1d3d,
-    sun: [16, 15, -38],
+    sun: [8, 5, -42],
   },
   ocean: {
     label: 'Ocean',
@@ -187,10 +187,10 @@ export const BACKDROPS = {
     // rising on the right. A front fill keeps the wrists and keys lit.
     fog: 0x040712,
     key: { color: 0xa4bcff, intensity: 2.2, pos: [-20, 22, -42] },
-    hemi: { sky: 0x3f5494, ground: 0x050814, intensity: 0.65 },
-    rim: { color: 0x6286ff, intensity: 1.25, pos: [24, 18, 30] },
-    warm: { color: 0xffc88c, intensity: 68 },
-    environmentIntensity: 0.5,
+    hemi: { sky: 0x4e68b0, ground: 0x0b1024, intensity: 0.82 },
+    rim: { color: 0x7ca0ff, intensity: 1.85, pos: [24, 18, 30] },
+    warm: { color: 0xffc88c, intensity: 72 },
+    environmentIntensity: 0.62,
     background: {
       top: 0x02040a,
       mid: 0x091024,
@@ -203,24 +203,24 @@ export const BACKDROPS = {
   },
   dunes: {
     label: 'Dunes',
-    // Late afternoon: warm sun from the left lights the long windward slopes
+    // Late afternoon: warm sun from the front-left lights the long windward slopes
     // and leaves cool violet shade on the slip faces.
     fog: 0xdca972,
-    key: { color: 0xffcf92, intensity: 2.6, pos: [-46, 20, -8] },
+    key: { color: 0xffcf92, intensity: 2.6, pos: [-18, 17, -42] },
     hemi: { sky: 0x8db6eb, ground: 0xb28248, intensity: 0.65 },
     rim: { color: 0x6e9eff, intensity: 0.95, pos: [28, 16, 24] },
     warm: { color: 0xffba74, intensity: 45 },
     environmentIntensity: 0.62,
     background: {
-      top: 0x4376b8,
-      mid: 0x8ea4c2,
+      top: 0x1e4c96,
+      mid: 0x5e84b8,
       bottom: 0xdca972,
       stars: false,
-      glow: { x: 0.04, y: 0.77, rx: 0.48, ry: 0.18, color: 0xffd28e, strength: 0.60, disc: 0 },
+      glow: { x: 0.22, y: 0.78, rx: 0.44, ry: 0.16, color: 0xffd28e, strength: 0.62, disc: 0.026 },
     },
-    shadow: 0.28,
+    shadow: 0,
     shadowColor: 0x282034,
-    sun: [-46, 20, -8],
+    sun: [-18, 17, -42],
   },
   impasto: {
     label: 'Impasto',
