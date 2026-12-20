@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, floor,
+  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float,
   fract, fwidth, length, max, mix, normalize, positionLocal, positionWorld,
   pow, screenCoordinate, sin, smoothstep, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
@@ -12,10 +12,9 @@ import {
 import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 
 // 3D cosmos in plate frame (+X across keys, +Y horizon = world -Z, +Z up = world +Y):
-// sky dome with warm horizon dust, periodic procedural shooting stars & anchored
-// sheet-panel glow, 3 undulating aurora-folded nebula layers, tilted Milky Way
-// instanced ribbon, and 3 footprint-anti-aliased rotating star shells with
-// atmospheric chromatic scintillation (uSpin).
+// sky dome with a single moon and thinned horizon dust, 3 subtle indigo-violet
+// nebula layers, a narrowed blue-indigo & amber Milky Way instanced ribbon, and
+// 3 footprint-anti-aliased rotating star shells with atmospheric scintillation (uSpin).
 
 const SKY_RADIUS = 560;
 const GALACTIC_TILT = 0.6; // matches shader's 0.6 rad galactic plane tilt
@@ -29,9 +28,9 @@ const SHELL_SPECS = Object.freeze([
 
 /** Three large soft warm nebula layers behind all star shells within front/perform/top arcs. */
 const NEBULA_SPECS = Object.freeze([
-  { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 470, sy: 245, roll: 0.56, col: [0.76, 0.55, 0.40], alpha: 0.50, seed: 3.1 },
-  { id: 'upper-warm', dir: [-0.26, 0.95, 0.15], dist: 495, sx: 410, sy: 215, roll: -0.44, col: [0.64, 0.49, 0.40], alpha: 0.38, seed: 11.7 },
-  { id: 'lower-band', dir: [0.05, 0.92, -0.39], dist: 465, sx: 640, sy: 290, roll: 0.36, col: [0.58, 0.43, 0.33], alpha: 0.42, seed: 19.4 },
+  { id: 'upper-core', dir: [0.22, 0.96, 0.14], dist: 485, sx: 420, sy: 210, roll: 0.56, col: [0.34, 0.42, 0.78], alpha: 0.18, seed: 3.1 },
+  { id: 'upper-warm', dir: [-0.26, 0.95, 0.15], dist: 495, sx: 370, sy: 190, roll: -0.44, col: [0.52, 0.36, 0.64], alpha: 0.14, seed: 11.7 },
+  { id: 'lower-band', dir: [0.05, 0.92, -0.39], dist: 465, sx: 540, sy: 240, roll: 0.36, col: [0.42, 0.34, 0.58], alpha: 0.15, seed: 19.4 },
 ]);
 
 /** Tier table: tier 2 drops the far star shell and all nebula billboards. */
@@ -73,42 +72,20 @@ function buildStarSky(ctx, u) {
   const lo = mix(vec3(...botLin), vec3(...midLin), s1);
   const skyLin = mix(lo, vec3(...topLin), s2).toVar();
 
-  // Bright warm-ivory celestial glow anchored at the original sheet-panel position (x=0.18, y=0.85 -> pixel ~291,132).
+  // Single silver-blue moon leading the upper sky along uSunDir.
   const moonDot = max(dot(dir, sunDir), 0.0);
-  const moonHalo = pow(moonDot, 10.0).mul(0.24).add(pow(moonDot, 64.0).mul(0.35));
-  const anchorDir = normalize(vec3(-0.435, 0.068, -0.898));
-  const anchorDot = max(dot(dir, anchorDir), 0.0);
-  const anchorHalo = pow(anchorDot, 18.0).mul(0.42).add(pow(anchorDot, 110.0).mul(1.65));
-  const anchorCore = smoothstep(0.9993, 0.9999, anchorDot).mul(14.0).add(pow(anchorDot, 620.0).mul(6.5));
-  const warmGlowTint = mix(vec3(...glowLin), vec3(1.0, 0.90, 0.76), 0.45);
-  skyLin.addAssign(warmGlowTint.mul(moonHalo.add(anchorHalo)).mul(smoothstep(-0.02, 0.07, dir.y)));
-  skyLin.addAssign(vec3(1.0, 0.97, 0.92).mul(anchorCore));
+  const moonHalo = pow(moonDot, 12.0).mul(0.24).add(pow(moonDot, 72.0).mul(0.58));
+  const moonDisc = smoothstep(0.9991, 0.9997, moonDot).mul(2.8);
+  const moonTint = mix(vec3(...glowLin), vec3(0.92, 0.96, 1.0), 0.45);
+  skyLin.addAssign(moonTint.mul(moonHalo).mul(smoothstep(-0.02, 0.06, dir.y)));
+  skyLin.addAssign(vec3(0.96, 0.98, 1.0).mul(moonDisc).mul(smoothstep(-0.01, 0.04, dir.y)));
 
-  // Periodic procedural shooting star gliding diagonally across the upper sky every ~7.5s.
-  const meteorCycle = u.uTime.div(7.5);
-  const meteorId = floor(meteorCycle);
-  const meteorPhase = fract(meteorCycle);
-  const meteorActive = smoothstep(0.0, 0.025, meteorPhase).mul(float(1.0).sub(smoothstep(0.14, 0.22, meteorPhase)));
-  const mProg = clamp(meteorPhase.div(0.20), 0.0, 1.0);
-  const mStartX = hash12(vec2(meteorId, 1.7)).sub(0.5).mul(1.1);
-  const mStartY = hash12(vec2(meteorId, 4.3)).mul(0.24).add(0.18);
-  const skyProj = vec2(dir.x.div(max(dir.z.negate(), 0.35)), dir.y.div(max(dir.z.negate(), 0.35)));
-  const mDir = normalize(vec2(0.84, -0.54));
-  const mPerp = vec2(mDir.y.negate(), mDir.x);
-  const mHead = vec2(mStartX, mStartY).add(mDir.mul(mProg.mul(0.55)));
-  const mRel = skyProj.sub(mHead);
-  const mAlong = dot(mRel, mDir);
-  const mAcross = abs(dot(mRel, mPerp));
-  const tailLen = float(0.16);
-  const tailMask = smoothstep(tailLen.negate(), 0.0, mAlong).mul(float(1.0).sub(smoothstep(0.0, 0.012, mAlong)));
-  const meteorGlow = exp(mAcross.mul(mAcross).negate().mul(160000.0)).mul(tailMask).mul(meteorActive)
-    .mul(smoothstep(0.06, 0.18, dir.y)).mul(smoothstep(0.1, 0.45, dir.z.negate()));
-  skyLin.addAssign(vec3(0.92, 0.96, 1.0).mul(meteorGlow).mul(2.4));
-
-  // Warm golden-amber cosmic dust ribbon hugging the horizon band (matching old stars horizon warmth).
+  // Thinned, broken-up horizon dust whisper so the Milky Way band reads cleanly in perform & side.
   const dustAz = smoothstep(-0.95, -0.25, dir.x).mul(smoothstep(0.65, -0.20, dir.x)).mul(smoothstep(-0.1, 0.3, dir.z.negate()));
-  const warmHorizonDust = exp(dir.y.add(0.035).mul(dir.y.add(0.035)).negate().mul(160.0)).mul(dustAz.mul(0.70).add(0.30));
-  skyLin.addAssign(vec3(0.42, 0.25, 0.13).mul(warmHorizonDust).mul(0.48));
+  const dustBreak = sin(dir.x.mul(5.2).add(dir.z.mul(3.1))).mul(0.42).add(0.58);
+  const warmHorizonDust = exp(dir.y.add(0.028).mul(dir.y.add(0.028)).negate().mul(260.0))
+    .mul(dustAz.mul(0.65).add(0.25)).mul(dustBreak);
+  skyLin.addAssign(vec3(0.42, 0.25, 0.13).mul(warmHorizonDust).mul(0.18));
 
   // MIDI: faint cool-silver bloom above the sounding keys along the horizon band.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -182,7 +159,7 @@ function buildMilkyWayFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0
 
   const sustain = clamp(ctx.midi('uSustain'), 0.0, 1.0);
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
-  const glow = mix(vec3(0.46, 0.36, 0.38), vec3(1.12, 0.78, 0.48), coreFactor);
+  const glow = mix(vec3(0.22, 0.34, 0.76), vec3(1.18, 0.76, 0.38), coreFactor);
   const density = env.mul(float(1.0).sub(dust.mul(0.68)));
   const mwLin = glow.mul(density).mul(float(0.62).add(sustain.mul(0.22)).add(energy.mul(0.14)));
   const cBase = toSRGB(toneFit(mwLin, u.uExposure));
@@ -328,27 +305,27 @@ function createMilkyWayMesh(count, u) {
   for (let i = 0; i < count; i++) {
     // 65% along the main tilted galactic ring + 35% sweeping across the lower cosmos under the piano.
     let px; let py; let pz; let coreFactor;
-    if (i < Math.floor(count * 0.65)) {
-      const lon = (i / Math.floor(count * 0.65)) * Math.PI * 2 + (rand() - 0.5) * 0.16;
-      const lat = (rand() - 0.5) * 0.36;
+    if (i < Math.floor(count * 0.68)) {
+      const lon = (i / Math.floor(count * 0.68)) * Math.PI * 2 + (rand() - 0.5) * 0.12;
+      const lat = (rand() - 0.5) * 0.18;
       [px, py, pz] = galacticToPlateDir(lon, lat);
-      coreFactor = Math.exp(-lat * lat * 14.0) * (0.52 + 0.48 * Math.cos(lon - 1.25));
+      coreFactor = Math.exp(-lat * lat * 32.0) * (0.50 + 0.50 * Math.cos(lon - 1.25));
     } else {
-      const t = ((i - Math.floor(count * 0.65)) / Math.max(1, count - Math.floor(count * 0.65))) * 1.9 - 0.9;
-      const dx = t * 0.88 + (rand() - 0.5) * 0.18;
-      const dy = 0.80 + (rand() - 0.5) * 0.24;
-      const dz = -0.38 - t * 0.12 + (rand() - 0.5) * 0.12;
+      const t = ((i - Math.floor(count * 0.68)) / Math.max(1, count - Math.floor(count * 0.68))) * 1.8 - 0.85;
+      const dx = t * 0.85 + (rand() - 0.5) * 0.10;
+      const dy = 0.82 + (rand() - 0.5) * 0.14;
+      const dz = -0.36 - t * 0.10 + (rand() - 0.5) * 0.08;
       const len = Math.hypot(dx, dy, dz) || 1;
       px = dx / len; py = dy / len; pz = dz / len;
-      coreFactor = Math.exp(-t * t * 1.1) * (0.68 + rand() * 0.32);
+      coreFactor = Math.exp(-t * t * 1.4) * (0.68 + rand() * 0.32);
     }
 
-    const r = 390 + rand() * 50;
-    const sx = 95 + rand() * 95;
-    const sy = 58 + rand() * 62;
+    const r = 390 + rand() * 45;
+    const sx = 68 + rand() * 62;
+    const sy = 32 + rand() * 34;
     const roll = (rand() - 0.5) * Math.PI * 2;
-    const isLower = i >= Math.floor(count * 0.65);
-    const opacity = isLower ? (0.15 + 0.14 * Math.max(0, coreFactor)) : (0.28 + 0.28 * Math.max(0, coreFactor));
+    const isLower = i >= Math.floor(count * 0.68);
+    const opacity = isLower ? (0.18 + 0.18 * Math.max(0, coreFactor)) : (0.32 + 0.34 * Math.max(0, coreFactor));
 
     const o = i * 4;
     posArr.set([px * r, py * r, pz * r, 0], o);
@@ -453,8 +430,8 @@ export class StarsWorld extends World {
     this._group.add(frame);
     const sky = createSkyDomeMesh('stars:sky', SKY_RADIUS, buildStarSky, this.uniforms);
     setBloomEmissive(sky.material, Fn(() => {
-      const d = max(dot(normalize(positionWorld.sub(cameraPosition)), normalize(vec3(-0.435, 0.068, -0.898))), 0.0);
-      return vec4(vec3(1.0, 0.94, 0.84).mul(pow(d, 220.0).mul(2.2)), 1.0);
+      const d = max(dot(normalize(positionWorld.sub(cameraPosition)), normalize(this.uniforms.uSunDir)), 0.0);
+      return vec4(vec3(0.86, 0.92, 1.0).mul(pow(d, 220.0).mul(1.8)), 1.0);
     })());
     frame.add(sky);
     this._starMaterial = createStarShellMaterial(this.uniforms);
