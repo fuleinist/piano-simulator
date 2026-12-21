@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
-  Fn, abs, attribute, cameraPosition, clamp, cos, dot, exp, float, floor, fract,
+  Fn, attribute, cameraPosition, clamp, cos, dot, exp, float, floor, fract,
   fwidth, length, max, mix, mod, negate, normalize, positionLocal,
-  positionView, positionWorld, pow, screenCoordinate, sin, smoothstep, uv,
-  varying, vec2, vec3, vec4,
+  positionView, positionWorld, pow, screenCoordinate, sin, smoothstep, uniform,
+  uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
@@ -27,8 +27,10 @@ import {
 //     trees (scalloped drooping snow-laden bough whorls + cool frosted-blue
 //     undersides + trunks) moving continuously backward along plate -Y (world +Z)
 //     so the piano feels like it is flying forward over the forest canopy.
-//   - 3D falling & rushing bokeh snowflakes drifting downward and backward
-//     past the flying piano. Pure ambient clock (zero MIDI reactivity).
+//   - Flight-coupled 3D snow-storm layer: low-frequency gust surges (0.15–0.3 Hz)
+//     modulate snow speed, lateral crosswind, flake size, opacity, and view-space
+//     velocity-aligned streak length driven by the flight vector uniform.
+//     Pure ambient clock (zero MIDI reactivity).
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -36,15 +38,42 @@ const SUN_RADIUS = 86;
 
 /** Backward forest fly-through speed in scene units per second (along plate -Y = world +Z). */
 export const FLY_SPEED = 14.0;
-/** Snowfall downward speed in scene units per second (along plate -Z = world -Y). */
+/** Calm snowfall downward speed in scene units per second (along plate -Z = world -Y). */
 export const SNOW_FALL_SPEED = 9.5;
-/** Snow backward fly-through speed in scene units per second (along plate -Y = world +Z). */
+/** Base snow backward fly-through speed in scene units per second (along -uFlightDir). */
 export const SNOW_FLY_SPEED = 22.0;
+/** Primary low-frequency snow-storm gust frequency in Hz (within 0.15–0.3 Hz). */
+export const GUST_FREQ_HZ = 0.22;
+/** Secondary harmonic frequency in Hz for organic non-repeating storm surges. */
+export const GUST_BEAT_HZ = 0.15;
+/** Additional backward snow speed along -uFlightDir at peak gust surge. */
+export const STORM_SPEED_BOOST = 22.0;
+/** Peak lateral crosswind speed (scene units/sec) coupled to the gust envelope. */
+export const STORM_CROSSWIND = 11.5;
+/** Maximum view-space billboard streak aspect ratio at full storm velocity. */
+export const STREAK_LENGTH_MAX = 4.6;
 /** Scrolling forest wrap depth along plate Y, from behind the camera to the horizon. */
 export const FOREST_Y_MIN = -100;
 export const FOREST_SPAN_Y = 340;
 export const FAR_Y_MIN = -80;
 export const FAR_SPAN_Y = 440;
+
+/**
+ * Low-frequency storm gust envelope in `[0, 1]` driven by `0.15–0.3 Hz` waves
+ * and coupled to forward flight strength (`flightFactor = flightSpeed / FLY_SPEED`).
+ * Calm troughs settle near `0` (gentle fall), while surges swell toward `1`.
+ */
+export function evaluateGustEnvelope(timeS, flightFactor = 1.0) {
+  const f = Math.max(0, Math.min(2, Number.isFinite(flightFactor) ? flightFactor : 1));
+  if (f <= 0) return 0;
+  const t = Number.isFinite(timeS) ? timeS : 0;
+  const primary = Math.sin(t * Math.PI * 2 * GUST_FREQ_HZ);
+  const beat = Math.sin(t * Math.PI * 2 * GUST_BEAT_HZ + 1.35);
+  const raw = Math.max(0, Math.min(1, 0.5 + 0.34 * primary + 0.24 * beat));
+  const smooth = raw * raw * (3 - 2 * raw);
+  const burst = smooth * smooth;
+  return Math.max(0, Math.min(1, burst * Math.min(1.35, f)));
+}
 
 /** Adaptive quality tiers: scale ground grid, tree geometry detail, tree count, and snow particles. */
 const FOREST_TIERS = Object.freeze([
@@ -153,7 +182,6 @@ export function createPineTreeGeometry(tiers = 4, radialSegs = 8, withTrunk = tr
 
     const rOuter = 1.0 - frac * 0.64;
     const rShoulder = rOuter * 0.56;
-    const rUnder = rOuter * 0.26;
     const zShoulder = zBot + tierH * 0.56;
     const zUnder = zBot + tierH * 0.06;
     const tierPhase = t * 1.17;
@@ -554,21 +582,28 @@ function createForestLayerMesh(name, geometry, material, count, {
   return mesh;
 }
 
-/** Fragment stage for soft falling & flying bokeh snowflakes. */
-function buildSnowFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.0, 0.0)) {
+/**
+ * Fragment stage for velocity-aligned snow-storm streaks & bokeh flakes.
+ * The vertex stage already stretches the billboard along the view-space projected
+ * velocity vector, so an isotropic soft radial profile in UV space produces crisp
+ * tapered snow streaks in storm surges and soft round bokeh flakes in calm lulls.
+ */
+function buildSnowFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.0, 0.0), uGust = float(0.0)) {
   const p = vUvNode.sub(0.5).mul(2.0);
-  // Soft circular bokeh flake with gentle diagonal motion stretch.
-  const r2 = p.x.mul(p.x).mul(1.15).add(p.y.mul(p.y).mul(0.85));
-  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), 1.65);
+  const r2 = dot(p, p);
+  const disc = pow(clamp(float(1.0).sub(r2), 0.0, 1.0), mix(float(1.75), float(1.35), uGust));
   const twinkle = sin(u.uTime.mul(2.4).add(vMetaNode.w)).mul(0.14).add(0.92);
 
-  const snowCol = mix(vec3(0.92, 0.96, 1.05), vec3(1.12, 1.00, 0.92), vMetaNode.z.mul(0.35)).mul(twinkle);
+  const gustLift = uGust.mul(0.22).add(1.0);
+  const snowCol = mix(vec3(0.92, 0.96, 1.05), vec3(1.12, 1.00, 0.92), vMetaNode.z.mul(0.35))
+    .mul(twinkle)
+    .mul(gustLift);
   const fin = ctx.finish(snowCol);
-  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.92);
+  const alpha = clamp(disc.mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.95);
   return vec4(fin.rgb, alpha);
 }
 
-function createSnowMaterial(u) {
+function createSnowMaterial(u, storm) {
   const vUv = varying(uv(), 'vSnowUv');
   const vMeta = varying(vec4(1.0, 1.0, 1.0, 0.0), 'vSnowMeta');
   const mat = new MeshBasicNodeMaterial({
@@ -586,11 +621,16 @@ function createSnowMaterial(u) {
     const zMin = float(6.0);
     const zSpan = float(68.0);
 
-    // Snowflakes rush backward (-Y) with the flight and fall downward (-Z) with gentle lateral swirl.
-    const flutterX = sin(t.mul(1.15).add(aMeta.y)).mul(3.4).add(cos(t.mul(0.62).add(aMeta.y.mul(1.7))).mul(1.8));
-    const wx = mod(aPos.x.add(flutterX).add(xSpan.mul(0.5)), xSpan).sub(xSpan.mul(0.5));
-    const wy = yMin.add(mod(aPos.y.sub(t.mul(SNOW_FLY_SPEED).mul(aMeta.x)).sub(yMin), ySpan));
-    const wz = zMin.add(mod(aPos.z.sub(t.mul(SNOW_FALL_SPEED).mul(aMeta.x.mul(0.75).add(0.35))).sub(zMin), zSpan));
+    const speedMult = aMeta.x;
+    const fallMult = speedMult.mul(0.75).add(0.35);
+    const gust = storm.uGust;
+
+    // Integrate smooth flight-driven travel + organic gust-modulated lateral flutter.
+    const flutterAmp = float(1.0).add(gust.mul(0.85));
+    const flutterX = sin(t.mul(1.15).add(aMeta.y)).mul(2.8).add(cos(t.mul(0.62).add(aMeta.y.mul(1.7))).mul(1.4)).mul(flutterAmp);
+    const wx = mod(aPos.x.add(storm.uSnowTravel.x.mul(speedMult)).add(flutterX).add(xSpan.mul(0.5)), xSpan).sub(xSpan.mul(0.5));
+    const wy = yMin.add(mod(aPos.y.add(storm.uSnowTravel.y.mul(speedMult)).sub(yMin), ySpan));
+    const wz = zMin.add(mod(aPos.z.add(storm.uSnowTravel.z.mul(fallMult)).sub(zMin), zSpan));
 
     // Smooth boundary fade so flakes never pop at the edges of the snow volume or near the lens.
     const fadeY = smoothstep(yMin, yMin.add(28.0), wy).mul(smoothstep(yMin.add(ySpan), yMin.add(ySpan).sub(36.0), wy));
@@ -599,16 +639,45 @@ function createSnowMaterial(u) {
     const camDist = length(worldP.sub(cameraPosition));
     const nearClipFade = smoothstep(6.0, 16.0, camDist);
 
+    // Project instantaneous flake velocity (flight vector + gust crosswind + fall) into camera view space
+    // so every billboard stretches along its true projected motion in every preset (including top view).
     const basis = billboardBasisPlate();
-    const sz = aPos.w;
+    const swirlVelX = cos(t.mul(1.15).add(aMeta.y)).mul(2.2).mul(flutterAmp);
+    const velPlate = vec3(
+      storm.uSnowVel.x.mul(speedMult).add(swirlVelX),
+      storm.uSnowVel.y.mul(speedMult),
+      storm.uSnowVel.z.mul(fallMult),
+    );
+    const vxView = dot(velPlate, basis.right);
+    const vyView = dot(velPlate, basis.up);
+    const vProjLen = length(vec2(vxView, vyView));
+    const safeLen = max(vProjLen, float(0.001));
+    const hasProj = smoothstep(0.5, 3.0, vProjLen);
+    const streakDirX = mix(float(0.0), vxView.div(safeLen), hasProj);
+    const streakDirY = mix(float(-1.0), vyView.div(safeLen), hasProj);
+
+    const streakAxis = basis.right.mul(streakDirX).add(basis.up.mul(streakDirY));
+    const perpAxis = basis.right.mul(streakDirY.negate()).add(basis.up.mul(streakDirX));
+
+    // Stretch length grows with projected storm speed & gust envelope; calm lulls keep soft round flakes.
+    const flightFactor = clamp(storm.uFlightSpeed.div(float(FLY_SPEED)), 0.0, 2.0);
+    const speedStretch = smoothstep(8.0, 44.0, vProjLen).mul(float(STREAK_LENGTH_MAX - 1.0));
+    const streakMult = float(1.0).add(speedStretch.mul(float(0.32).add(gust.mul(0.68)).mul(clamp(flightFactor, 0.25, 1.5))));
+    const baseSize = aPos.w.mul(float(1.0).add(gust.mul(0.28)));
+    const widthSz = baseSize.mul(float(1.0).sub(smoothstep(1.6, float(STREAK_LENGTH_MAX), streakMult).mul(0.18)));
+    const lengthSz = baseSize.mul(streakMult);
+
+    // Opacity swells during storm bursts and relaxes in calm intervals.
+    const stormOpacity = aMeta.z.mul(float(0.76).add(gust.mul(0.36)));
+
     vUv.assign(uv());
-    vMeta.assign(vec4(aMeta.z, fadeY.mul(fadeZ).mul(nearClipFade), aMeta.w, aMeta.y));
+    vMeta.assign(vec4(stormOpacity, fadeY.mul(fadeZ).mul(nearClipFade), aMeta.w, aMeta.y));
     return vec3(wx, wy, wz)
-      .add(basis.right.mul(positionLocal.x.mul(sz)))
-      .add(basis.up.mul(positionLocal.y.mul(sz.mul(1.12))));
+      .add(perpAxis.mul(positionLocal.x.mul(widthSz)))
+      .add(streakAxis.mul(positionLocal.y.mul(lengthSz)));
   })();
 
-  mat.colorNode = Fn(() => buildSnowFragment(createContext(u, false), u, vUv, vMeta))();
+  mat.colorNode = Fn(() => buildSnowFragment(createContext(u, false), u, vUv, vMeta, storm.uGust))();
   return mat;
 }
 
@@ -664,6 +733,35 @@ export class ForestWorld extends World {
     this._snowMesh = null;
     this._snowMat = null;
     this._builtTier = -1;
+
+    // Flight-coupled snow-storm uniforms (allocated once, mutated in-place per frame).
+    this._stormTime = 0;
+    this._flightSpeed = FLY_SPEED;
+    this._flightDir = new THREE.Vector3(0, 1, 0);
+    this.stormUniforms = {
+      uFlightDir: uniform(new THREE.Vector3(0, 1, 0)),
+      uFlightSpeed: uniform(FLY_SPEED),
+      uGust: uniform(0.0),
+      uSnowVel: uniform(new THREE.Vector3(0, -SNOW_FLY_SPEED, -SNOW_FALL_SPEED)),
+      uSnowTravel: uniform(new THREE.Vector3(0, 0, 0)),
+    };
+  }
+
+  /**
+   * Update the forward flight vector (in plate frame, where +Y = forward toward
+   * the horizon / world -Z) and flight speed that drive the snow-storm direction
+   * and gust strength. Zero allocations.
+   */
+  setFlight(dirX = 0, dirY = 1, dirZ = 0, speed = FLY_SPEED) {
+    const len = Math.hypot(dirX, dirY, dirZ);
+    if (len > 1e-5) {
+      this._flightDir.set(dirX / len, dirY / len, dirZ / len);
+    } else {
+      this._flightDir.set(0, 1, 0);
+    }
+    this._flightSpeed = Math.max(0, Number.isFinite(speed) ? speed : FLY_SPEED);
+    this.stormUniforms.uFlightDir.value.copy(this._flightDir);
+    this.stormUniforms.uFlightSpeed.value = this._flightSpeed;
   }
 
   _build() {
@@ -675,7 +773,7 @@ export class ForestWorld extends World {
     this._groundMat = createSnowGroundMaterial(this.uniforms);
     this._nearTreesMat = createTreeMaterial(this.uniforms, FOREST_Y_MIN, FOREST_SPAN_Y, false);
     this._farTreesMat = createTreeMaterial(this.uniforms, FAR_Y_MIN, FAR_SPAN_Y, true);
-    this._snowMat = createSnowMaterial(this.uniforms);
+    this._snowMat = createSnowMaterial(this.uniforms, this.stormUniforms);
 
     this._rebuildTierContent(this._tier);
   }
@@ -735,7 +833,7 @@ export class ForestWorld extends World {
     });
     frame.add(this._farTreesMesh);
 
-    // 4. Falling & rushing 3D snowflakes.
+    // 4. Falling & rushing 3D snow-storm layer.
     if (this._snowMesh) {
       frame.remove(this._snowMesh);
       this._snowMesh.geometry.dispose();
@@ -752,8 +850,47 @@ export class ForestWorld extends World {
     if (this._built && !this._disposed) this._rebuildTierContent(clamped);
   }
 
-  /** Zero-allocation per-frame hook (GPU forest scroll, wind sway, and snowfall track uTime directly). */
-  update(_dt, _ctx) {}
+  /**
+   * Zero-allocation per-frame update driving the flight-coupled snow-storm
+   * gust envelope (0.15–0.3 Hz), lateral crosswind, and integrated travel.
+   */
+  update(dt, _ctx) {
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    this._stormTime += step;
+
+    const flightFactor = Math.max(0, Math.min(2, this._flightSpeed / FLY_SPEED));
+    const gust = evaluateGustEnvelope(this._stormTime, flightFactor);
+
+    // Slowly shifting lateral crosswind coupled to the gust surge so bursts slant naturally.
+    const crossWave = Math.sin(this._stormTime * Math.PI * 2 * 0.085 + 0.6);
+    const crossSpeed = crossWave * STORM_CROSSWIND * gust * flightFactor;
+    const headwindSpeed = (SNOW_FLY_SPEED + STORM_SPEED_BOOST * gust) * flightFactor;
+    const fallSpeed = SNOW_FALL_SPEED + 4.5 * gust;
+
+    const fx = this._flightDir.x;
+    const fy = this._flightDir.y;
+    const fz = this._flightDir.z;
+    const horizLen = Math.hypot(fx, fy) || 1;
+    // Perpendicular horizontal vector in plate XY for crosswind.
+    const px = -fy / horizLen;
+    const py = fx / horizLen;
+
+    const vx = -fx * headwindSpeed + px * crossSpeed;
+    const vy = -fy * headwindSpeed + py * crossSpeed;
+    const vz = -fz * headwindSpeed - fallSpeed;
+
+    this.stormUniforms.uFlightDir.value.set(fx, fy, fz);
+    this.stormUniforms.uFlightSpeed.value = this._flightSpeed;
+    this.stormUniforms.uGust.value = gust;
+    this.stormUniforms.uSnowVel.value.set(vx, vy, vz);
+
+    if (step > 0) {
+      const travel = this.stormUniforms.uSnowTravel.value;
+      travel.x += vx * step;
+      travel.y += vy * step;
+      travel.z += vz * step;
+    }
+  }
 
   usage() {
     return measureBuilders([
@@ -763,7 +900,7 @@ export class ForestWorld extends World {
       (ctx, u) => buildGroundFragment(ctx, u),
       (ctx, u) => buildTreeVertex(ctx, u, FOREST_Y_MIN, FOREST_SPAN_Y, null, null),
       (ctx, u) => buildTreeFragment(ctx, u, undefined, undefined, false),
-      (ctx, u) => buildSnowFragment(ctx, u),
+      (ctx, u) => buildSnowFragment(ctx, u, undefined, undefined, this.stormUniforms.uGust),
     ], this.uniforms);
   }
 
