@@ -3,7 +3,7 @@
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
 // golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, reflective
-// mirror lake, the Milky Way, a sand sea, a 3D Starry Night oil painting, a
+// mirror lake, a snowing pine forest fly-through, the Milky Way, a sand sea, a 3D Starry Night oil painting, a
 // relativistic black hole, or a concert stage. Each scene also carries the colours the stage must take on, so
 // the fog, the lights and the reflections agree with the ground the piano sits
 // over.
@@ -181,6 +181,27 @@ export const BACKDROPS = {
     shadowColor: 0x2c2648,
     sun: [-6, 14, -46],
   },
+  forest: {
+    label: 'Forest',
+    // Snowing winter forest fly-through: pastel twilight-blue sky warming to
+    // peach-gold clouds above a misty snow-laden evergreen canopy rushing backward.
+    fog: 0xc6d4e4,
+    key: { color: 0xffe2c4, intensity: 2.5, pos: [-16, 18, -46] },
+    hemi: { sky: 0x9cb8e0, ground: 0x4b6384, intensity: 0.85 },
+    rim: { color: 0x82b2ff, intensity: 1.15, pos: [26, 18, 28] },
+    warm: { color: 0xffc694, intensity: 54 },
+    environmentIntensity: 0.70,
+    background: {
+      top: 0x325086,
+      mid: 0xc2a8b8,
+      bottom: 0xc6d4e4,
+      stars: false,
+      glow: { x: 0.38, y: 0.80, rx: 0.48, ry: 0.22, color: 0xffcfa0, strength: 0.62, disc: 0.022 },
+    },
+    shadow: 0,
+    shadowColor: 0x2a3c58,
+    sun: [-16, 18, -46],
+  },
   stars: {
     label: 'Stars',
     // Night: silver-blue moonlight from the upper left balances the Milky Way
@@ -287,7 +308,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -423,6 +444,14 @@ export const WORLD_BUDGETS = Object.freeze({
     triangles: 80000,
     /** No particle systems. */
     particles: 0,
+  }),
+  forest: Object.freeze({
+    /** 3D snowing forest fly-through: twilight sky dome, veiled sun disc, scrolling snow ground, near/far instanced 3D pines, and falling snowflakes. */
+    objects: 12,
+    /** Upper bound across sky dome, sun disc, snow ground, instanced 3D pine layers, and snowflake billboards at tier 0. */
+    triangles: 100000,
+    /** Falling & rushing 3D winter snowflakes. */
+    particles: 1024,
   }),
   stars: Object.freeze({
     /** 3D cosmos: night sky dome, 3 star shells, Milky Way ribbon, and nebula billboards. */

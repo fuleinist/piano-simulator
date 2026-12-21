@@ -14,8 +14,13 @@ import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
 import { GENTLE_WAVES as BEACH_WAVES, SHORE_Y_OFFSET as BEACH_SHORE_Y } from '../src/backdrops/beach.js';
+import {
+  FLY_SPEED as FOREST_FLY_SPEED, GUST_BEAT_HZ, GUST_FREQ_HZ, SNOW_FALL_SPEED,
+  SNOW_FLY_SPEED, STORM_CROSSWIND, STORM_SPEED_BOOST, STREAK_LENGTH_MAX,
+  createPineTreeGeometry, evaluateGustEnvelope,
+} from '../src/backdrops/forest.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -157,6 +162,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('lake'), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('forest'), { fbm: 2, vnoise: 2, loops: 0, textures: 0 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
@@ -194,7 +200,7 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
         const measured = world.budget();
         assert.ok(measured.objects > 1, `${id} tier ${tier} has multiple 3D objects`);
         assert.ok(measured.triangles > 2, `${id} tier ${tier} has 3D geometry triangles`);
-        if (id === 'dunes') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
+        if (id === 'dunes' || id === 'forest') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
         else if (id === 'stage') assert.ok(measured.particles > 0 && measured.particles <= 512, `${id} tier ${tier} particles in range`);
         else assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
         assert.equal(fitsBudget(id, measured), true, `${id} tier ${tier} measured budget fits policy`);
@@ -322,6 +328,32 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(lk0.triangles > lk1.triangles && lk1.triangles > lk2.triangles, 'lake triangles decrease across tiers');
   lake.dispose();
 
+  // Forest: snowing 3D pine forest scales ground, instanced 3D pine layers, and snow particles across tiers without leaks.
+  const forest = buildHeadlessWorld('forest', u);
+  const f0 = forest.budget();
+  const f0Geos = [];
+  forest.group.traverse((o) => {
+    if ((o.isMesh || o.isInstancedMesh) && (
+      o.name === 'forest:ground' || o.name.startsWith('forest:trees:') || o.name === 'forest:snow'
+    )) {
+      f0Geos.push(o.geometry);
+    }
+  });
+  assert.equal(f0Geos.length, 4, 'forest mounts ground, near/far 3D tree layers, and snow meshes');
+  let fDisposed = 0;
+  for (const g of f0Geos) {
+    const orig = g.dispose.bind(g);
+    g.dispose = () => { fDisposed += 1; orig(); };
+  }
+  forest.setTier(1);
+  const f1 = forest.budget();
+  assert.equal(fDisposed, 4, 'forest disposes replaced ground, tree, and snow geometries on tier change');
+  forest.setTier(2);
+  const f2 = forest.budget();
+  assert.equal(f2.particles * 2, f0.particles, 'forest tier 2 halves snow particle count');
+  assert.ok(f0.triangles > f1.triangles && f1.triangles > f2.triangles, 'forest triangles decrease across tiers');
+  forest.dispose();
+
   // Stars: tier 2 drops far star shell and nebula; budget matches instanced triangle arithmetic.
   const stars = buildHeadlessWorld('stars', u);
   const s0 = stars.budget();
@@ -440,6 +472,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     ocean: ['uEnergy', 'uKeyTexture'],
     beach: ['uEnergy', 'uKeyTexture'],
     lake: [],
+    forest: [],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
@@ -617,4 +650,58 @@ test('beach waves align horizontally with the keyboard and sit visibly in top vi
   // [-32.2, +43.2] and the keyboard projects to [-7.7, +2.0], so placing the resting
   // shoreline just in front of -7.7 keeps swash & breaking surf unobstructed in top view.
   assert.ok(BEACH_SHORE_Y < -7.7 && BEACH_SHORE_Y > -20, `shoreline Y=${BEACH_SHORE_Y} sits in unobstructed top-view foreground`);
+});
+
+test('forest builds procedural 3D multi-tier pines and drives a flight-coupled directional snowstorm', () => {
+  assert.ok(FOREST_FLY_SPEED > 0, 'forest scrolls backward along plate -Y (world +Z)');
+  assert.ok(SNOW_FALL_SPEED > 0 && SNOW_FLY_SPEED > FOREST_FLY_SPEED, 'snow falls and rushes past faster than trees for parallax');
+  assert.ok(GUST_FREQ_HZ >= 0.15 && GUST_FREQ_HZ <= 0.30, 'primary gust frequency stays within 0.15–0.30 Hz');
+  assert.ok(GUST_BEAT_HZ >= 0.15 && GUST_BEAT_HZ <= 0.30, 'secondary gust harmonic stays within 0.15–0.30 Hz');
+  assert.ok(STORM_SPEED_BOOST > 0 && STORM_CROSSWIND > 0 && STREAK_LENGTH_MAX > 2, 'storm surges boost speed, crosswind, and streak length');
+
+  // Gust envelope settles to calm when stationary and cycles between calm lulls and surges during forward flight.
+  assert.equal(evaluateGustEnvelope(2.0, 0), 0, 'gust envelope drops to 0 when stationary');
+  let minGust = Infinity;
+  let maxGust = -Infinity;
+  for (let i = 0; i < 120; i++) {
+    const g = evaluateGustEnvelope(i * 0.25, 1.0);
+    assert.ok(g >= 0 && g <= 1, `gust ${g} stays in [0, 1]`);
+    if (g < minGust) minGust = g;
+    if (g > maxGust) maxGust = g;
+  }
+  assert.ok(minGust < 0.05 && maxGust > 0.8, `gust envelope spans calm lulls (${minGust.toFixed(2)}) to storm surges (${maxGust.toFixed(2)})`);
+
+  // ForestWorld.update() drives flight-coupled storm uniforms smoothly and supports varying flight vectors.
+  const world = buildHeadlessWorld('forest');
+  world.update(0.05);
+  const forwardVel = world.stormUniforms.uSnowVel.value.clone();
+  assert.ok(forwardVel.y < -SNOW_FLY_SPEED * 0.9, 'forward flight pushes snow backward along plate -Y');
+  assert.ok(forwardVel.z <= -SNOW_FALL_SPEED, 'snow falls downward along plate -Z');
+  assert.ok(world.stormUniforms.uSnowTravel.value.y < 0, 'update integrates backward snow travel');
+
+  // Lateral flight vector rotates snow velocity accordingly; zero speed relaxes back to calm vertical fall.
+  world.setFlight(1, 0, 0, FOREST_FLY_SPEED);
+  world.update(0.05);
+  assert.ok(world.stormUniforms.uSnowVel.value.x < -SNOW_FLY_SPEED * 0.9, 'lateral flight vector redirects snow headwind');
+  world.setFlight(0, 1, 0, 0);
+  world.update(0.05);
+  assert.equal(world.stormUniforms.uGust.value, 0, 'zero flight speed disables storm gusts');
+  assert.equal(world.stormUniforms.uSnowVel.value.y, 0, 'zero flight speed stops horizontal snow rush');
+  assert.equal(world.stormUniforms.uSnowVel.value.z, -SNOW_FALL_SPEED, 'zero flight speed preserves calm vertical snowfall');
+  world.dispose();
+
+  const treeGeo = createPineTreeGeometry(4, 8, true);
+  const pos = treeGeo.attributes.position;
+  const part = treeGeo.attributes.aTreePart;
+  assert.ok(pos && pos.count > 40, '3D pine tree has multi-tier sculpted vertices');
+  assert.ok(part && part.itemSize === 2, '3D pine tree encodes trunk/foliage and snow profile');
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const z = pos.getZ(i);
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  assert.ok(minZ < 0 && maxZ === 1, `3D pine spans anchored trunk base (${minZ}) to unit spire tip (${maxZ})`);
+  treeGeo.dispose();
 });

@@ -13,6 +13,7 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `ocean` | `#5c759a` (`0x5c759a`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `lake` | `#edb78a` (`0xedb78a`) | `10 / 80,000 / 0` | `4 / 53,080 / 0` | `4 / 11,864 / 0` | None |
+| `forest` | `#c6d4e4` (`0xc6d4e4`) | `12 / 100,000 / 1,024` | `6 / 88,320 / 1,024` | `6 / 23,296 / 512` | None |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
 | `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
@@ -90,6 +91,19 @@ A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mo
 - **Shader cost**: 3 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
 
 ![Lake backdrop at perform preset](screenshots/backdrops/lake.png)
+
+---
+
+## Forest (`forest`)
+
+A winter twilight 3D pine-forest fly-through where undulating snow terrain, two instanced layers of procedural multi-tier scalloped snow-laden evergreens, and a flight-coupled snowstorm scroll continuously backward beneath the piano (`plate -Y` / world `+Z`). A low-frequency gust envelope (`0.15–0.3 Hz`) modulates snow speed, lateral crosswind, flake size, opacity, and view-space velocity-aligned billboard streak length driven by the flight direction uniform (`uFlightDir` / `uFlightSpeed`), settling into gentle bokeh snowfall during calm lulls.
+
+- **Objects drawn**: Pastel twilight winter sky dome (`forest:sky`), veiled winter glow disc (`forest:sun`), scrolling undulating snow ground (`forest:ground`), hero/mid-ground instanced 3D pines (`forest:trees:near`), distant misty flanking pines (`forest:trees:far`), and instanced velocity-aligned snowstorm layer (`forest:snow`; scales 1,024 / 768 / 512 particles across tiers 0 / 1 / 2).
+- **Policy ceiling (`budgetFor('forest')`)**: 12 objects, 100,000 triangles, 1,024 particles.
+- **Measured budget**: Tier 0 — 6 objects, 88,320 triangles, 1,024 particles; Tier 2 — 6 objects, 23,296 triangles, 512 particles.
+- **MIDI signals**: None (pure continuous ambient animation).
+- **Fog colour**: `#c6d4e4` (`0xc6d4e4`).
+- **Shader cost**: 2 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
 
 ---
 

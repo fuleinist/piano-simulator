@@ -259,7 +259,7 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
   background: none; cursor: pointer;
 }
 .piano-colour input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* The backdrop grid: nine options in three rows of three, so each label fits. */
+/* The backdrop grid: three columns auto-flowing across the backdrop buttons so each label fits. */
 .backdrop-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .backdrop-grid .btn.small { padding: 6px 4px; font-size: 12px; }
 .video-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
@@ -369,7 +369,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
      The button opens it, the scrim behind it closes it, and the sheet scrolls
      when the sections are taller than the window. */
   #panelBtn { display: grid; }
-  /* The sheet is as wide as the phone, so eight backdrop buttons fit in two rows of four. */
+  /* The sheet is as wide as the phone, so backdrop buttons flow four per row. */
   .backdrop-grid { grid-template-columns: repeat(4, 1fr); }
   .backdrop-grid .btn.small { min-height: 44px; }
   /* The panel is a sheet here, so the paper may use the full width. */

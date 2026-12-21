@@ -280,7 +280,7 @@ test('the remote search is wired to a Worker proxy', () => {
 
 test('the backdrop has a button per scene, a key to cycle, and a draw before the stage', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-backdrop="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'lake', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'], 'one button per backdrop, in cycle order');
+  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'], 'one button per backdrop, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-backdrop="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'a backdrop button must announce its state');
   }
