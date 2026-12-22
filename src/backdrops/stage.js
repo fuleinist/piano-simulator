@@ -20,7 +20,7 @@ import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measur
 
 const SKY_RADIUS = 560;
 const LAMP_Y = 56.0;
-const LAMP_Z = 78.0;
+const LAMP_Z = 83.0;
 const BEAM_TOP_R = 1.50;
 const BEAM_BOT_R = 5.80;
 

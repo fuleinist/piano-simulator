@@ -16,6 +16,7 @@ import { Backdrop } from '../src/backdrop.js';
 import { GENTLE_WAVES as BEACH_WAVES, SHORE_Y_OFFSET as BEACH_SHORE_Y } from '../src/backdrops/beach.js';
 import { LAMP_SPECS as STAGE_LAMPS, STAGE_RIG } from '../src/backdrops/stage.js';
 import { PIANO_DIMS } from '../src/pianopolicy.js';
+import { presetView } from '../src/scene.js';
 import {
   FLY_SPEED as FOREST_FLY_SPEED, GUST_BEAT_HZ, GUST_FREQ_HZ, SNOW_FALL_SPEED,
   SNOW_FLY_SPEED, STORM_CROSSWIND, STORM_SPEED_BOOST, STREAK_LENGTH_MAX,
@@ -732,4 +733,34 @@ test('stage overhead truss and lamps are scaled to realistic concert proportions
     const aimGap = STAGE_LAMPS[i].ax - STAGE_LAMPS[i - 1].ax;
     assert.ok(aimGap > STAGE_RIG.beamBotR * 2, `floor pool spacing (${aimGap}) leaves clear dark gaps around rBot=${STAGE_RIG.beamBotR}`);
   }
+
+  // Front-view screen-order guard: perspective foreshortening must not drop the
+  // rear truss below the closer open grand piano lid tip in NDC Y.
+  const view = presetView('front', 16 / 9, 0);
+  const cam = new PerspectiveCamera(view.fov, 16 / 9, 0.5, 2000);
+  cam.position.set(...view.pos);
+  cam.lookAt(...view.target);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+
+  const d = PIANO_DIMS.grand;
+  const lidSpanX = (PIANO_DIMS.caseW / 2 + d.lidOverhang - d.lidHingeX) * d.lidSpanScale;
+  const lidTipX = d.lidHingeX + lidSpanX * Math.cos(d.lidOpenAngle) - d.lidThickness * Math.sin(d.lidOpenAngle);
+  const lidTipY = d.lidHingeY + lidSpanX * Math.sin(d.lidOpenAngle) + d.lidThickness * Math.cos(d.lidOpenAngle);
+  const lidTipNdc = new THREE.Vector3(lidTipX, lidTipY, d.lidFrontZ).project(cam);
+
+  const trussTopNdc = new THREE.Vector3(
+    0,
+    PLATE_Y + STAGE_RIG.trussUpperZ + STAGE_RIG.trussChordSize * 0.5,
+    -STAGE_RIG.lampY,
+  ).project(cam);
+
+  assert.ok(
+    trussTopNdc.y > lidTipNdc.y,
+    `front-view truss top NDC y (${trussTopNdc.y.toFixed(3)}) must project strictly above grand lid tip (${lidTipNdc.y.toFixed(3)})`,
+  );
+  assert.ok(
+    trussTopNdc.y < 1.0,
+    `front-view truss top NDC y (${trussTopNdc.y.toFixed(3)}) stays visible inside the frame`,
+  );
 });
