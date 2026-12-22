@@ -1,38 +1,24 @@
 // The MIDI download proxy.
 //
-// Remote MIDI catalogues either redirect to storage hosts with no CORS header
-// (Internet Archive) or require a compliant User-Agent header (Wikimedia
-// Commons). This handler serves one explicit allowlist of verified HTTPS MIDI
-// hosts and nothing else:
+// The Internet Archive serves a .mid file with a 302 to a storage host that
+// sends no Access-Control-Allow-Origin, so a browser cannot read the bytes.
+// This handler adds that header for one host family, and nothing else:
 //
-// - Only https requests matching ALLOWED_TARGETS pass. The allowlist runs
-//   again on every redirect hop, so a source cannot bounce the request off site.
+// - Only https requests to archive.org or a subdomain, under /download/, pass.
+//   The allowlist runs again on every redirect hop, so the archive cannot
+//   bounce the request somewhere else.
 // - Only GET and HEAD pass, so the proxy cannot be used to write.
 // - A foreign Origin is refused, which keeps the endpoint from becoming a
 //   general-purpose fetcher for other sites.
-// - Every downloaded payload must begin with the 4-byte SMF `MThd` header so
-//   HTML error pages or corrupt files never poison the cache or reach Tone.js.
 // - Responses are cached at the edge for a day.
 // - A small token bucket limits each client address. Isolates do not share the
 //   map, so this is a speed bump rather than a hard quota.
 
+const ALLOWED_SUFFIX = '.archive.org';
+const ALLOWED_HOST = 'archive.org';
+const ALLOWED_PATH = '/download/';
 const MAX_BYTES = 8 * 1024 * 1024;
 const CACHE_SECONDS = 86_400;
-
-/** Descriptive User-Agent required by the Wikimedia Foundation User-Agent Policy. */
-export const PROXY_USER_AGENT = 'PianoSimulator/1.0 (https://github.com/fuleinist/piano-simulator)';
-
-/**
- * Verified remote MIDI download hosts and allowed path prefixes.
- * Each entry matches either an exact `host` or a subdomain `suffix`.
- */
-export const ALLOWED_TARGETS = Object.freeze([
-  // Internet Archive apex download route and storage redirect hosts (e.g. dn711309.ca.archive.org).
-  Object.freeze({ host: 'archive.org', pathPrefix: '/download/' }),
-  Object.freeze({ suffix: '.archive.org', pathPrefix: '/' }),
-  // Wikimedia Commons original media host.
-  Object.freeze({ host: 'upload.wikimedia.org', pathPrefix: '/wikipedia/' }),
-]);
 
 /**
  * True when this URL may be fetched on a visitor's behalf.
@@ -47,26 +33,11 @@ export function isAllowedTarget(raw) {
   }
   if (url.protocol !== 'https:') return false;
   const host = url.hostname.toLowerCase();
-  for (const rule of ALLOWED_TARGETS) {
-    const hostMatch = rule.host ? host === rule.host : host.endsWith(rule.suffix);
-    if (hostMatch && url.pathname.startsWith(rule.pathPrefix)) return true;
-  }
-  return false;
-}
-
-/**
- * True when `bytes` begins with the 4-byte Standard MIDI File magic header (`MThd`).
- * @param {Uint8Array} bytes
- */
-export function isMidiHeader(bytes) {
-  return Boolean(
-    bytes
-    && bytes.byteLength >= 4
-    && bytes[0] === 0x4d
-    && bytes[1] === 0x54
-    && bytes[2] === 0x68
-    && bytes[3] === 0x64
-  );
+  if (host === ALLOWED_HOST) return url.pathname.startsWith(ALLOWED_PATH);
+  // A download redirects to a storage host such as dn711309.ca.archive.org,
+  // whose path carries no /download/ prefix. Those hosts serve archive files
+  // only, so any path on them is acceptable.
+  return host.endsWith(ALLOWED_SUFFIX);
 }
 
 /** True when this origin may call the proxy. */
@@ -173,14 +144,7 @@ export async function handleProxy(request, options = {}) {
   let url = target;
   let response = null;
   for (let hop = 0; hop < 4; hop++) {
-    response = await fetchImpl(url, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: {
-        'User-Agent': PROXY_USER_AGENT,
-        Accept: 'audio/midi, audio/x-midi, application/octet-stream, */*',
-      },
-    });
+    response = await fetchImpl(url, { method: 'GET', redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('Location');
       if (!location) return fail(502, 'The source returned no location', origin);
@@ -203,7 +167,6 @@ export async function handleProxy(request, options = {}) {
 
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.byteLength > MAX_BYTES) return fail(413, 'That file is too large', origin);
-  if (!isMidiHeader(bytes)) return fail(502, 'The source did not return a valid MIDI file', origin);
 
   const headers = new Headers(cors(origin));
   headers.set('Content-Type', 'audio/midi');

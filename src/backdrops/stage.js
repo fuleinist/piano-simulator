@@ -20,7 +20,7 @@ import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measur
 
 const SKY_RADIUS = 560;
 const LAMP_Y = 32.0;
-const LAMP_Z = 58.0;
+const LAMP_Z = 26.8;
 const BEAM_TOP_R = 0.62;
 const BEAM_BOT_R = 2.65;
 
@@ -71,9 +71,10 @@ function buildStageSky(_ctx, u) {
   const lo = mix(botLin, midLin, smoothstep(0.0, 0.24, elev));
   const skyLin = mix(lo, ceilLin, smoothstep(0.10, 0.62, elev)).toVar();
 
-  // Soft upper bounce light from the overhead stage rig (no vertical moire ribs).
+  // Subtle vertical acoustic hall ribs & soft upper bounce light from the stage rig.
+  const wallRib = sin(dir.x.mul(36.0)).mul(0.5).add(0.5).mul(smoothstep(0.35, 0.02, abs(dir.y))).mul(0.004);
   const hz = exp(dir.y.sub(0.04).mul(dir.y.sub(0.04)).negate().mul(26.0));
-  skyLin.addAssign(vec3(...hexToSceneLinear(bg.glow.color)).mul(hz.mul(0.24)));
+  skyLin.addAssign(vec3(...hexToSceneLinear(bg.glow.color)).mul(hz.mul(0.20).add(wallRib)));
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   const hazeBell = exp(dir.y.mul(dir.y).negate().mul(34.0)).mul(0.88).add(float(1.0).sub(smoothstep(0.0, 0.18, elev)).mul(0.10));
@@ -98,9 +99,9 @@ function buildStageFloor(ctx, u) {
   // Dark brushed concert floor + subtle micro-roughness sheen mask (polished planks vs satin zones).
   const grain = ctx.fbm(vec2(xz.x.mul(0.32), xz.y.mul(0.075)));
   const polishMask = smoothstep(0.32, 0.74, grain);
-  const stageWash = exp(dot(xz, xz).negate().div(3600.0)).mul(0.018);
-  const col = vec3(0.032, 0.036, 0.048).add(vec3(0.014, 0.016, 0.022).mul(stageWash.mul(40.0)))
-    .mul(grain.mul(0.32).add(0.84)).toVar();
+  const stageWash = exp(dot(xz, xz).negate().div(3200.0)).mul(0.014);
+  const col = vec3(0.017, 0.019, 0.026).add(vec3(0.010, 0.011, 0.016).mul(stageWash.mul(40.0)))
+    .mul(grain.mul(0.35).add(0.82)).toVar();
 
   const kx = keyGlow(xz.x);
   const inBoard = step(X_MIN, xz.x).mul(step(xz.x, X_MIN + BOARD_W));
@@ -127,7 +128,7 @@ function buildStageFloor(ctx, u) {
     const colWeight = exp(xz.x.sub(s.ax).mul(xz.x.sub(s.ax)).negate().div(14.0)).mul(keyHere);
     const tight = float(2.35).add(colWeight.mul(1.8)).add(polishMask.mul(0.45));
     const spot = exp(rad.mul(rad).negate().mul(tight)).mul(smoothstep(1.16, 0.18, rad));
-    poolSum.addAssign(mix(warmTint, coolTint, s.colMix).mul(spot).mul(float(0.26).add(energy.mul(0.14)).add(colWeight.mul(0.30))));
+    poolSum.addAssign(mix(warmTint, coolTint, s.colMix).mul(spot).mul(float(0.185).add(energy.mul(0.11)).add(colWeight.mul(0.28))));
   }
 
   col.addAssign(poolSum.mul(grain.mul(0.28).add(0.86)).mul(fresnel.mul(polishMask.mul(0.28).add(0.24)).add(0.82)));
@@ -136,30 +137,28 @@ function buildStageFloor(ctx, u) {
   const reflFade = exp(abs(xz.y.add(5.0)).mul(-0.075));
   col.addAssign(mix(warmTint, coolTint, kx).mul(keyHere).mul(reflFade).mul(polishMask.mul(0.55).add(0.45)).mul(fresnel.mul(0.14).add(0.05)));
 
-  // Smooth horizon fog dissolution into BACKDROPS.stage.fog so floor merges seamlessly into the cyclorama.
-  const horizonHaze = clamp(smoothstep(48.0, 155.0, fogDepth).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.2).mul(0.62)), 0.0, 1.0);
-  col.assign(mix(col, fogLin, horizonHaze.mul(0.96)));
+  // Soft horizon fog dissolution into BACKDROPS.stage.fog (no straight floor edge at any preset).
+  const horizonHaze = clamp(smoothstep(65.0, 235.0, fogDepth).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 4.8).mul(0.55)), 0.0, 1.0);
+  col.assign(mix(col, fogLin, horizonHaze.mul(0.88)));
   return ctx.finish(col);
 }
 
-/** Smooth curved concert-hall cyclorama fading seamlessly into #3b3f4a fog with zero moire stripes or hard floor edge. */
+/** Subtle dark concert-hall back & side walls fading softly into room fog so corners stay enclosed. */
 function buildWallFragment(_ctx, u) {
   const fogDepth = negate(positionView.z);
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
-  const heightGrad = smoothstep(-31.0, 48.0, positionWorld.y);
-  const baseWall = mix(vec3(0.036, 0.040, 0.052), vec3(0.016, 0.019, 0.028), heightGrad);
-  // Soft cove transition near the floor + radial distance fade into BACKDROPS.stage.fog.
-  const floorCoveFade = float(1.0).sub(smoothstep(-31.0, -10.0, positionWorld.y)).mul(0.85);
-  const distHaze = smoothstep(45.0, 145.0, fogDepth).mul(0.78);
-  const haze = clamp(max(distHaze, floorCoveFade), 0.0, 0.96);
+  const rib = sin(positionWorld.x.mul(0.95).add(positionWorld.z.mul(0.95))).mul(0.5).add(0.5);
+  const heightGrad = smoothstep(-8.5, 42.0, positionWorld.y);
+  const baseWall = mix(vec3(0.022, 0.024, 0.032), vec3(0.012, 0.014, 0.021), heightGrad).add(vec3(0.004, 0.005, 0.007).mul(rib));
+  const haze = smoothstep(55.0, 175.0, fogDepth).mul(0.62);
   return vec4(toSRGB(toneFit(mix(baseWall, fogLin, haze), u.uExposure)), 1.0);
 }
 
 /** Dimmed low-contrast overhead rigging so truss & lamp heads stay quiet behind the sheet panel. */
 function buildRigFragment(_ctx, u) {
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
-  // Clean dark metallic silhouette framed above the piano against the cyclorama.
-  const rigCol = mix(vec3(0.024, 0.028, 0.038), fogLin.mul(0.55), 0.42);
+  // Soft atmospheric veil keeps the truss low-contrast behind the translucent sheet music.
+  const rigCol = mix(vec3(0.014, 0.016, 0.022), fogLin.mul(0.48), 0.64);
   return vec4(toSRGB(toneFit(rigCol, u.uExposure)), 1.0);
 }
 
@@ -205,8 +204,8 @@ function buildBeamFragment(ctx, u, vNormal = vec3(0, 0, 1), vBeamData = vec4(0.5
 
   const tint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vBeamData.z);
   const intensity = profile.mul(lensFade).mul(lensPeak.add(shaftFalloff)).mul(floorTouch)
-    .mul(float(0.34).add(energy.mul(0.22)).add(keyV.mul(0.44)));
-  const alpha = clamp(profile.mul(lensFade).mul(floorTouch).mul(float(0.68).add(energy.mul(0.20)).add(keyV.mul(0.24))), 0.0, 1.0);
+    .mul(float(0.24).add(energy.mul(0.18)).add(keyV.mul(0.42)));
+  const alpha = clamp(profile.mul(lensFade).mul(floorTouch).mul(float(0.58).add(energy.mul(0.20)).add(keyV.mul(0.24))), 0.0, 1.0);
   return vec4(toSRGB(toneFit(tint.mul(intensity), u.uExposure)), alpha);
 }
 
@@ -218,22 +217,23 @@ function buildHazeFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(0.5, 1.0, 1.
   const wisp = smoothstep(0.24, 0.82, ctx.fbm(vUvNode.mul(2.1).add(vec2(vMetaNode.x, vMetaNode.x.mul(0.63)))));
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.stage.fog));
   const beamTint = mix(vec3(0.95, 0.80, 0.62), vec3(0.66, 0.82, 1.0), vMetaNode.w);
-  const hazeLin = mix(fogLin.mul(0.44), beamTint.mul(0.36), float(0.46).add(energy.mul(0.34))).mul(float(0.95).add(energy.mul(0.55)));
+  const hazeLin = mix(fogLin.mul(0.18), beamTint.mul(0.095), float(0.28).add(energy.mul(0.38))).mul(float(0.62).add(energy.mul(0.75)));
   const fin = ctx.finish(hazeLin);
-  const alpha = clamp(disc.mul(wisp).mul(vMetaNode.y).mul(vMetaNode.z).mul(float(0.32).add(energy.mul(0.18))), 0.0, 1.0);
+  const alpha = clamp(disc.mul(wisp).mul(vMetaNode.y).mul(vMetaNode.z).mul(float(0.11).add(energy.mul(0.14))), 0.0, 1.0);
   return vec4(fin.rgb, alpha);
 }
 
 function createWallsMesh(material) {
-  // Smooth open-ended curved cyclorama arc wrapping behind (+Y) and around (+/-X) the stage.
-  const radius = 128;
-  const height = 104;
-  const geo = new THREE.CylinderGeometry(radius, radius, height, 48, 4, true, Math.PI * 0.28, Math.PI * 1.44);
-  // Align cylinder vertical axis with plate +Z (world +Y) and position base flush with plate z = -2.
-  geo.rotateX(Math.PI / 2);
-  geo.translate(0, 14, height * 0.5 - 2);
-  const mesh = new THREE.Mesh(geo, material);
+  const panels = [[0, 108, 22, 220, 2.0, 56], [-96, 26, 22, 2.0, 175, 56], [96, 26, 22, 2.0, 175, 56]];
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, panels.length);
   mesh.name = 'stage:walls'; mesh.renderOrder = 0; mesh.frustumCulled = false;
+  const m = new THREE.Matrix4(); const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3(); const scl = new THREE.Vector3();
+  for (let i = 0; i < panels.length; i++) {
+    const [x, y, z, sx, sy, sz] = panels[i];
+    mesh.setMatrixAt(i, m.compose(pos.set(x, y, z), q, scl.set(sx, sy, sz)));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
   return mesh;
 }
 
@@ -367,8 +367,8 @@ function createHazeMesh(count, material) {
   const idMat = new THREE.Matrix4();
   for (let i = 0; i < count; i++) {
     const o = i * 4;
-    posArr.set([(rand() - 0.5) * span, (rand() - 0.5) * span + 14, 1.4 + rand() * 10.5, 14 + rand() * 20], o);
-    metaArr.set([1.35 + rand() * 1.65, rand() * 40, 0.55 + rand() * 0.45, span], o);
+    posArr.set([(rand() - 0.5) * span, (rand() - 0.5) * span + 10, 0.7 + rand() * 3.8, 12 + rand() * 18], o);
+    metaArr.set([0.75 + rand() * 1.15, rand() * 40, 0.45 + rand() * 0.55, span], o);
     mesh.setMatrixAt(i, idMat);
   }
   mesh.instanceMatrix.needsUpdate = true;
@@ -397,7 +397,7 @@ export class StageWorld extends World {
     frame.add(createSkyDomeMesh('stage:sky', SKY_RADIUS, buildStageSky, this.uniforms));
     this._floorMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._floorMat.colorNode = Fn(() => buildStageFloor(createContext(this.uniforms, false), this.uniforms))();
-    this._wallMat = new MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
+    this._wallMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._wallMat.colorNode = Fn(() => buildWallFragment(createContext(this.uniforms, false), this.uniforms))();
     this._rigMat = new MeshBasicNodeMaterial({ depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false });
     this._rigMat.colorNode = Fn(() => buildRigFragment(createContext(this.uniforms, false), this.uniforms))();

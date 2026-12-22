@@ -252,7 +252,6 @@ test('the remote search is wired to a Worker proxy', () => {
   const dialog = html.match(/<dialog\b[^>]*\bid="searchDialog"[^>]*>/);
   assert.ok(dialog, 'index.html carries no #searchDialog');
   const labelled = attr(dialog[0], 'aria-labelledby');
-  assert.ok(labelled, 'the dialog needs a name');
   assert.ok(html.includes(`id="${labelled}"`), 'aria-labelledby must name a real element');
   assert.match(html, /<input\b[^>]*\bid="searchInput"/, 'the dialog needs a search field');
   assert.match(html, /<ul\b[^>]*\bid="searchResults"/, 'the dialog needs a result list');
@@ -280,7 +279,7 @@ test('the remote search is wired to a Worker proxy', () => {
 
 test('the backdrop has a button per scene, a key to cycle, and a draw before the stage', () => {
   const buttons = [...html.matchAll(/<button\b[^>]*\bdata-backdrop="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'], 'one button per backdrop, in cycle order');
+  assert.deepEqual(buttons, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'], 'one button per backdrop, in cycle order');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-backdrop="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'a backdrop button must announce its state');
   }
@@ -308,24 +307,6 @@ test('the backdrop has a button per scene, a key to cycle, and a draw before the
   assert.match(backdrop, /quadMaterial\.transparent = true;[\s\S]*?quadMaterial\.depthWrite = false;/, 'the quad must let the sky show through its clear alpha');
   const backdropcommon = read('src/backdropcommon.js');
   assert.match(backdropcommon, /transparent: true,\s*depthWrite: false/, 'the composite node material must keep transparent: true, depthWrite: false');
-});
-
-test('local video controls are accessible and separate from the built-in keyboard cycle', () => {
-  const input = html.match(/<input\b[^>]*\bid="videoFile"[^>]*>/)?.[0];
-  assert.ok(input);
-  assert.equal(attr(input, 'type'), 'file');
-  assert.equal(attr(input, 'accept'), 'video/*');
-  assert.ok(attr(input, 'aria-label'));
-  const toggle = html.match(/<button\b[^>]*\bid="videoBackdrop"[^>]*>/)?.[0];
-  assert.equal(attr(toggle, 'aria-pressed'), 'false');
-  assert.ok(/\bdisabled\b/.test(toggle), 'video needs a loaded file before activation');
-  assert.match(html, /id="chooseVideo"/);
-  assert.match(html, /id="clearVideo"/);
-  assert.match(html, /id="videoStatus"[^>]*role="status"/);
-  assert.match(css, /\.video-status\s*\{[^}]*text-overflow:\s*ellipsis/);
-  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{\s*\.video-controls\s+\.btn\s*\{[^}]*min-height:\s*44px/);
-  const main = read('src/main.js');
-  assert.match(main, /selection === videoSelection/, 'a late decode must not override a newer backdrop choice');
 });
 
 test('the key effects have a button per effect, a colour, and a key to cycle', () => {

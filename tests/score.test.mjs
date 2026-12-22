@@ -1,21 +1,18 @@
-// Sheet-music layout tests (五线谱 & 简谱). Run: node --test tests/score.test.mjs
+// Sheet-music layout tests. Run: node --test tests/score.test.mjs
 //
 // The sheet is a pure layout module plus a thin SVG view, so most defects that
 // matter here can be measured without a browser: a note on the wrong line, a
-// stem that points the wrong way, a bar line in the wrong place, a Jianpu scale
-// degree mapped to the wrong tonic, or a note that leaves the paper.
+// stem that points the wrong way, a bar line in the wrong place, or a note that
+// leaves the paper.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 import {
-  BASS, BEAM_SLOPE, DEFAULT_SCORE_MODE, MARK_INK_STEPS, MAX_GAP, MIN_GAP, MIN_STEM,
-  PAD, SCORE_MODES, SCORE_MODE_LABELS, TREBLE, barTimes, guessAccidentals,
-  isValidScoreMode, jianpuOf, jianpuRhythmOf, keyAccidentalsOf, keyAt, keyLabelOf,
-  keyMarkSteps, keySegments, keyTonicPc, layoutJianpu, layoutScore, ledgerStepsOf,
-  normaliseScoreMode, noteValueOf, pitchOf, signatureAt, staffOf, ticksToSeconds,
+  BASS, BEAM_SLOPE, MARK_INK_STEPS, MAX_GAP, MIN_GAP, MIN_STEM, PAD, TREBLE, barTimes,
+  guessAccidentals, keyAccidentalsOf, keyAt, keyMarkSteps, keySegments, layoutScore, ledgerStepsOf,
+  noteValueOf, pitchOf, signatureAt, staffOf, ticksToSeconds,
 } from '../src/score.js';
-import { ScoreView } from '../src/scoreui.js';
 
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -42,17 +39,6 @@ const sheetOf = (notes, {
 } = {}) => layoutScore(notes, {
   bars: barsOf(duration, timeSignatures),
   width: 1200,
-  tempos: TEMPOS,
-  ppq: PPQ,
-  timeSignatures,
-  keySignatures,
-});
-const jianpuSheetOf = (notes, {
-  duration = 4, timeSignatures = SIGNATURES, keySignatures = KEYS, maxHeight = 190,
-} = {}) => layoutJianpu(notes, {
-  bars: barsOf(duration, timeSignatures),
-  width: 1200,
-  maxHeight,
   tempos: TEMPOS,
   ppq: PPQ,
   timeSignatures,
@@ -239,8 +225,8 @@ test('the paper is styled, and a drag on it still moves the camera', () => {
   // keeps full opacity, or the notes would fade with it.
   assert.match(rule[0], /--paper:\s*rgba\(252,\s*252,\s*250,\s*0\.4\)/, 'the paper is not 60% transparent');
   assert.match(rule[0], /right:\s*238px/, 'the paper must stop short of the side panel');
-  for (const name of ['.sc-line', '.sc-head', '.sc-head.on', '.sc-stem', '.sc-playhead']) {
-    assert.ok(css.includes(`${name} {`), `no ${name} rule in styles.css`);
+  for (const rule of ['.sc-line', '.sc-head', '.sc-head.on', '.sc-stem', '.sc-playhead']) {
+    assert.ok(css.includes(`${rule} {`), `no ${rule} rule in styles.css`);
   }
   assert.match(css, /\.sc-head\.on\s*\{[^}]*fill:\s*var\(--note\)/, 'a sounding note must change colour');
 
@@ -658,126 +644,4 @@ test('the view draws every symbol the layout describes', () => {
   assert.match(view, /class: 'sc-beam'/, 'the view never draws a beam');
   assert.match(view, /glyph\.value\.open \? 'sc-head open'/, 'the view never prints a hollow head');
   assert.match(view, /this\.marks/, 'the view never draws the beams and rests');
-});
-
-// --- 简谱 (Jianpu numbered musical notation) ------------------------------
-
-test('score notation modes include 五线谱 and 简谱 with safe normalisation', () => {
-  assert.deepEqual(SCORE_MODES, ['staff', 'jianpu']);
-  assert.equal(DEFAULT_SCORE_MODE, 'staff');
-  assert.equal(SCORE_MODE_LABELS.staff, '五线谱');
-  assert.equal(SCORE_MODE_LABELS.jianpu, '简谱');
-  assert.equal(isValidScoreMode('staff'), true);
-  assert.equal(isValidScoreMode('jianpu'), true);
-  assert.equal(isValidScoreMode('tab'), false);
-  assert.equal(normaliseScoreMode('jianpu'), 'jianpu');
-  assert.equal(normaliseScoreMode('unknown'), 'staff');
-});
-
-test('jianpuOf converts MIDI pitches to movable-do scale degrees, octaves, and accidentals', () => {
-  assert.equal(keyTonicPc(0), 0);
-  assert.equal(keyTonicPc(1), 7);
-  assert.equal(keyTonicPc(-2), 10);
-  assert.equal(keyLabelOf(0), 'C');
-  assert.equal(keyLabelOf(1), 'G');
-  assert.equal(keyLabelOf(-2), 'B\u266D');
-  assert.equal(keyLabelOf(6), 'F\u266F');
-
-  // C major: C4..B4 map to 1..7 with octave 0, C5 to 1 (+1), C3 to 1 (-1).
-  const cScale = [60, 62, 64, 65, 67, 69, 71].map((m) => jianpuOf(m, 0));
-  assert.deepEqual(cScale.map((n) => n.digit), ['1', '2', '3', '4', '5', '6', '7']);
-  assert.deepEqual(cScale.map((n) => n.accidental), ['', '', '', '', '', '', '']);
-  assert.deepEqual(cScale.map((n) => n.octave), [0, 0, 0, 0, 0, 0, 0]);
-  assert.deepEqual(jianpuOf(72, 0), { digit: '1', degree: 1, accidental: '', octave: 1, semi: 0 });
-  assert.deepEqual(jianpuOf(48, 0), { digit: '1', degree: 1, accidental: '', octave: -1, semi: 0 });
-
-  // Chromatic notes take sharps in C/sharp keys and flats in flat keys.
-  assert.equal(jianpuOf(61, 0).digit, '1');
-  assert.equal(jianpuOf(61, 0).accidental, '#');
-  assert.equal(jianpuOf(61, -2).digit, '3');
-  assert.equal(jianpuOf(61, -2).accidental, 'b');
-
-  // G major (1 = G, anchored on G3 = 55): G3 = 1, C4 = 4, F#4 = 7, G4 = 1 (+1).
-  assert.deepEqual(jianpuOf(55, 1), { digit: '1', degree: 1, accidental: '', octave: 0, semi: 0 });
-  assert.deepEqual(jianpuOf(60, 1), { digit: '4', degree: 4, accidental: '', octave: 0, semi: 5 });
-  assert.deepEqual(jianpuOf(66, 1), { digit: '7', degree: 7, accidental: '', octave: 0, semi: 11 });
-  assert.deepEqual(jianpuOf(67, 1), { digit: '1', degree: 1, accidental: '', octave: 1, semi: 0 });
-
-  // F major (1 = F, anchored on F4 = 65): F4 = 1, Bb4 = 4.
-  assert.deepEqual(jianpuOf(65, -1), { digit: '1', degree: 1, accidental: '', octave: 0, semi: 0 });
-  assert.deepEqual(jianpuOf(70, -1), { digit: '4', degree: 4, accidental: '', octave: 0, semi: 5 });
-});
-
-test('jianpuRhythmOf maps written note values to Jianpu underlines, dots, and dashes', () => {
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(16)), { underlines: 0, dashes: 3, dotted: false });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(12)), { underlines: 0, dashes: 2, dotted: false });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(8)), { underlines: 0, dashes: 1, dotted: false });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(6)), { underlines: 0, dashes: 0, dotted: true });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(4)), { underlines: 0, dashes: 0, dotted: false });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(2)), { underlines: 1, dashes: 0, dotted: false });
-  assert.deepEqual(jianpuRhythmOf(noteValueOf(1)), { underlines: 2, dashes: 0, dotted: false });
-});
-
-test('layoutJianpu stacks chords top-to-bottom, beams short notes, adds dashes/rests, and stays on paper', () => {
-  const sheet = jianpuSheetOf([
-    // Right-hand C major triad (whole note -> 3 dashes)
-    note(60, 0, 2, 'R'), note(64, 0, 2, 'R'), note(67, 0, 2, 'R'),
-    // Left-hand extreme bass note (A0)
-    note(21, 0, 1, 'L'),
-    // Four sixteenth notes in one beat -> primary + secondary underline beams
-    note(72, 2.0, 0.125, 'R'), note(74, 2.125, 0.125, 'R'),
-    note(76, 2.25, 0.125, 'R'), note(77, 2.375, 0.125, 'R'),
-    // Extreme treble note (C8)
-    note(108, 3.0, 0.5, 'R'),
-  ], { duration: 4 });
-
-  assert.equal(sheet.mode, 'jianpu');
-  assert.ok(sheet.height > 0 && sheet.height <= 210);
-
-  // Chord at t=0 stacks highest pitch on top: 5 (G4), 3 (E4), 1 (C4).
-  const rhChord = sheet.glyphs.find((g) => g.staff === TREBLE && g.time === 0);
-  assert.deepEqual(rhChord.heads.map((h) => h.digit), ['5', '3', '1']);
-  assert.ok(rhChord.heads[0].y < rhChord.heads[1].y && rhChord.heads[1].y < rhChord.heads[2].y);
-  assert.equal(rhChord.rhythm.dashes, 3);
-  assert.equal(rhChord.dashes.length, 3, 'whole note prints three prolongation dashes when space permits');
-
-  // Four sixteenths in one beat produce both primary (level 0) and secondary (level 1) underline beams.
-  assert.ok(sheet.beams.some((b) => b.level === 0), 'beamed short notes draw a primary underline');
-  assert.ok(sheet.beams.some((b) => b.level === 1), 'beamed sixteenths draw a secondary underline');
-
-  // Left hand has silent beats after t=1 -> prints 0 rests.
-  assert.ok(sheet.rests.some((r) => r.staff === BASS), 'silent beats on left hand produce 0 rests');
-
-  // Every digit, octave dot, underline, beam, and rest stays inside [0, height].
-  for (const glyph of sheet.glyphs) {
-    assert.ok(glyph.underlineY >= 0 && glyph.underlineY <= sheet.height);
-    for (const head of glyph.heads) {
-      assert.ok(head.y >= 0 && head.y <= sheet.height, `Jianpu digit ${head.digit} left paper`);
-      for (const dot of head.dots) {
-        assert.ok(dot.y >= 0 && dot.y <= sheet.height, 'Jianpu octave dot left paper');
-      }
-    }
-  }
-  for (const beam of sheet.beams) {
-    assert.ok(beam.y >= 0 && beam.y <= sheet.height, 'Jianpu beam left paper');
-    assert.ok(beam.x2 > beam.x1);
-  }
-  for (const rest of sheet.rests) {
-    assert.ok(rest.y >= 0 && rest.y <= sheet.height, 'Jianpu rest left paper');
-  }
-});
-
-test('ScoreView supports live switching between 五线谱 and 简谱', () => {
-  const scoreView = new ScoreView({ root: null, svg: null });
-  assert.equal(scoreView.getMode(), 'staff');
-  assert.equal(scoreView.setMode('jianpu'), 'jianpu');
-  assert.equal(scoreView.getMode(), 'jianpu');
-  assert.equal(scoreView.setMode('invalid'), 'jianpu');
-  assert.equal(scoreView.toggleMode(), 'staff');
-  assert.equal(scoreView.toggleMode(), 'jianpu');
-
-  assert.match(view, /_mountModeSwitcher\(/, 'ScoreView mounts the 五线谱 / 简谱 switcher');
-  assert.match(view, /layoutJianpu\(/, 'ScoreView renders Jianpu layouts');
-  assert.match(view, /_chunkJianpu\(/, 'ScoreView renders Jianpu scroll chunks');
-  assert.match(view, /data-score-mode/, 'ScoreView wires data-score-mode buttons');
 });

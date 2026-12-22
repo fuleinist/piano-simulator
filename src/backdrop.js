@@ -10,7 +10,6 @@ import {
 } from './backdropcommon.js';
 import { displayRGB, buildSkyAssets, applyStageAtmosphere } from './backdropsky.js';
 import { worldRegistry } from './backdrops/index.js';
-import { VideoBackdrop } from './backdropvideo.js';
 
 // Backdrop world orchestrator: owns up to two live worlds (current + outgoing
 // during a cross-fade), mounts their groups into planeScene, renders each into
@@ -95,15 +94,6 @@ export class Backdrop {
     this.environments = skyAssets.environments;
     this._offBg = createBackgroundNode(new THREE.Color(BACKDROPS.off.background.top), this.uniforms);
     this._skyBg = skyAssets.firstSky ? createBackgroundNode(skyAssets.firstSky, this.uniforms) : null;
-    this.video = new VideoBackdrop(this.uniforms);
-    this.onVideoChange = null;
-    this.video.onChange = () => {
-      if (this.id === 'video') {
-        if (!this.video.loaded) this.set('off');
-        else this._apply('video');
-      }
-      if (this.onVideoChange) this.onVideoChange();
-    };
 
     this._apply('off');
     if (this.renderer) this._fill(this.targets[1], OFF_GROUND);
@@ -285,11 +275,6 @@ export class Backdrop {
   }
 
   _apply(id) {
-    if (id === 'video') {
-      this._apply('off');
-      if (this.scene) this.scene.backgroundNode = this.video.background;
-      return;
-    }
     const b = BACKDROPS[id];
     applyStageAtmosphere({
       scene: this.scene, lights: this.lights, backgrounds: this.backgrounds,
@@ -303,28 +288,6 @@ export class Backdrop {
 
   /** Switch to a backdrop by id. The outgoing world cross-fades into the incoming one. */
   set(id) {
-    if (this._disposed) return;
-    if (id === 'video') {
-      if (!this.video.loaded) return;
-      this._finishFade();
-      this.id = this.prevId = 'video';
-      this.fade = 1;
-      this.quad.visible = this.shadow.visible = false;
-      if (this._current) this._current.group.visible = false;
-      if (this.floor) this.floor.visible = false;
-      this._apply('video');
-      this.video.setActive(true);
-      return;
-    }
-    // Video switches are immediate: never fade a stale ground plate over the footage.
-    if (this.id === 'video' && this._registry.has(id)) {
-      this.video.setActive(false);
-      this.id = this.prevId = 'off';
-      this._apply('off');
-      if (this._current) this._unmountWorld(this._current);
-      this._current = this._mountWorld('off');
-      if (this.floor) this.floor.visible = true;
-    }
     if (this._disposed || !this._registry.has(id) || id === this.id) return;
 
     let incoming = null;
@@ -376,25 +339,8 @@ export class Backdrop {
     this._applyWorldUniforms(world.id);
     if (this._outgoing) this._outgoing.group.visible = world === this._outgoing;
     if (this._current) this._current.group.visible = world === this._current;
-    // A world built at a larger scale than cameraFar() reaches may declare the
-    // far plane it needs. Raise the camera's far for this pass only, then put
-    // the stage camera back before the main scene renders.
-    const cam = this.camera;
-    const baseFar = cam ? cam.far : 0;
-    const worldFar = cam && Number.isFinite(world.renderFar) && world.renderFar > baseFar ? world.renderFar : 0;
-    if (worldFar) {
-      cam.far = worldFar;
-      cam.updateProjectionMatrix();
-    }
-    try {
-      this.renderer.setRenderTarget(target);
-      this.renderer.render(this.planeScene, this.camera);
-    } finally {
-      if (worldFar) {
-        cam.far = baseFar;
-        cam.updateProjectionMatrix();
-      }
-    }
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.planeScene, this.camera);
   }
 
   render() {
@@ -416,13 +362,6 @@ export class Backdrop {
 
   prepare(dt, recording = false) {
     if (this._disposed) return;
-    if (this.id === 'video') {
-      if (this.renderer) {
-        this.renderer.getDrawingBufferSize(this._bufSize);
-        this.video.resize(this._bufSize.x, this._bufSize.y);
-      }
-      return;
-    }
     const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
     this.frame++;
     const scaledDt = stepDt * timeScale(this.reducedMotion);
@@ -476,9 +415,7 @@ export class Backdrop {
 
   dispose() {
     if (this._disposed) return;
-    if (this.id === 'video') this.set('off');
     this._disposed = true;
-    this.video.dispose();
     this._compiled = false;
     if (this._outgoing) { this._unmountWorld(this._outgoing); this._outgoing = null; }
     if (this._current) { this._unmountWorld(this._current); this._current = null; }

@@ -21,17 +21,17 @@ export const NAIL = new THREE.MeshPhysicalMaterial({
 export const FAN_PER_UNIT = 0.22;
 export const MAX_FAN = 0.5;
 
-function capsule(radius, len, skin) {
+function capsule(radius, len) {
   const g = new THREE.CapsuleGeometry(radius, len, 6, 14);
   g.rotateX(-Math.PI / 2); // lie along -Z
   g.translate(0, 0, -(len / 2 + radius));
-  const m = new THREE.Mesh(g, skin);
+  const m = new THREE.Mesh(g, SKIN);
   m.castShadow = true;
   return m;
 }
 
 // A three-joint finger. joints[0]=MCP, 1=PIP, 2=DIP. Curl = flex downward.
-function buildFinger(side, mcpX, scale, skin, nailMat) {
+function buildFinger(side, mcpX, scale) {
   const lens = [1.5 * scale, 1.0 * scale, 0.72 * scale];
   const rads = [0.30 * scale, 0.26 * scale, 0.22 * scale];
   const mcp = new THREE.Group();
@@ -39,8 +39,8 @@ function buildFinger(side, mcpX, scale, skin, nailMat) {
   const joints = [mcp];
   let parent = mcp;
   for (let i = 0; i < 3; i++) {
-    parent.add(capsule(rads[i], lens[i], skin));
-    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(rads[i] * 1.08, 12, 10), skin);
+    parent.add(capsule(rads[i], lens[i]));
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(rads[i] * 1.08, 12, 10), SKIN);
     knuckle.castShadow = true;
     parent.add(knuckle);
     if (i < 2) {
@@ -52,32 +52,32 @@ function buildFinger(side, mcpX, scale, skin, nailMat) {
     }
   }
   // Fingertip pad + nail on the distal joint.
-  const tip = new THREE.Mesh(new THREE.SphereGeometry(rads[2] * 1.12, 12, 10), skin);
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(rads[2] * 1.12, 12, 10), SKIN);
   tip.position.z = -lens[2] * 0.7;
   tip.castShadow = true;
   parent.add(tip);
-  const nail = new THREE.Mesh(new RoundedBoxGeometry(rads[2] * 1.5, 0.06, rads[2] * 1.7, 2, 0.03), nailMat);
+  const nail = new THREE.Mesh(new RoundedBoxGeometry(rads[2] * 1.5, 0.06, rads[2] * 1.7, 2, 0.03), NAIL);
   nail.position.set(0, rads[2] * 0.85, -lens[2] * 0.55);
   nail.rotation.x = 0.25;
   parent.add(nail);
   return { mcp, joints, rest: [0.22, 0.34, 0.2], curl: [0.22, 0.34, 0.2] };
 }
 
-export function buildHand(side, { skin = SKIN, nail = NAIL } = {}) {
+export function buildHand(side) {
   const root = new THREE.Group();
 
   // Palm + thenar (thumb muscle) bulge.
-  const palm = new THREE.Mesh(new RoundedBoxGeometry(3.5, 0.95, 3.7, 3, 0.35), skin);
+  const palm = new THREE.Mesh(new RoundedBoxGeometry(3.5, 0.95, 3.7, 3, 0.35), SKIN);
   palm.position.set(0.35 * side, 0, -1.9);
   palm.castShadow = true;
   root.add(palm);
-  const thenar = new THREE.Mesh(new THREE.SphereGeometry(0.75, 14, 12), skin);
+  const thenar = new THREE.Mesh(new THREE.SphereGeometry(0.75, 14, 12), SKIN);
   thenar.scale.set(1, 0.7, 1.3);
   thenar.position.set(-1.4 * side, -0.05, -1.2);
   thenar.castShadow = true;
   root.add(thenar);
   // Wrist stub.
-  const wrist = new THREE.Mesh(new RoundedBoxGeometry(2.4, 0.85, 1.6, 3, 0.3), skin);
+  const wrist = new THREE.Mesh(new RoundedBoxGeometry(2.4, 0.85, 1.6, 3, 0.3), SKIN);
   wrist.position.set(0.2 * side, 0.02, 0.7);
   wrist.castShadow = true;
   root.add(wrist);
@@ -85,14 +85,14 @@ export function buildHand(side, { skin = SKIN, nail = NAIL } = {}) {
   const forearm = new THREE.Group();
   forearm.position.set(0.2 * side, 0.05, 1.4);
   forearm.rotation.x = -0.34;
-  const fa = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 0.95, 6.5, 18), skin);
+  const fa = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 0.95, 6.5, 18), SKIN);
   fa.rotation.x = Math.PI / 2;
   fa.position.z = 3.2;
   fa.castShadow = true;
   forearm.add(fa);
   root.add(forearm);
   // Knuckle ridge.
-  const ridge = new THREE.Mesh(new RoundedBoxGeometry(3.4, 0.5, 0.7, 2, 0.2), skin);
+  const ridge = new THREE.Mesh(new RoundedBoxGeometry(3.4, 0.5, 0.7, 2, 0.2), SKIN);
   ridge.position.set(0.4 * side, 0.12, -3.5);
   root.add(ridge);
 
@@ -101,24 +101,21 @@ export function buildHand(side, { skin = SKIN, nail = NAIL } = {}) {
     { x: -1.0, s: 0.95 }, { x: 0.0, s: 1.0 }, { x: 1.0, s: 0.95 }, { x: 2.0, s: 0.78 },
   ];
   const fingers = {};
-  specs.forEach((sp, i) => {
-    fingers[i + 2] = buildFinger(side, sp.x, sp.s, skin, nail);
-    root.add(fingers[i + 2].mcp);
-  });
+  specs.forEach((sp, i) => { fingers[i + 2] = buildFinger(side, sp.x, sp.s); root.add(fingers[i + 2].mcp); });
 
   // Thumb: two segments, splayed outward toward the bass side.
   const thumb = new THREE.Group();
   thumb.position.set(-1.95 * side, -0.15, -2.0);
   thumb.rotation.y = side * 0.7;
   thumb.rotation.z = side * -0.25;
-  const t1 = capsule(0.34, 1.7, skin);
+  const t1 = capsule(0.34, 1.7);
   thumb.add(t1);
   const tj = new THREE.Group();
   tj.position.z = -1.7;
   tj.rotation.x = -0.3;
   thumb.add(tj);
-  tj.add(capsule(0.28, 1.4, skin));
-  const tNail = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.06, 0.5, 2, 0.03), nail);
+  tj.add(capsule(0.28, 1.4));
+  const tNail = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.06, 0.5, 2, 0.03), NAIL);
   tNail.position.set(0, 0.24, -1.1);
   tj.add(tNail);
   root.add(thumb);

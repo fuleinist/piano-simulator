@@ -11,8 +11,8 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 // When enabled via `?bloom=1` or `postfx.enable('bloom')`, builds a selective
 // MRT emissive pass (`bloomEmissive`) over the backdrop world at tier-scaled
 // reduced resolution so only bright world elements (lamp lenses, sun glitter,
-// blackhole photon ring, star glow) bloom, never the piano, hands, keys, sheet
-// panel, or UI. Adds calibrated HDR bloom in scene-linear space before
+// swirl rings, star glow) bloom, never the piano, hands, keys, sheet panel,
+// or UI. Adds calibrated HDR bloom in scene-linear space before
 // RenderPipeline's ACES tone fit & sRGB output transform.
 //
 // Caches the active world's MRT-capable materials per world instance so steady-

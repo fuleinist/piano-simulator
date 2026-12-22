@@ -17,13 +17,10 @@ import {
 } from './base.js';
 
 // 3D sunlit coastal beach built inside the plate's own frame (+X across the
-// keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). A gently
-// curving horizontal shoreline runs parallel to the piano keyboard (+X): warm
-// sunlit golden sand with soft ripples in the near foreground (-Y), and
-// turquoise-to-cerulean surf rolling shoreward (-Y) from the open ocean (+Y).
-// Positioned so the breaking surf, lacy swash run-up, and golden sand band sit
-// clearly in view from the overhead top camera as well as stage/front presets.
-// The surf is animated on two scales: swell trains that shoal, steepen and
+// keyboard, +Y toward the horizon = world -Z, +Z up = world +Y). A curving
+// diagonal shoreline runs across the plate: warm sunlit golden sand with soft
+// ripples on the near-left side, and turquoise-to-cerulean surf on the far-right
+// side. The surf is animated on two scales: swell trains that shoal, steepen and
 // break as they reach the beach, and a swash that runs up the sand and drains
 // back with a fast uprush and a slow backwash, leaving a lacy foam residue and a
 // glossy wet-sand band behind it.
@@ -33,18 +30,16 @@ const SUN_DISTANCE = 520;
 const SUN_RADIUS = 74;
 
 /**
- * Four shoaling swell trains rolling shoreward (-Y) with crests aligned
- * horizontally to the piano keyboard (+X). Slight directional spread keeps the
- * surf organic while preserving clean horizontal wave lines. Phase speeds follow
- * deep-water dispersion (the longest wave is the fastest), `swell` holds the
- * wave-of-translation crest sharpening, and `steep` drives the breaking-whitewater
- * mask.
+ * Four shoaling swell trains rolling diagonally onto the curving sand beach.
+ * Phase speeds follow deep-water dispersion (the longest wave is the fastest),
+ * `swell` holds the wave-of-translation crest sharpening, and `steep` drives the
+ * breaking-whitewater mask.
  */
-export const GENTLE_WAVES = Object.freeze([
-  { dir: [0.00, -1.000], freq: 0.150, speed: 1.05, amp: 2.35, orbital: 0.42, swell: 0.46, steep: 0.40, weight: 0.36, fadeNear: 95, fadeFar: 310 },
-  { dir: [0.08, -0.997], freq: 0.240, speed: 1.34, amp: 1.18, orbital: 0.34, swell: 0.40, steep: 0.34, weight: 0.26, fadeNear: 78, fadeFar: 245 },
-  { dir: [-0.11, -0.994], freq: 0.420, speed: 1.85, amp: 0.56, orbital: 0.26, swell: 0.32, steep: 0.28, weight: 0.21, fadeNear: 58, fadeFar: 185 },
-  { dir: [0.15, -0.989], freq: 0.720, speed: 2.59, amp: 0.26, orbital: 0.18, swell: 0.24, steep: 0.22, weight: 0.17, fadeNear: 45, fadeFar: 135 },
+const GENTLE_WAVES = Object.freeze([
+  { dir: [-0.62, -0.785], freq: 0.150, speed: 1.05, amp: 2.30, orbital: 0.42, swell: 0.46, steep: 0.40, weight: 0.34, fadeNear: 90, fadeFar: 300 },
+  { dir: [-0.46, -0.888], freq: 0.240, speed: 1.34, amp: 1.15, orbital: 0.34, swell: 0.40, steep: 0.34, weight: 0.26, fadeNear: 70, fadeFar: 230 },
+  { dir: [-0.78, -0.626], freq: 0.420, speed: 1.85, amp: 0.52, orbital: 0.26, swell: 0.32, steep: 0.28, weight: 0.22, fadeNear: 48, fadeFar: 165 },
+  { dir: [-0.30, -0.954], freq: 0.720, speed: 2.59, amp: 0.24, orbital: 0.18, swell: 0.24, steep: 0.22, weight: 0.18, fadeNear: 30, fadeFar: 105 },
 ]);
 
 /**
@@ -61,11 +56,8 @@ const SWASH_PULSES = Object.freeze([
 /** Peak run-up of the summed pulses, in plate units. Sizes the wet-sand band. */
 const SWASH_RUN_PEAK = SWASH_PULSES.reduce((a, p) => a + p.amp, 0);
 
-/** Resting shoreline Y position in plate space (aligned parallel to the keyboard, in front of keys in top view). */
-export const SHORE_Y_OFFSET = -8.5;
-
-/** Gentle phase skew along the keyboard so horizontal swash surges feel natural. */
-const SWASH_SWEEP = 0.004;
+/** Phase skew along the beach, so each swell arrives at a slight angle. */
+const SWASH_SWEEP = 0.016;
 
 /** Real geometry and vertex-stage wave work per quality tier. */
 const BEACH_TIERS = Object.freeze([
@@ -108,17 +100,16 @@ function createCoastGeometry(segments, halfExtent) {
 
 /**
  * Shore field in plate XY, shared by the vertex and fragment stages:
- *   waterDist > 0 = open water (+Y, toward horizon), < 0 = sand (-Y, foreground)
- * The shoreline runs horizontally along +X (parallel to the piano keyboard),
- * offset to plate Y ≈ -8.5 so the swash run-up (down to Y ≈ -19.5) and shoaling
- * surf remain clearly visible in front of the keyboard in top view as well as in
- * stage, front, side, and close presets.
+ *   waterDist > 0 = open water, < 0 = sand
+ * The diagonal bay axis plus two long arcs fix the resting shoreline. Three
+ * offset swash pulses add the run-up, a slow tide breath moves the whole water
+ * line, and `along` lets callers key foam and lacing to position on the beach.
  */
 function evalShoreSigned(pXY, t) {
-  // Horizontal bay axis: across = +Y (offshore ocean), along = +X (along the keyboard).
-  const across = pXY.y;
-  const along = pXY.x;
-  const bayCurve = sin(along.mul(0.024)).mul(2.8).add(cos(along.mul(0.058).add(0.9)).mul(1.2));
+  // Diagonal bay axis: positive toward (+X, +Y) = right/offshore; negative toward (-X, -Y) = left/beach.
+  const across = pXY.x.mul(0.62).add(pXY.y.mul(0.78));
+  const along = pXY.x.mul(-0.78).add(pXY.y.mul(0.62));
+  const bayCurve = sin(along.mul(0.026)).mul(5.6).add(cos(along.mul(0.061).add(0.9)).mul(2.4));
   let run = swashPulse(t, along, SWASH_PULSES[0]);
   run = run.add(swashPulse(t, along, SWASH_PULSES[1]));
   run = run.add(swashPulse(t, along, SWASH_PULSES[2]));
@@ -127,7 +118,7 @@ function evalShoreSigned(pXY, t) {
   // is what makes a real edge look alive even between swash surges.
   const lapping = sin(t.mul(2.4).add(along.mul(0.35))).mul(0.55)
     .add(sin(t.mul(3.7).sub(along.mul(0.22))).mul(0.26));
-  const restDist = across.sub(SHORE_Y_OFFSET).add(bayCurve);
+  const restDist = across.sub(1.5).add(bayCurve);
   const waterDist = restDist.add(run).add(tide).add(lapping);
   return { restDist, waterDist, along, run };
 }
@@ -144,9 +135,9 @@ function buildBeachSky(_ctx, u) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.40);
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.64);
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const hazeBell = exp(elev.mul(elev).negate().mul(52.0)).mul(0.60).add(float(1.0).sub(smoothstep(0.0, 0.10, elev)).mul(0.12));
+  const hazeBell = exp(elev.mul(elev).negate().mul(26.0)).mul(0.90).add(float(1.0).sub(smoothstep(0.0, 0.22, elev)).mul(0.10));
   const col = mix(skySrgb, u.uFogColor, clamp(hazeBell, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
@@ -157,12 +148,12 @@ function buildBeachSun(_ctx, u) {
   const glowLin = hexToSceneLinear(BACKDROPS.beach.background.glow.color);
   const p = uv().sub(0.5).mul(2.0);
   const r = length(p);
-  const halo = exp(r.mul(r).negate().mul(4.4)).mul(0.58);
-  const core = smoothstep(0.28, 0.08, r).mul(1.08);
-  const rimFade = smoothstep(1.0, 0.50, r);
+  const halo = exp(r.mul(r).negate().mul(4.8)).mul(0.52);
+  const core = smoothstep(0.24, 0.07, r).mul(0.88);
+  const rimFade = smoothstep(1.0, 0.52, r);
   const intensity = halo.add(core);
 
-  const discCol = mix(vec3(...glowLin), u.uSunColor.mul(2.35), smoothstep(0.46, 0.0, r));
+  const discCol = mix(vec3(...glowLin), u.uSunColor.mul(2.1), smoothstep(0.42, 0.0, r));
   const cBase = toSRGB(toneFit(discCol.mul(intensity.add(0.40)), u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   const alpha = clamp(intensity.mul(rimFade), 0.0, 1.0);
@@ -203,8 +194,8 @@ function buildBeachVertex(ctx, u, waveCount, vNormal, vCoastData, vViewDepth) {
   const openDepth = max(shore.waterDist, 0.0);
   // Shoaling: swells steepen as the bottom shallows, then die out at the run-up line.
   const shoal = mix(float(1.55), float(0.14), smoothstep(0.0, 38.0, openDepth));
-  // Traveling swell sets rolling shoreward (-Y), so crest heights rise and subside in groups.
-  const setEnv = sin(pos.y.negate().mul(0.034).sub(t.mul(0.30))).mul(0.30).add(0.86);
+  // Traveling swell sets, so crest heights rise and subside in groups.
+  const setEnv = sin(dot(pos.xy, vec2(-0.62, -0.785)).mul(0.034).sub(t.mul(0.30))).mul(0.30).add(0.86);
 
   // Gentle inland beach berm rising softly above mean sea level on the sandy half.
   const inland = max(shore.restDist.negate(), 0.0);
@@ -252,10 +243,10 @@ function buildBeachVertex(ctx, u, waveCount, vNormal, vCoastData, vViewDepth) {
     crestAcc.addAssign(shape.mul(0.5).add(0.5).mul(bandAtten.mul(0.65).add(0.35)).mul(w.weight));
   }
 
-  // Combine gentle beach slope normal (rising inland toward -Y) with the swell field normal.
+  // Combine gentle beach slope normal with the swell field normal.
   const sandSlope = float(0.042).mul(smoothstep(0.0, 22.0, inland)).mul(float(1.0).sub(waterMask)).mul(farFlat);
-  const totalDhDx = dhdx;
-  const totalDhDy = dhdy.sub(sandSlope);
+  const totalDhDx = dhdx.sub(sandSlope.mul(0.62));
+  const totalDhDy = dhdy.sub(sandSlope.mul(0.78));
   const normalW = normalize(vec3(totalDhDx.negate(), 1.0, totalDhDy));
   const crest = crestAcc.div(Math.max(weightSum, 1e-4));
 
@@ -289,7 +280,7 @@ function buildBeachFragment(
   const t = u.uTime;
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.beach.fog));
 
-  const nearDetail = float(1.0).sub(smoothstep(32.0, 175.0, viewDist));
+  const nearDetail = float(1.0).sub(smoothstep(24.0, 145.0, viewDist));
   const farFade = float(1.0).sub(smoothstep(60.0, 220.0, viewDist));
   const V = normalize(positionWorld.sub(cameraPosition));
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
@@ -305,9 +296,9 @@ function buildBeachFragment(
   const openDepth = max(waterDist, 0.0);
   const inland = max(restDist.negate(), 0.0);
 
-  // Surface detail advected shoreward (-Y) with the horizontal swell current.
-  const chopWarp = vec2(sin(py.mul(0.07).add(t.mul(0.43))).mul(0.55), cos(px.mul(0.06).add(t.mul(0.31))).mul(0.48));
-  const chop = ctx.fbm(ROT.mul(vec2(px.mul(0.66), py.mul(0.72).add(t.mul(0.58))).add(chopWarp)));
+  // Surface detail advected shoreward with the swell current.
+  const chopWarp = vec2(sin(py.mul(0.07).sub(t.mul(0.43))).mul(0.55), cos(px.mul(0.06).add(t.mul(0.31))).mul(0.48));
+  const chop = ctx.fbm(ROT.mul(vec2(px.mul(0.62).sub(t.mul(0.30)), py.mul(0.70).sub(t.mul(0.52))).add(chopWarp)));
 
   // Swell field, rebuilt per fragment so foam and glitter ride the crests the
   // geometry draws. `crest` here is not the interpolated vertex attribute.
@@ -362,23 +353,24 @@ function buildBeachFragment(
   const sandRipple = sin(ripplePhase).mul(0.5).add(0.5).mul(rippleAA).mul(nearDetail).mul(smoothstep(-0.5, -5.5, restDist));
 
   // Footprint-damped quartz micro-glints on dry sunlit sand.
-  const qCell = floor(xz.mul(3.2));
-  const qSparkle = smoothstep(0.88, 0.985, hash12(qCell.add(vec2(7.3, 19.1))))
-    .mul(pow(ndh, 12.0).add(0.22)).mul(ndl.mul(0.65).add(0.35)).mul(nearDetail)
-    .mul(float(1.0).sub(smoothstep(0.45, 1.35, fwidth(xz.x.mul(3.2))))).mul(2.10);
+  const qCell = floor(xz.mul(4.2));
+  const qSparkle = smoothstep(0.95, 0.996, hash12(qCell.add(vec2(7.3, 19.1))))
+    .mul(pow(ndh, 22.0)).mul(ndl).mul(nearDetail)
+    .mul(float(1.0).sub(smoothstep(0.25, 0.85, fwidth(xz.x.mul(4.2))))).mul(0.45);
 
-  const drySandLin = vec3(...hexToSceneLinear(0xebcc99));
-  const drySand = mix(drySandLin.mul(0.88), drySandLin.mul(1.08), chop.mul(0.55).add(0.25))
-    .mul(ndl.mul(0.42).add(0.62))
+  const drySand = mix(vec3(0.76, 0.64, 0.46), vec3(0.92, 0.80, 0.60), chop.mul(0.55).add(0.25))
+    .mul(ndl.mul(0.55).add(0.48))
     .mul(float(1.0).sub(sandRipple.mul(0.08)))
     .add(u.uSunColor.mul(qSparkle));
 
-  // Wet sand: confined to ~1.1x SWASH_RUN_PEAK so dry golden #ebcc99 sand
-  // dominates inland while a glossy wet/damp band tracks the active swash zone.
-  const dampMask = smoothstep(-SWASH_RUN_PEAK * 1.1, -SWASH_RUN_PEAK * 0.25, restDist).mul(smoothstep(0.0, 2.0, inland));
-  const wetMask = smoothstep(-SWASH_RUN_PEAK * 0.72, -0.6, restDist).mul(smoothstep(0.0, 1.8, inland));
-  const wetSandBase = mix(vec3(0.22, 0.175, 0.125), skyRefl, fresnel.mul(0.74));
-  const dampSand = mix(drySand, mix(drySand.mul(0.72), wetSandBase, 0.55), dampMask);
+  // Wet sand: the band the swash has reached this cycle, dark and mirror-glossy,
+  // brightest right at the retreating waterline.
+  // Wet sand: a wide damp band with a darker, mirror-glossy core right where the
+  // swash is running this cycle, then a soft drying gradient back toward dry sand.
+  const dampMask = smoothstep(-SWASH_RUN_PEAK * 5.0, -SWASH_RUN_PEAK * 0.3, restDist).mul(smoothstep(-0.5, 2.5, inland));
+  const wetMask = smoothstep(-SWASH_RUN_PEAK * 2.9, -0.8, restDist).mul(smoothstep(-0.5, 2.5, inland));
+  const wetSandBase = mix(vec3(0.19, 0.155, 0.115), skyRefl, fresnel.mul(0.78));
+  const dampSand = mix(drySand.mul(0.74), wetSandBase, dampMask.mul(0.70));
   const sandCol = mix(dampSand, wetSandBase, wetMask);
 
   // --- Ocean half: Beer-Lambert absorption + drifting caustics + breaking whitewater ---
@@ -390,16 +382,12 @@ function buildBeachFragment(
   const cA = sin(px.mul(0.92).add(chop.mul(3.4)).sub(t.mul(2.30)));
   const cB = cos(py.mul(0.84).sub(chop.mul(2.9)).add(t.mul(1.75)));
   const causticWave = clamp(cA.mul(cB), 0.0, 1.0);
-  const caustics = pow(causticWave, 1.6)
-    .mul(exp(openDepth.negate().mul(0.11))).mul(nearDetail).mul(0.88);
+  const caustics = pow(causticWave, 2.0)
+    .mul(exp(openDepth.negate().mul(0.16))).mul(nearDetail).mul(0.34);
 
-  const seabed = mix(wetSandBase.mul(0.92), shallowAqua, smoothstep(0.0, 2.2, openDepth)).add(vec3(0.45, 0.74, 0.68).mul(caustics));
-  // Translucent aqua crest lift keeps horizontal wave lines crisp even from the
-  // straight-down top view where Fresnel reflection is near its minimum.
-  const crestBand = smoothstep(0.36, 0.84, crest).mul(farFade);
+  const seabed = mix(wetSandBase.mul(0.92), shallowAqua, smoothstep(0.0, 2.2, openDepth)).add(vec3(0.24, 0.42, 0.38).mul(caustics));
   const waterBody = mix(deepWater, seabed, clamp(absorb, 0.0, 1.0))
-    .mul(crest.mul(0.34).mul(farFade).add(0.82))
-    .add(vec3(0.05, 0.16, 0.18).mul(crestBand).mul(smoothstep(1.0, 6.0, openDepth)))
+    .mul(crest.mul(0.26).mul(farFade).add(0.86))
     .add(vec3(0.02, 0.07, 0.09).mul(chop).mul(nearDetail));
   const waterCol = mix(waterBody, skyRefl, fresnel.mul(0.76));
 
@@ -419,10 +407,10 @@ function buildBeachFragment(
   const swashFoam = max(front.mul(0.92), grain.mul(freshFoam).mul(0.78))
     .mul(smoothstep(-0.9, 0.5, waterDist))
     .mul(float(1.0).sub(smoothstep(9.0, 30.0, openDepth)));
-  const breakers = smoothstep(0.38, 0.80, lead)
-    .mul(smoothstep(1.2, 6.5, openDepth))
-    .mul(float(1.0).sub(smoothstep(24.0, 62.0, openDepth)))
-    .mul(smoothstep(0.40, 0.80, chop.mul(0.7).add(lace.mul(0.3)))).mul(nearDetail);
+  const breakers = smoothstep(0.46, 0.86, lead)
+    .mul(smoothstep(1.4, 7.0, openDepth))
+    .mul(float(1.0).sub(smoothstep(20.0, 58.0, openDepth)))
+    .mul(smoothstep(0.48, 0.84, chop.mul(0.7).add(lace.mul(0.3)))).mul(nearDetail);
   const sinceUprush = fract(t.div(SWASH_PULSES[0].period).sub(shore.along.mul(SWASH_SWEEP)));
   const residueFade = float(1.0).sub(sinceUprush).mul(float(1.0).sub(sinceUprush));
   const strands = smoothstep(0.42, 0.92, sin(shore.along.mul(1.7).add(lace.mul(4.0))).mul(0.5).add(0.5));
@@ -441,7 +429,7 @@ function buildBeachFragment(
   const glintMask = smoothstep(0.5, 2.8, openDepth).mul(farFade.mul(0.75).add(0.25));
 
   const col = mix(sandCol, waterCol, waterMask).toVar();
-  col.assign(mix(col, vec3(0.88, 0.92, 0.95), foam.mul(0.78)));
+  col.assign(mix(col, vec3(0.88, 0.92, 0.95), foam.mul(0.70)));
   col.addAssign(u.uSunColor.mul(glint.mul(1.05).add(sheen.mul(0.16))).mul(glintMask));
   // Subtle MIDI glitter & aqua shimmer under sounding keys.
   col.addAssign(u.uSunColor.mul(glint).mul(energy).mul(0.12).mul(glintMask));
@@ -449,7 +437,7 @@ function buildBeachFragment(
 
   // Rayleigh/Mie aerial perspective haze toward BACKDROPS.beach.fog.
   const sunAlign = max(dot(normalize(V.xz.add(1e-5)), normalize(u.uSunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 105.0, 310.0, sunAlign, vec3(0.95, 0.88, 0.74), 0.56));
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 78.0, 285.0, sunAlign, vec3(0.95, 0.88, 0.74), 0.84));
   return ctx.finish(col);
 }
 

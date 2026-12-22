@@ -10,10 +10,6 @@ import {
 } from '../src/backdroppolicy.js';
 import { worldFor } from '../src/backdrops/index.js';
 import { Backdrop } from '../src/backdrop.js';
-import { Scene as ThreeScene, SRGBColorSpace } from 'three';
-import { VideoBackdrop } from '../src/backdropvideo.js';
-import { createUniforms } from '../src/backdropcommon.js';
-import { VIDEO_CURTAIN_OPACITY, isVideoFile, videoCoverScale } from '../src/videopolicy.js';
 
 function worldCost(id) {
   const W = worldFor(id);
@@ -23,187 +19,14 @@ function worldCost(id) {
   return c;
 }
 
-const videoFile = (name = 'clip.webm', type = 'video/webm') => ({ name, type, size: 1024 });
+const SCENES = ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
 
-function videoHarness(existing = null) {
-  const videos = [], revoked = [];
-  const services = {
-    createVideo() {
-      const video = {
-        videoWidth: 1920, videoHeight: 1080, paused: true, plays: 0,
-        play() { this.paused = false; this.plays++; return Promise.resolve(); },
-        pause() { this.paused = true; },
-        load() {},
-        removeAttribute(name) { delete this[name]; },
-      };
-      videos.push(video);
-      return video;
-    },
-    createURL: () => `blob:video-${videos.length}`,
-    revokeURL: (url) => revoked.push(url),
-  };
-  const video = existing || new VideoBackdrop(createUniforms(), services);
-  if (existing) {
-    video._createVideo = services.createVideo;
-    video._createURL = services.createURL;
-    video._revokeURL = services.revokeURL;
-  }
-  return { video, videos, revoked };
-}
-
-test('video cover UVs fill desktop, portrait and recording frames without distortion', () => {
-  assert.equal(VIDEO_CURTAIN_OPACITY, 0.5);
-  assert.deepEqual(videoCoverScale(1920, 1080, 1920, 1080), [1, 1]);
-  assert.deepEqual(videoCoverScale(1920, 1080, 1080, 1920), [0.31640625, 1]);
-  for (const [vw, vh] of [[1920, 1080], [1080, 1920], [640, 480], [100, 100]]) {
-    for (const [w, h] of [[1920, 1080], [1080, 1920], [1000, 1000], [1200, 900], [393, 852]]) {
-      const [x, y] = videoCoverScale(vw, vh, w, h);
-      assert.equal(Math.max(x, y), 1, 'one axis spans the entire source');
-      assert.ok(x > 0 && x <= 1 && y > 0 && y <= 1, 'UVs never sample outside the source');
-      assert.ok(Math.abs((x * vw) / (y * vh) - w / h) < 1e-12, 'the cropped image preserves aspect ratio');
-    }
-  }
-  for (const bad of [0, -1, NaN, Infinity, undefined]) {
-    assert.deepEqual(videoCoverScale(bad, 1080, 100, 100), [1, 1]);
-    assert.deepEqual(videoCoverScale(1920, 1080, 100, bad), [1, 1]);
-  }
-});
-
-test('video file validation accepts media MIME types and empty-MIME extensions only', () => {
-  assert.equal(isVideoFile(videoFile()), true);
-  assert.equal(isVideoFile(videoFile('CLIP.MP4', '')), true);
-  assert.equal(isVideoFile(videoFile('clip.webm', 'text/html')), false);
-  assert.equal(isVideoFile(videoFile('clip.txt', '')), false);
-  assert.equal(isVideoFile({ ...videoFile(), size: 0 }), false);
-  assert.equal(isVideoFile(null), false);
-  const policy = readFileSync(new URL('../src/videopolicy.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(policy, /\b(?:document|window|navigator)\b|from ['"]three/);
-});
-
-test('video media is muted, inline, looped, colour managed and released on replacement/clear', async () => {
-  const { video, videos, revoked } = videoHarness();
-  const first = video.load(videoFile());
-  assert.equal(video.status, 'loading');
-  for (const flag of ['muted', 'loop', 'playsInline', 'autoplay']) assert.equal(videos[0][flag], true);
-  videos[0].onloadeddata();
-  assert.equal(await first, true);
-  assert.equal(video.filename, 'clip.webm');
-  assert.equal(video._media.texture.colorSpace, SRGBColorSpace);
-  assert.ok(video.background.isNode);
-  video.resize(1080, 1920);
-  assert.deepEqual(video.scale.value.toArray(), [0.31640625, 1]);
-  video.setActive(true);
-  assert.equal(videos[0].paused, false);
-  video.setActive(false);
-  assert.equal(videos[0].paused, true);
-  video.setActive(true);
-  const second = video.load(videoFile('replacement.mp4', 'video/mp4'));
-  assert.equal(revoked.length, 0, 'old media remains available until replacement decodes');
-  let disposed = 0;
-  video._media.texture.addEventListener('dispose', () => disposed++);
-  videos[1].onloadeddata();
-  assert.equal(await second, true);
-  assert.equal(disposed, 1);
-  assert.equal(videos[0].paused, true);
-  assert.equal(videos[0].src, undefined);
-  assert.deepEqual(revoked, ['blob:video-1']);
-  video.clear();
-  video.dispose();
-  video.dispose();
-  assert.equal(video.loaded, false);
-  assert.equal(video.status, 'empty');
-  assert.deepEqual(revoked, ['blob:video-1', 'blob:video-2']);
-  assert.equal(await video.load(videoFile()), false);
-});
-
-test('invalid, cancelled and unplayable replacements do not corrupt loaded video', async () => {
-  const { video, videos, revoked } = videoHarness();
-  const first = video.load(videoFile());
-  videos[0].onloadeddata();
-  await first;
-  assert.equal(await video.load(videoFile('bad.html', 'text/html')), false);
-  assert.equal(video.filename, 'clip.webm');
-  const cancelled = video.load(videoFile('cancelled.webm'));
-  const stale = videos[1].onloadeddata;
-  const broken = video.load(videoFile('broken.webm'));
-  assert.equal(await cancelled, false);
-  stale();
-  videos[2].onerror();
-  assert.equal(await broken, false);
-  assert.equal(video.loaded, true);
-  assert.equal(video.filename, 'clip.webm');
-  assert.equal(video.status, 'error');
-  const pending = video.load(videoFile('pending.webm'));
-  video.dispose();
-  assert.equal(await pending, false);
-  assert.equal(new Set(revoked).size, 4, 'each URL is revoked exactly once');
-  assert.equal(revoked.length, 4);
-});
-
-test('playback rejection is handled and the loaded backdrop can be resumed', async () => {
-  const { video, videos } = videoHarness();
-  const pending = video.load(videoFile());
-  videos[0].onloadeddata();
-  await pending;
-  videos[0].play = () => Promise.reject(new Error('autoplay blocked'));
-  video.setActive(true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(video.status, 'blocked');
-  assert.equal(video.loaded, true);
-  videos[0].play = () => Promise.resolve();
-  video.resume();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(video.status, 'ready');
-  video.dispose();
-});
-
-test('video bypasses all ground, restores Off lighting and safely recovers from decode errors', async () => {
-  const scene = new ThreeScene(), floor = { visible: true };
-  const backdrop = new Backdrop(null, scene, null, null, floor);
-  backdrop.set('video');
-  assert.equal(backdrop.id, 'off', 'unloaded video cannot be activated');
-  backdrop.set('clouds');
-  const { video, videos } = videoHarness(backdrop.video);
-  const pending = video.load(videoFile());
-  videos[0].onloadeddata();
-  await pending;
-  backdrop.set('video');
-  assert.equal(floor.visible, false);
-  assert.equal(backdrop.quad.visible, false);
-  assert.equal(backdrop.shadow.visible, false);
-  assert.equal(backdrop._current.group.visible, false);
-  assert.equal(backdrop._outgoing, null, 'no outgoing ground can fade over the video');
-  assert.equal(scene.backgroundNode, video.background);
-  assert.equal(scene.environmentIntensity, BACKDROPS.off.environmentIntensity);
-  backdrop.prepare(1);
-  assert.equal(floor.visible, false);
-  backdrop.set('off');
-  assert.equal(floor.visible, true);
-  assert.equal(videos[0].paused, true);
-  backdrop.set('video');
-  backdrop.cycle();
-  assert.equal(backdrop.id, 'off', 'B leaves video without a picker');
-  backdrop.set('video');
-  backdrop.set('stars');
-  assert.equal(videos[0].paused, true);
-  backdrop.prepare(1);
-  backdrop.set('video');
-  videos[0].onerror();
-  assert.equal(backdrop.id, 'off');
-  assert.equal(floor.visible, true);
-  assert.equal(video.status, 'error');
-  assert.doesNotThrow(() => backdrop.prepare(1));
-  backdrop.dispose();
-});
-
-const SCENES = ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
-
-test('the backdrop cycle runs off, clouds, ocean, beach, lake, forest, stars, dunes, impasto, blackhole, stage and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+test('the backdrop cycle runs off, clouds, ocean, beach, stars, dunes, impasto, swirl, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
   let id = 'off';
   const walk = [];
   for (let i = 0; i < BACKDROP_ORDER.length; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage', 'off']);
+  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
@@ -517,54 +340,6 @@ test('Backdrop runtime budget guard warns once on an oversized world and keeps f
     assert.equal(backdrop.budgetWarnings().length, 1);
   } finally {
     console.warn = origWarn;
-    backdrop.dispose();
-  }
-});
-
-test('Backdrop._renderWorld raises camera.far for worlds declaring renderFar and always restores it', () => {
-  const projFars = [];
-  const camera = {
-    far: 800,
-    updateProjectionMatrix() { projFars.push(this.far); },
-  };
-  const renderFars = [];
-  let shouldThrow = false;
-  const renderer = {
-    setRenderTarget: () => {},
-    render: (_scene, cam) => {
-      renderFars.push(cam.far);
-      if (shouldThrow) throw new Error('render-boom');
-    },
-  };
-  const backdrop = new Backdrop(null, null, camera, null, { visible: true }, null);
-  backdrop.renderer = renderer;
-  const target = {};
-  try {
-    // World with renderFar > camera.far raises far for the pass and restores it after.
-    backdrop._renderWorld({ id: 'blackhole', renderFar: 25000 }, target);
-    assert.deepEqual(renderFars, [25000]);
-    assert.equal(camera.far, 800);
-    assert.deepEqual(projFars, [25000, 800]);
-
-    // Worlds without renderFar, or with renderFar <= camera.far, do not touch camera.far.
-    renderFars.length = 0;
-    projFars.length = 0;
-    backdrop._renderWorld({ id: 'clouds' }, target);
-    backdrop._renderWorld({ id: 'clouds', renderFar: 800 }, target);
-    backdrop._renderWorld({ id: 'clouds', renderFar: 400 }, target);
-    assert.deepEqual(renderFars, [800, 800, 800]);
-    assert.equal(camera.far, 800);
-    assert.deepEqual(projFars, []);
-
-    // Even if renderer.render throws, camera.far is restored to 800.
-    renderFars.length = 0;
-    projFars.length = 0;
-    shouldThrow = true;
-    assert.throws(() => backdrop._renderWorld({ id: 'blackhole', renderFar: 25000 }, target), /render-boom/);
-    assert.deepEqual(renderFars, [25000]);
-    assert.equal(camera.far, 800);
-    assert.deepEqual(projFars, [25000, 800]);
-  } finally {
     backdrop.dispose();
   }
 });

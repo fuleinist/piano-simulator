@@ -4,9 +4,7 @@
 // WebGPURenderer and WebGL 2 fallback and runs headlessly in Node tests.
 
 import * as THREE from 'three';
-import {
-  CUSTOM_FINISH_SPEC, PIANO_FINISH_BY_ID, DEFAULT_PIANO_FINISH, clampOpacity,
-} from '../pianopolicy.js';
+import { CUSTOM_FINISH_SPEC, PIANO_FINISH_BY_ID, DEFAULT_PIANO_FINISH } from '../pianopolicy.js';
 
 function makeNeutralDataTexture(r, g, b, srgb = false) {
   const data = new Uint8Array([r, g, b, 255]);
@@ -322,42 +320,6 @@ export function applyBodyFinish(materials, finishSpec, colorHex) {
   mat.map = grain > 0 ? materials._textures.woodTex : materials._textures.flatWhiteTex;
   mat.bumpMap = grain > 0 ? materials._textures.woodBumpTex : materials._textures.flatBumpTex;
   mat.bumpScale = 0.018 * grain;
-}
-
-/**
- * Apply a uniform `[0, 1]` opacity across all piano case, interior, key, and
- * octave-label materials in place. Keeps `depthWrite` enabled for solid/translucent
- * piano parts so internal faces do not sort-bleed through the case while alpha
- * blends cleanly over the 3D backdrop.
- */
-export function applyPianoOpacity(materials, keyList, labelMaterials, opacity) {
-  if (!materials) return;
-  const alpha = clampOpacity(opacity, 1);
-  const isTransparent = alpha < 0.999;
-
-  const applyMat = (mat) => {
-    if (!mat) return;
-    if (mat.transparent !== isTransparent) {
-      mat.transparent = isTransparent;
-      mat.needsUpdate = true;
-    }
-    mat.opacity = alpha;
-    mat.depthWrite = alpha > 0.001;
-  };
-
-  for (let i = 0; i < materials._all.length; i++) applyMat(materials._all[i]);
-  if (keyList) {
-    for (let i = 0; i < keyList.length; i++) applyMat(keyList[i].mat);
-  }
-  if (labelMaterials) {
-    for (let i = 0; i < labelMaterials.length; i++) {
-      const mat = labelMaterials[i];
-      if (!mat) continue;
-      mat.transparent = true;
-      mat.depthWrite = false;
-      mat.opacity = alpha;
-    }
-  }
 }
 
 /** Dispose every material and procedural texture owned by a piano material kit. */

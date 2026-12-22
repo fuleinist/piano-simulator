@@ -2,11 +2,10 @@
 // global, so node --test can import every function here.
 //
 // A backdrop is a procedural sky-and-ground scene drawn under the piano: a
-// golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, reflective
-// mirror lake, a snowing pine forest fly-through, the Milky Way, a sand sea, a 3D Starry Night oil painting, a
-// relativistic black hole, or a concert stage. Each scene also carries the colours the stage must take on, so
-// the fog, the lights and the reflections agree with the ground the piano sits
-// over.
+// golden-hour cloud deck, blue-hour ocean, sunlit sandy beach, the Milky Way,
+// a sand sea, an oil-paint flow-field, swirling night vortices, or a concert
+// stage. Each scene also carries the colours the stage must take on, so the
+// fog, the lights and the reflections agree with the ground the piano sits over.
 //
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
@@ -89,7 +88,7 @@ export const BACKDROPS = {
     fog: 0x07090f,
     key: { color: 0xfff0da, intensity: 2.4, pos: [20, 44, 26] },
     hemi: { sky: 0x93a7cc, ground: 0x0c0f16, intensity: 0.55 },
-    rim: { color: 0x5f7dff, intensity: 0.6, pos: [-24, 18, -34] },
+    rim: { color: 0x5f7dff, intensity: 0.9, pos: [-24, 18, -34] },
     warm: { color: 0xffb877, intensity: 0.5 },
     environmentIntensity: 0.55,
     background: { top: 0x07090f, bottom: 0x07090f, stars: false },
@@ -101,7 +100,7 @@ export const BACKDROPS = {
     // violet shade in the cloud gaps, and a warm haze that the fog and the
     // horizon share.
     fog: 0xe8a978,
-    key: { color: 0xffb36b, intensity: 2.8, pos: [8, 5, -42] },
+    key: { color: 0xffb36b, intensity: 2.8, pos: [16, 15, -38] },
     hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
     rim: { color: 0x8ea2ff, intensity: 1.0, pos: [-26, 16, 24] },
     warm: { color: 0xffb26b, intensity: 55 },
@@ -111,96 +110,53 @@ export const BACKDROPS = {
       mid: 0xbd7d7c,
       bottom: 0xe8a978,
       stars: false,
-      glow: { x: 0.62, y: 0.88, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
+      glow: { x: 0.78, y: 0.81, rx: 0.36, ry: 0.14, color: 0xffd79b, strength: 0.72, disc: 0.030 },
     },
-    shadow: 0,
+    shadow: 0.18,
     shadowColor: 0x2a1d3d,
-    sun: [8, 5, -42],
+    sun: [16, 15, -38],
   },
   ocean: {
     label: 'Ocean',
     // Blue hour: the sun sits low on the left after dusk, leaving a faint rose
     // mist on the horizon and a silver twilight path across cobalt swells.
     fog: 0x5c759a,
-    key: { color: 0xd0e2ff, intensity: 2.35, pos: [-10, 5.5, -44] },
-    hemi: { sky: 0x94bcf0, ground: 0x26446e, intensity: 0.9 },
-    rim: { color: 0x7db0f2, intensity: 1.15, pos: [24, 16, 26] },
-    warm: { color: 0xffb370, intensity: 56 },
-    environmentIntensity: 0.78,
+    key: { color: 0xd0e2ff, intensity: 2.2, pos: [-16, 18, -42] },
+    hemi: { sky: 0x89b2e8, ground: 0x132742, intensity: 0.7 },
+    rim: { color: 0x72a4e8, intensity: 0.95, pos: [24, 16, 26] },
+    warm: { color: 0xffb370, intensity: 52 },
+    environmentIntensity: 0.65,
     background: {
       top: 0x0e1d3d,
       mid: 0x365582,
       bottom: 0x5c759a,
       stars: false,
-      glow: { x: 0.32, y: 0.86, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
+      glow: { x: 0.24, y: 0.78, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
     },
     shadow: 0.10,
     shadowColor: 0x0a162c,
-    sun: [-10, 5.5, -44],
+    sun: [-16, 18, -42],
   },
   beach: {
     label: 'Beach',
     // Sunlit coastal afternoon: half warm golden sand beach and half gentle
     // turquoise ocean waves lapping over glossy wet sand under a clear sky.
     fog: 0xb8dce8,
-    key: { color: 0xfff1d6, intensity: 2.55, pos: [12, 6.5, -42] },
+    key: { color: 0xfff1d6, intensity: 2.55, pos: [28, 28, -36] },
     hemi: { sky: 0xaad8f5, ground: 0xc2a87e, intensity: 0.72 },
     rim: { color: 0x6cb8ff, intensity: 0.9, pos: [-26, 18, 26] },
     warm: { color: 0xffd296, intensity: 44 },
     environmentIntensity: 0.68,
     background: {
-      top: 0x1d5fa6,
-      mid: 0x5094cc,
+      top: 0x2b74b8,
+      mid: 0x7ab8dc,
       bottom: 0xb8dce8,
       stars: false,
-      glow: { x: 0.65, y: 0.86, rx: 0.36, ry: 0.14, color: 0xfff0c8, strength: 0.52, disc: 0.028 },
+      glow: { x: 0.72, y: 0.82, rx: 0.42, ry: 0.16, color: 0xfff0c8, strength: 0.56, disc: 0.026 },
     },
-    shadow: 0,
+    shadow: 0.24,
     shadowColor: 0x2a3b4c,
-    sun: [12, 6.5, -42],
-  },
-  lake: {
-    label: 'Lake',
-    // Golden-hour mirror salt lake: low horizon sun bursts over a distant
-    // blue-violet mountain ridge, reflecting cobalt skies and warm apricot-gold
-    // clouds across glass-still shallow water framed by wet salt-crust flats.
-    fog: 0xedb78a,
-    key: { color: 0xffd08e, intensity: 2.6, pos: [-6, 14, -46] },
-    hemi: { sky: 0x7ea4eb, ground: 0x3e3a5c, intensity: 0.72 },
-    rim: { color: 0x6b94ff, intensity: 1.05, pos: [26, 18, 28] },
-    warm: { color: 0xffb874, intensity: 52 },
-    environmentIntensity: 0.68,
-    background: {
-      top: 0x102a78,
-      mid: 0x2856b8,
-      bottom: 0xedb78a,
-      stars: false,
-      glow: { x: 0.45, y: 0.74, rx: 0.42, ry: 0.16, color: 0xffe09e, strength: 0.72, disc: 0.028 },
-    },
-    shadow: 0,
-    shadowColor: 0x2c2648,
-    sun: [-6, 14, -46],
-  },
-  forest: {
-    label: 'Forest',
-    // Snowing winter forest fly-through: pastel twilight-blue sky warming to
-    // peach-gold clouds above a misty snow-laden evergreen canopy rushing backward.
-    fog: 0xc6d4e4,
-    key: { color: 0xffe2c4, intensity: 2.5, pos: [-16, 18, -46] },
-    hemi: { sky: 0x9cb8e0, ground: 0x4b6384, intensity: 0.85 },
-    rim: { color: 0x82b2ff, intensity: 1.15, pos: [26, 18, 28] },
-    warm: { color: 0xffc694, intensity: 54 },
-    environmentIntensity: 0.70,
-    background: {
-      top: 0x325086,
-      mid: 0xc2a8b8,
-      bottom: 0xc6d4e4,
-      stars: false,
-      glow: { x: 0.38, y: 0.80, rx: 0.48, ry: 0.22, color: 0xffcfa0, strength: 0.62, disc: 0.022 },
-    },
-    shadow: 0,
-    shadowColor: 0x2a3c58,
-    sun: [-16, 18, -46],
+    sun: [28, 28, -36],
   },
   stars: {
     label: 'Stars',
@@ -208,10 +164,10 @@ export const BACKDROPS = {
     // rising on the right. A front fill keeps the wrists and keys lit.
     fog: 0x040712,
     key: { color: 0xa4bcff, intensity: 2.2, pos: [-20, 22, -42] },
-    hemi: { sky: 0x4e68b0, ground: 0x0b1024, intensity: 0.82 },
-    rim: { color: 0x7ca0ff, intensity: 1.85, pos: [24, 18, 30] },
-    warm: { color: 0xffc88c, intensity: 72 },
-    environmentIntensity: 0.62,
+    hemi: { sky: 0x3f5494, ground: 0x050814, intensity: 0.65 },
+    rim: { color: 0x6286ff, intensity: 1.25, pos: [24, 18, 30] },
+    warm: { color: 0xffc88c, intensity: 68 },
+    environmentIntensity: 0.5,
     background: {
       top: 0x02040a,
       mid: 0x091024,
@@ -224,66 +180,65 @@ export const BACKDROPS = {
   },
   dunes: {
     label: 'Dunes',
-    // Late afternoon: warm sun from the front-left lights the long windward slopes
+    // Late afternoon: warm sun from the left lights the long windward slopes
     // and leaves cool violet shade on the slip faces.
     fog: 0xdca972,
-    key: { color: 0xffcf92, intensity: 2.6, pos: [-18, 17, -42] },
+    key: { color: 0xffcf92, intensity: 2.6, pos: [-46, 20, -8] },
     hemi: { sky: 0x8db6eb, ground: 0xb28248, intensity: 0.65 },
     rim: { color: 0x6e9eff, intensity: 0.95, pos: [28, 16, 24] },
     warm: { color: 0xffba74, intensity: 45 },
     environmentIntensity: 0.62,
     background: {
-      top: 0x1e4c96,
-      mid: 0x5e84b8,
+      top: 0x4376b8,
+      mid: 0x8ea4c2,
       bottom: 0xdca972,
       stars: false,
-      glow: { x: 0.22, y: 0.78, rx: 0.44, ry: 0.16, color: 0xffd28e, strength: 0.62, disc: 0.026 },
+      glow: { x: 0.04, y: 0.77, rx: 0.48, ry: 0.18, color: 0xffd28e, strength: 0.60, disc: 0 },
     },
-    shadow: 0,
+    shadow: 0.28,
     shadowColor: 0x282034,
-    sun: [-18, 17, -42],
+    sun: [-46, 20, -8],
   },
   impasto: {
     label: 'Impasto',
-    // Van Gogh Starry Night 3D impasto: deep Prussian and ultramarine sky
-    // vortices with a warm golden star/moon key from the upper right and cool
-    // cobalt rim lighting keeping the keys, hands, and note bars clear.
-    fog: 0x0b1f48,
-    key: { color: 0xffe6a3, intensity: 2.45, pos: [26, 26, -34] },
-    hemi: { sky: 0x5c8ad6, ground: 0x0a1632, intensity: 0.65 },
-    rim: { color: 0x5ea2ff, intensity: 1.15, pos: [-26, 18, 26] },
-    warm: { color: 0xffd27a, intensity: 60 },
-    environmentIntensity: 0.56,
+    // Oil-paint flow-field: dark subdued mid-tones behind the keybed,
+    // balancing warm ochre and cool indigo under a soft gallery key.
+    fog: 0x242228,
+    key: { color: 0xffe4c4, intensity: 2.5, pos: [24, 24, -30] },
+    hemi: { sky: 0x7b88a8, ground: 0x1a1518, intensity: 0.65 },
+    rim: { color: 0x7698ff, intensity: 1.05, pos: [-26, 18, 26] },
+    warm: { color: 0xffbc7a, intensity: 58 },
+    environmentIntensity: 0.58,
     background: {
-      top: 0x040d26,
-      mid: 0x0a1f4c,
-      bottom: 0x0b1f48,
-      stars: true,
-      glow: { x: 0.78, y: 0.78, rx: 0.28, ry: 0.16, color: 0xffe488, strength: 0.52, disc: 0.022 },
+      top: 0x0b0d16,
+      mid: 0x181722,
+      bottom: 0x242228,
+      stars: false,
+      glow: { x: 0.72, y: 0.79, rx: 0.45, ry: 0.18, color: 0xd9a06c, strength: 0.32, disc: 0 },
     },
-    shadow: 0.14,
-    shadowColor: 0x050d24,
-    sun: [26, 26, -34],
+    shadow: 0.18,
+    shadowColor: 0x0c0a12,
+    sun: [24, 24, -30],
   },
-  blackhole: {
-    label: 'Blackhole',
-    // Relativistic black hole: deep obsidian cosmos keeps falling note bars
-    // high-contrast while warm amber accretion light rims the piano silhouette.
-    fog: 0x04050c,
-    key: { color: 0xffd2a0, intensity: 2.3, pos: [14, 20, -42] },
-    hemi: { sky: 0x4e5d8c, ground: 0x0b0706, intensity: 0.62 },
-    rim: { color: 0xff9a44, intensity: 1.35, pos: [-22, 16, 28] },
-    warm: { color: 0xffb870, intensity: 64 },
+  swirl: {
+    label: 'Swirl',
+    // Nocturnal vortices: Milky Way darkness keeps the note bars clear while
+    // moonlight from the upper left balances a warm front fill on the keys.
+    fog: 0x050816,
+    key: { color: 0xb4c8ff, intensity: 2.25, pos: [-18, 22, -40] },
+    hemi: { sky: 0x465c9c, ground: 0x060916, intensity: 0.65 },
+    rim: { color: 0x6a8cff, intensity: 1.25, pos: [24, 18, 28] },
+    warm: { color: 0xffc888, intensity: 66 },
     environmentIntensity: 0.52,
     background: {
-      top: 0x020308,
-      mid: 0x060814,
-      bottom: 0x04050c,
+      top: 0x02040b,
+      mid: 0x0a132c,
+      bottom: 0x050816,
       stars: true,
-      glow: { x: 0.50, y: 0.78, rx: 0.34, ry: 0.14, color: 0xffa858, strength: 0.32, disc: 0 },
+      glow: { x: 0.22, y: 0.84, rx: 0.24, ry: 0.14, color: 0x9ebcff, strength: 0.34, disc: 0.018 },
     },
     shadow: 0,
-    sun: [14, 20, -42],
+    sun: [-18, 22, -40],
   },
   stage: {
     label: 'Stage',
@@ -308,7 +263,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -437,22 +392,6 @@ export const WORLD_BUDGETS = Object.freeze({
     /** No particle systems. */
     particles: 0,
   }),
-  lake: Object.freeze({
-    /** 3D mirror lake: golden-hour sky dome, starburst sun disc, distant mountain ring, and reflective lake/salt-flat mesh. */
-    objects: 10,
-    /** Upper bound across sky dome, sun disc, mountain silhouette ring, and high-tier mirror lake mesh. */
-    triangles: 80000,
-    /** No particle systems. */
-    particles: 0,
-  }),
-  forest: Object.freeze({
-    /** 3D snowing forest fly-through: twilight sky dome, veiled sun disc, scrolling snow ground, near/far instanced 3D pines, and falling snowflakes. */
-    objects: 12,
-    /** Upper bound across sky dome, sun disc, snow ground, instanced 3D pine layers, and snowflake billboards at tier 0. */
-    triangles: 100000,
-    /** Falling & rushing 3D winter snowflakes. */
-    particles: 1024,
-  }),
   stars: Object.freeze({
     /** 3D cosmos: night sky dome, 3 star shells, Milky Way ribbon, and nebula billboards. */
     objects: 20,
@@ -470,18 +409,18 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 1024,
   }),
   impasto: Object.freeze({
-    /** 3D Starry Night oil painting: sky dome, sculpted canvas/vortex relief slabs, and instanced curved 3D impasto brushstrokes. */
+    /** 3D oil-paint gallery: backdrop dome and 3–5 sculpted impasto paint slabs at staggered depths. */
     objects: 30,
-    /** Upper bound across sky dome, sculpted slabs, and high-tier instanced 3D brushstroke ribbons. */
+    /** Upper bound across backdrop dome and high-tier sculpted slabs. */
     triangles: 100000,
     /** No particle systems. */
     particles: 0,
   }),
-  blackhole: Object.freeze({
-    /** 3D black hole: sky dome, shadow sphere, photon ring, lensing arch, accretion disc, polar jets, and blackbody star shells. */
-    objects: 16,
-    /** Upper bound across sky dome, shadow sphere, accretion disc, jets, and instanced star shells at tier 0. */
-    triangles: 40000,
+  swirl: Object.freeze({
+    /** 3D nocturnal vortex: night sky dome and 2–3 nested twisting spiral tubes. */
+    objects: 20,
+    /** Upper bound across sky dome and high-tier nested vortex tubes. */
+    triangles: 80000,
     /** No particle systems. */
     particles: 0,
   }),

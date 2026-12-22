@@ -1,45 +1,16 @@
 // The Find music dialog.
 //
-// Shows results from the configured remote MIDI catalogues with a selectable
-// source picker so the player can search all catalogues at once or narrow to
-// favourite providers (Internet Archive, Wikimedia Commons).
+// Shows results from the remote catalogue with the licence and the source next
+// to each one. Loading and saving are callbacks, so this module owns the panel
+// and the network module owns the requests.
 //
-// Loading and saving are callbacks, so this module owns the panel and the
-// source modules own the requests. The query is debounced, and a new query
-// aborts the old one, so a fast typist never starts a queue of requests.
+// The query is debounced, and a new query aborts the old one, so a fast typist
+// never starts a queue of requests.
 
-import { filterProviders, searchAll } from './midisources.js';
+import { searchAll } from './midisources.js';
 import { formatBytes } from './library.js';
-import { REMOTE_PROVIDERS } from './sources/index.js';
-import { joinLocalizedLabels, translateLicence } from './i18n.js';
-import { i18n } from './i18nui.js';
 
 const DEBOUNCE_MS = 300;
-const MULTI_PROVIDER_LIMIT = 18;
-
-function resolveInitialProviders(providers) {
-  if (!providers || !providers.length) return [...REMOTE_PROVIDERS];
-  // Backwards-compatible upgrade: when a caller still wires only the original
-  // single Internet Archive provider, include the other verified live sources
-  // automatically so the Find music picker exposes all working catalogues.
-  if (providers.length === 1 && providers[0]?.id === 'internetarchive') {
-    const extra = REMOTE_PROVIDERS.filter((p) => p.id !== 'internetarchive');
-    return [providers[0], ...extra];
-  }
-  return [...providers];
-}
-
-function joinLabels(providers) {
-  const labels = providers.map((p) => p.label || p.id).filter(Boolean);
-  return joinLocalizedLabels(i18n.lang, labels);
-}
-
-function combineSignals(a, b) {
-  if (!a) return b;
-  if (!b) return a;
-  if (typeof AbortSignal.any === 'function') return AbortSignal.any([a, b]);
-  return b;
-}
 
 export class SearchPanel {
   /**
@@ -49,7 +20,7 @@ export class SearchPanel {
    *   input: HTMLInputElement,
    *   status: HTMLElement,
    *   results: HTMLElement,
-   *   providers?: object[],
+   *   providers: object[],
    *   onLoad: (result: object) => Promise<void>,
    *   onSave: (result: object) => Promise<void>,
    * }} options
@@ -60,21 +31,13 @@ export class SearchPanel {
     this.input = input;
     this.status = status;
     this.list = results;
-    this.providers = resolveInitialProviders(providers);
-    this.selectedSources = new Set(); // empty = all providers
+    this.providers = providers;
     this.onLoad = onLoad;
     this.onSave = onSave;
     this.results = [];
     this.abort = null;
     this.timer = 0;
     this.busy = false;
-    this.sourceBar = null;
-    this._lastQuery = '';
-    this._lastErrors = [];
-    this._searching = false;
-
-    this._syncChrome();
-    this._mountSourcePicker();
 
     form.addEventListener('submit', (e) => { e.preventDefault(); this.run(this.input.value, { now: true }); });
     input.addEventListener('input', () => this.run(this.input.value));
@@ -83,54 +46,6 @@ export class SearchPanel {
       clearTimeout(this.timer);
       this.abort?.abort();
     });
-
-    i18n.onChange(() => {
-      this._syncChrome();
-      this._syncSourceLabels();
-      if (this._searching && this._lastQuery) {
-        this._setStatus(i18n.t('search.searching', {
-          names: joinLabels(this.activeProviders()),
-          query: this._lastQuery,
-        }));
-      } else if (this._lastQuery || this.results.length || this._lastErrors.length) {
-        this._render(this._lastQuery, this._lastErrors);
-      } else {
-        this._setStatus(this._idleMessage());
-      }
-    });
-  }
-
-  /** Currently selected providers (all providers when no filter is pinned). */
-  activeProviders() {
-    return filterProviders(this.providers, this.selectedSources);
-  }
-
-  /**
-   * Select specific provider ids (`'all'` or empty list selects all sources).
-   * Re-runs the current search immediately when a query is present.
-   */
-  setSources(ids) {
-    this.selectedSources.clear();
-    if (ids && ids !== 'all') {
-      const valid = new Set(this.providers.map((p) => p.id));
-      for (const id of ids) if (valid.has(id)) this.selectedSources.add(id);
-      if (this.selectedSources.size === this.providers.length) this.selectedSources.clear();
-    }
-    this._syncSourceButtons();
-    if (this.input.value.trim()) this.run(this.input.value, { now: true });
-    else this._setStatus(this._idleMessage());
-  }
-
-  /** Toggle one provider option on/off in the Find music source picker. */
-  toggleSource(id) {
-    if (id === 'all') {
-      this.setSources('all');
-      return;
-    }
-    const next = new Set(this.selectedSources);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    this.setSources(next);
   }
 
   open(query = '') {
@@ -150,144 +65,33 @@ export class SearchPanel {
     const trimmed = String(query ?? '').trim();
     if (!trimmed) {
       this.abort?.abort();
-      this._searching = false;
-      this._lastQuery = '';
-      this._lastErrors = [];
       this.results = [];
       this._render();
-      this._setStatus(this._idleMessage());
+      this._setStatus('Results come from the Internet Archive. Check the licence before you publish a recording.');
       return;
     }
     this.timer = setTimeout(() => this._search(trimmed), now ? 0 : DEBOUNCE_MS);
-  }
-
-  _idleMessage() {
-    const active = this.activeProviders();
-    const names = joinLabels(active);
-    if (this.providers.length > 1) {
-      return i18n.t('search.idleMulti', { names });
-    }
-    return i18n.t('search.idleSingle', { names });
-  }
-
-  _syncChrome() {
-    this.input.setAttribute('aria-label', i18n.t('search.inputAria'));
-    this.input.placeholder = i18n.t('search.inputPlaceholder');
-    if (!this._lastQuery && !this.results.length && !this._lastErrors.length) {
-      this._setStatus(this._idleMessage());
-    }
-
-    const footHint = this.dialog?.querySelector?.('.lib-foot .hint');
-    if (footHint && typeof document !== 'undefined') {
-      footHint.textContent = '';
-      footHint.append(this.providers.length > 1 ? i18n.t('search.sourcesLabel') : i18n.t('search.sourceLabel'));
-      this.providers.forEach((provider, idx) => {
-        if (idx > 0) footHint.append(' · ');
-        const label = provider.label || provider.id;
-        if (provider.homeUrl) {
-          const link = document.createElement('a');
-          link.href = provider.homeUrl;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = label;
-          footHint.append(link);
-        } else {
-          footHint.append(label);
-        }
-      });
-    }
-  }
-
-  _mountSourcePicker() {
-    if (this.providers.length <= 1 || typeof document === 'undefined' || !this.form?.parentElement) return;
-    const bar = document.createElement('div');
-    bar.className = 'search-sources';
-    bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', i18n.t('search.sourcesAria'));
-    bar.style.display = 'flex';
-    bar.style.flexWrap = 'wrap';
-    bar.style.gap = '6px';
-    bar.style.margin = '0 0 10px';
-
-    const makeButton = (id, label) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn small';
-      btn.dataset.source = id;
-      btn.textContent = label;
-      btn.style.flex = '0 0 auto';
-      bar.append(btn);
-    };
-
-    makeButton('all', i18n.t('search.allSources'));
-    for (const provider of this.providers) {
-      makeButton(provider.id, provider.label || provider.id);
-    }
-
-    bar.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-source]');
-      if (!btn) return;
-      this.toggleSource(btn.dataset.source);
-    });
-
-    this.form.after(bar);
-    this.sourceBar = bar;
-    this._syncSourceButtons();
-  }
-
-  _syncSourceLabels() {
-    if (!this.sourceBar) return;
-    this.sourceBar.setAttribute('aria-label', i18n.t('search.sourcesAria'));
-    const allBtn = this.sourceBar.querySelector('button[data-source="all"]');
-    if (allBtn) allBtn.textContent = i18n.t('search.allSources');
-  }
-
-  _syncSourceButtons() {
-    if (!this.sourceBar) return;
-    const allSelected = this.selectedSources.size === 0;
-    for (const btn of this.sourceBar.querySelectorAll('button[data-source]')) {
-      const id = btn.dataset.source;
-      const active = id === 'all' ? allSelected : this.selectedSources.has(id);
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    }
   }
 
   async _search(query) {
     this.abort?.abort();
     const controller = new AbortController();
     this.abort = controller;
-    this._searching = true;
-    this._lastQuery = query;
-    this._lastErrors = [];
-    const active = this.activeProviders();
-    const limit = active.length > 1 ? MULTI_PROVIDER_LIMIT : 12;
-    this._setStatus(i18n.t('search.searching', { names: joinLabels(active), query }));
+    this._setStatus(`Searching for “${query}”…`);
     this.list.hidden = true;
 
     try {
       const { results, errors } = await searchAll(
-        active.map((provider) => ({
-          ...provider,
-          search: (q, opts) => provider.search(q, {
-            ...opts,
-            signal: combineSignals(opts?.signal, controller.signal),
-          }),
-        })),
+        this.providers.map((provider) => ({ ...provider, search: (q, opts) => provider.search(q, { ...opts, signal: controller.signal }) })),
         query,
-        { limit },
       );
       if (controller.signal.aborted) return;
-      this._searching = false;
       this.results = results;
-      this._lastErrors = errors;
       this._render(query, errors);
     } catch (error) {
       if (controller.signal.aborted) return;
-      this._searching = false;
       this.results = [];
-      this._lastErrors = [{ source: i18n.t('search.button'), message: String(error?.message || error) }];
-      this._render(query, this._lastErrors);
+      this._render(query, [{ source: 'Search', message: String(error?.message || error) }]);
     }
   }
 
@@ -302,25 +106,14 @@ export class SearchPanel {
     for (const result of this.results) this.list.append(this._row(result));
 
     if (this.results.length) {
-      const note = errors.length
-        ? i18n.t('search.unavailableNote', { sources: errors.map((e) => e.source).join(', ') })
-        : '';
-      this._setStatus(this.results.length === 1
-        ? i18n.t('search.resultsOne', { query, note })
-        : i18n.t('search.resultsMany', { count: this.results.length, query, note }));
+      this._setStatus(`${this.results.length} ${this.results.length === 1 ? 'result' : 'results'} for “${query}”. Check the licence before you publish a recording.`);
       return;
     }
     if (errors.length) {
-      this._setStatus(i18n.t('search.failed', {
-        errors: errors.map((e) => `${e.source}: ${e.message}`).join('. '),
-      }));
+      this._setStatus(`The search failed: ${errors.map((e) => e.message).join('. ')}. Playback of your own files still works.`);
       return;
     }
-    if (query) {
-      this._setStatus(this.providers.length > 1
-        ? i18n.t('search.noMatchMulti', { query })
-        : i18n.t('search.noMatchSingle', { query }));
-    }
+    if (query) this._setStatus(`No pieces match “${query}”. Try a composer or a shorter title.`);
   }
 
   _row(result) {
@@ -343,7 +136,7 @@ export class SearchPanel {
     const meta = document.createElement('span');
     meta.className = 'lib-meta';
     const licence = document.createElement('a');
-    licence.textContent = translateLicence(i18n.lang, result.license);
+    licence.textContent = result.license;
     if (result.licenseUrl) {
       licence.href = result.licenseUrl;
       licence.target = '_blank';
@@ -357,7 +150,7 @@ export class SearchPanel {
 
     const actions = document.createElement('div');
     actions.className = 'lib-actions';
-    for (const [act, label] of [['load', i18n.t('search.load')], ['save', i18n.t('search.save')]]) {
+    for (const [act, label] of [['load', 'Load'], ['save', 'Save']]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn small';
@@ -370,7 +163,7 @@ export class SearchPanel {
     source.href = result.sourceUrl;
     source.target = '_blank';
     source.rel = 'noopener noreferrer';
-    source.textContent = i18n.t('search.item');
+    source.textContent = 'Item';
     actions.append(source);
 
     row.append(main, actions);
@@ -387,16 +180,16 @@ export class SearchPanel {
     const buttons = [...row.querySelectorAll('button')];
     this.busy = true;
     buttons.forEach((b) => { b.disabled = true; });
-    const isSave = button.dataset.act === 'save';
-    button.textContent = isSave ? i18n.t('search.saving') : i18n.t('search.loading');
+    const original = button.textContent;
+    button.textContent = button.dataset.act === 'save' ? 'Saving…' : 'Loading…';
 
     try {
-      if (isSave) await this.onSave(result);
+      if (button.dataset.act === 'save') await this.onSave(result);
       else await this.onLoad(result);
-      button.textContent = isSave ? i18n.t('search.saved') : i18n.t('search.loaded');
+      button.textContent = button.dataset.act === 'save' ? 'Saved' : 'Loaded';
     } catch (error) {
-      this._setStatus(i18n.t('search.loadError', { message: error?.message || error }));
-      button.textContent = isSave ? i18n.t('search.save') : i18n.t('search.load');
+      this._setStatus(`That file did not load: ${error?.message || error}.`);
+      button.textContent = original;
     } finally {
       this.busy = false;
       buttons.forEach((b) => { b.disabled = false; });

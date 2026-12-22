@@ -1,4 +1,4 @@
-// Piano models, finishes, colour normalisation, opacity policy, and pure geometry proportions.
+// Piano models, finishes, colour normalisation, and pure geometry proportions.
 // Pure module: no three.js and no DOM imports, so Node tests run it directly.
 // Units match src/layout.js: 1 unit = 1 white key width (~23.5 mm).
 
@@ -19,27 +19,6 @@ export const PIANO_MODEL_LABELS = Object.freeze({
 
 export const DEFAULT_PIANO_MODEL = 'grand';
 export const DEFAULT_PIANO_FINISH = 'ebony';
-
-/** Opacity bounds and default for 3D piano and hand models. */
-export const DEFAULT_MODEL_OPACITY = 1;
-export const MIN_MODEL_OPACITY = 0;
-export const MAX_MODEL_OPACITY = 1;
-
-/**
- * Clamp a numeric opacity input into `[0, 1]`, falling back when non-finite.
- * Accepts numbers or numeric strings (such as range input values).
- */
-export function clampOpacity(value, fallback = DEFAULT_MODEL_OPACITY) {
-  if (value === null || value === undefined || value === '') return fallback;
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(MAX_MODEL_OPACITY, Math.max(MIN_MODEL_OPACITY, n));
-}
-
-/** Format a `[0, 1]` opacity value as a whole-number percentage label (e.g. `"75%"`). */
-export function formatOpacityPercent(opacity) {
-  return `${Math.round(clampOpacity(opacity, DEFAULT_MODEL_OPACITY) * 100)}%`;
-}
 
 /**
  * Curated realistic piano body finishes.

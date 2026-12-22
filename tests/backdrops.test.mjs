@@ -13,14 +13,8 @@ import { createUniforms, createCompositeMaterial } from '../src/backdropcommon.j
 import { WORLD_IDS, World, worldFor, createWorld } from '../src/backdrops/index.js';
 import { measureGroupBudget } from '../src/backdrops/base.js';
 import { Backdrop } from '../src/backdrop.js';
-import { GENTLE_WAVES as BEACH_WAVES, SHORE_Y_OFFSET as BEACH_SHORE_Y } from '../src/backdrops/beach.js';
-import {
-  FLY_SPEED as FOREST_FLY_SPEED, GUST_BEAT_HZ, GUST_FREQ_HZ, SNOW_FALL_SPEED,
-  SNOW_FLY_SPEED, STORM_CROSSWIND, STORM_SPEED_BOOST, STREAK_LENGTH_MAX,
-  createPineTreeGeometry, evaluateGustEnvelope,
-} from '../src/backdrops/forest.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'stars', 'dunes', 'impasto', 'swirl', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -28,9 +22,6 @@ function compileWGSL(material, targetMesh = null) {
   });
   renderer._bindings = { getSharedBindGroup: (g) => g };
   renderer.hasFeature = () => true;
-  // No WebGPU device exists headless, so the instanced-matrix path would read
-  // capabilities.getUniformBufferLimit() off a null device. Stub the real limit.
-  renderer.backend.capabilities.getUniformBufferLimit = () => 65536;
   const mesh = targetMesh || new Mesh(new PlaneGeometry(2, 2), material);
   const builder = new WGSLNodeBuilder(mesh, renderer);
   builder.camera = new PerspectiveCamera();
@@ -161,12 +152,10 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('lake'), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
-  assert.deepEqual(costOf('forest'), { fbm: 2, vnoise: 2, loops: 0, textures: 0 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('blackhole'), { fbm: 3, vnoise: 3, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('swirl'), { fbm: 2, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
 
   // Calling twice on the same world instance must not accumulate counts.
@@ -200,7 +189,7 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
         const measured = world.budget();
         assert.ok(measured.objects > 1, `${id} tier ${tier} has multiple 3D objects`);
         assert.ok(measured.triangles > 2, `${id} tier ${tier} has 3D geometry triangles`);
-        if (id === 'dunes' || id === 'forest') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
+        if (id === 'dunes') assert.ok(measured.particles > 0 && measured.particles <= 1024, `${id} tier ${tier} particles in range`);
         else if (id === 'stage') assert.ok(measured.particles > 0 && measured.particles <= 512, `${id} tier ${tier} particles in range`);
         else assert.equal(measured.particles, 0, `${id} tier ${tier} has 0 particles`);
         assert.equal(fitsBudget(id, measured), true, `${id} tier ${tier} measured budget fits policy`);
@@ -234,14 +223,6 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   hidden.visible = false;
   grp.add(hidden);
   assert.deepEqual(measureGroupBudget(grp), { objects: 1, triangles: 50, particles: 0 });
-  // DoubleSide materials rasterize both faces (2 passes), so budget accounting must double their triangles.
-  const dsMat = new MeshBasicNodeMaterial({ side: THREE.DoubleSide });
-  const dsMesh = new THREE.Mesh(instGeo, dsMat);
-  const dsGrp = new THREE.Group();
-  dsGrp.add(dsMesh);
-  assert.deepEqual(measureGroupBudget(dsGrp), { objects: 1, triangles: 100, particles: 0 });
-  assert.equal(fitsBudget('impasto', { objects: 9, triangles: 165322, particles: 0 }), false, 'double-sided triangle overrun fails fitsBudget');
-  dsMat.dispose();
   instGeo.dispose(); hidden.geometry.dispose();
   let cDisposed = 0;
   for (const g of c0LayerGeos) {
@@ -307,53 +288,6 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(b0.triangles > b1.triangles && b1.triangles > b2.triangles, 'beach coast triangles decrease across tiers');
   beach.dispose();
 
-  // Lake: mirror surface and panoramic mountain ring scale down across tiers and dispose replaced geometries.
-  const lake = buildHeadlessWorld('lake', u);
-  const lk0 = lake.budget();
-  const lk0Geos = [];
-  lake.group.traverse((o) => {
-    if (o.isMesh && (o.name === 'lake:surface' || o.name === 'lake:mountains')) lk0Geos.push(o.geometry);
-  });
-  assert.equal(lk0Geos.length, 2, 'lake mounts named surface and mountains meshes');
-  let lkDisposed = 0;
-  for (const g of lk0Geos) {
-    const orig = g.dispose.bind(g);
-    g.dispose = () => { lkDisposed += 1; orig(); };
-  }
-  lake.setTier(1);
-  const lk1 = lake.budget();
-  assert.equal(lkDisposed, 2, 'lake disposes replaced surface and mountain geometries on tier change');
-  lake.setTier(2);
-  const lk2 = lake.budget();
-  assert.ok(lk0.triangles > lk1.triangles && lk1.triangles > lk2.triangles, 'lake triangles decrease across tiers');
-  lake.dispose();
-
-  // Forest: snowing 3D pine forest scales ground, instanced 3D pine layers, and snow particles across tiers without leaks.
-  const forest = buildHeadlessWorld('forest', u);
-  const f0 = forest.budget();
-  const f0Geos = [];
-  forest.group.traverse((o) => {
-    if ((o.isMesh || o.isInstancedMesh) && (
-      o.name === 'forest:ground' || o.name.startsWith('forest:trees:') || o.name === 'forest:snow'
-    )) {
-      f0Geos.push(o.geometry);
-    }
-  });
-  assert.equal(f0Geos.length, 4, 'forest mounts ground, near/far 3D tree layers, and snow meshes');
-  let fDisposed = 0;
-  for (const g of f0Geos) {
-    const orig = g.dispose.bind(g);
-    g.dispose = () => { fDisposed += 1; orig(); };
-  }
-  forest.setTier(1);
-  const f1 = forest.budget();
-  assert.equal(fDisposed, 4, 'forest disposes replaced ground, tree, and snow geometries on tier change');
-  forest.setTier(2);
-  const f2 = forest.budget();
-  assert.equal(f2.particles * 2, f0.particles, 'forest tier 2 halves snow particle count');
-  assert.ok(f0.triangles > f1.triangles && f1.triangles > f2.triangles, 'forest triangles decrease across tiers');
-  forest.dispose();
-
   // Stars: tier 2 drops far star shell and nebula; budget matches instanced triangle arithmetic.
   const stars = buildHeadlessWorld('stars', u);
   const s0 = stars.budget();
@@ -386,49 +320,31 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.ok(d2.triangles < d0.triangles / 3, 'dunes tier 2 halves terrain segment count');
   dunes.dispose();
 
-  // Impasto: Starry Night 3D slabs & instanced brushstroke ribbons scale down and dispose cleanly across tiers.
+  // Impasto: tier 2 drops slab count & resolution, disposing replaced slab geometries.
   const impasto = buildHeadlessWorld('impasto', u);
   const i0 = impasto.budget();
   const i0Geos = [];
-  const i0StrokeGeos = [];
-  impasto.group.traverse((o) => {
-    if (o.isMesh && o.name.startsWith('impasto:slab:')) i0Geos.push(o.geometry);
-    if (o.isInstancedMesh && o.name.startsWith('impasto:strokes:')) i0StrokeGeos.push(o.geometry);
-  });
-  assert.ok(i0StrokeGeos.length >= 3, 'impasto mounts instanced 3D Starry Night brushstroke ribbons');
+  impasto.group.traverse((o) => { if (o.isMesh && o.name.startsWith('impasto:slab:')) i0Geos.push(o.geometry); });
   let iDisposed = 0;
-  let iStrokeDisposed = 0;
   for (const g of i0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { iDisposed += 1; orig(); }; }
-  for (const g of i0StrokeGeos) { const orig = g.dispose.bind(g); g.dispose = () => { iStrokeDisposed += 1; orig(); }; }
   impasto.setTier(2);
   const i2 = impasto.budget();
   assert.equal(iDisposed, i0Geos.length, 'impasto disposes replaced slab geometries on tier change');
-  assert.equal(iStrokeDisposed, i0StrokeGeos.length, 'impasto disposes replaced brushstroke geometries on tier change');
   assert.ok(i2.objects < i0.objects && i2.triangles < i0.triangles / 3, 'impasto tier 2 reduces slabs and triangles');
   impasto.dispose();
 
-  // Blackhole: tier 2 drops polar jets & far star shell and lowers shadow/disc resolution, disposing replaced geometries.
-  const blackhole = buildHeadlessWorld('blackhole', u);
-  const bh0 = blackhole.budget();
-  const bh0Geos = new Set();
-  blackhole.group.traverse((o) => {
-    if ((o.isMesh || o.isInstancedMesh) && (
-      o.name === 'blackhole:shadow' || o.name === 'blackhole:disc' ||
-      o.name.startsWith('blackhole:jet:') || o.name.startsWith('blackhole:stars:')
-    )) {
-      bh0Geos.add(o.geometry);
-    }
-  });
-  let bhDisposed = 0;
-  for (const g of bh0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { bhDisposed += 1; orig(); }; }
-  blackhole.setTier(2);
-  const bh2 = blackhole.budget();
-  const bh2Names = [];
-  blackhole.group.traverse((o) => { if (o.name) bh2Names.push(o.name); });
-  assert.equal(bhDisposed, bh0Geos.size, 'blackhole disposes replaced tier geometries on tier change');
-  assert.ok(!bh2Names.some((n) => n.startsWith('blackhole:jet:') || n === 'blackhole:stars:far'), 'blackhole tier 2 drops jets and far star shell');
-  assert.ok(bh2.objects < bh0.objects && bh2.triangles < bh0.triangles / 3, 'blackhole tier 2 reduces objects and triangles');
-  blackhole.dispose();
+  // Swirl: tier 2 drops outer tube & lowers tube resolution, disposing replaced geometries.
+  const swirl = buildHeadlessWorld('swirl', u);
+  const sw0 = swirl.budget();
+  const sw0Geos = [];
+  swirl.group.traverse((o) => { if (o.isMesh && o.name.startsWith('swirl:tube:')) sw0Geos.push(o.geometry); });
+  let swDisposed = 0;
+  for (const g of sw0Geos) { const orig = g.dispose.bind(g); g.dispose = () => { swDisposed += 1; orig(); }; }
+  swirl.setTier(2);
+  const sw2 = swirl.budget();
+  assert.equal(swDisposed, sw0Geos.length, 'swirl disposes replaced tube geometries on tier change');
+  assert.ok(sw2.objects < sw0.objects && sw2.triangles < sw0.triangles / 4, 'swirl tier 2 drops outer tube and triangles');
+  swirl.dispose();
 
   // Stage: tier 2 halves floor segments & haze puffs and drops outer beams, disposing replaced geometries.
   const stage = buildHeadlessWorld('stage', u);
@@ -471,12 +387,10 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     clouds: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     ocean: ['uEnergy', 'uKeyTexture'],
     beach: ['uEnergy', 'uKeyTexture'],
-    lake: [],
-    forest: [],
     stars: ['uEnergy', 'uSustain', 'uKeyTexture'],
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
-    blackhole: [],
+    swirl: ['uEnergy', 'uSustain', 'uKeyTexture'],
     stage: ['uEnergy', 'uKeyTexture'],
   };
 
@@ -634,74 +548,4 @@ test('Backdrop orchestrator degrades without renderer, mounts incoming on set(),
   assert.deepEqual(backdrop.live(), []);
   assert.equal(backdrop.planeScene.children.length, 0);
   assert.doesNotThrow(() => backdrop.dispose());
-});
-
-test('beach waves align horizontally with the keyboard and sit visibly in top view', () => {
-  assert.ok(BEACH_WAVES.length >= 4, 'beach defines 4 swell trains');
-  for (const w of BEACH_WAVES) {
-    const [dx, dy] = w.dir;
-    const len = Math.hypot(dx, dy);
-    assert.ok(Math.abs(len - 1) < 0.01, `wave direction [${dx}, ${dy}] is unit length`);
-    assert.ok(dy < -0.95, `wave rolls shoreward along -Y (got dy=${dy})`);
-    assert.ok(Math.abs(dx) <= 0.2, `wave crest stays aligned horizontally with keyboard +X (got dx=${dx})`);
-  }
-  assert.equal(BEACH_WAVES[0].dir[0], 0, 'primary swell is strictly horizontal with the keyboard');
-  // In PRESETS.top (y=60, fov=45, VIEW_LIFT=0.11, PLATE_Y=-31), visible plate Y is
-  // [-32.2, +43.2] and the keyboard projects to [-7.7, +2.0], so placing the resting
-  // shoreline just in front of -7.7 keeps swash & breaking surf unobstructed in top view.
-  assert.ok(BEACH_SHORE_Y < -7.7 && BEACH_SHORE_Y > -20, `shoreline Y=${BEACH_SHORE_Y} sits in unobstructed top-view foreground`);
-});
-
-test('forest builds procedural 3D multi-tier pines and drives a flight-coupled directional snowstorm', () => {
-  assert.ok(FOREST_FLY_SPEED > 0, 'forest scrolls backward along plate -Y (world +Z)');
-  assert.ok(SNOW_FALL_SPEED > 0 && SNOW_FLY_SPEED > FOREST_FLY_SPEED, 'snow falls and rushes past faster than trees for parallax');
-  assert.ok(GUST_FREQ_HZ >= 0.15 && GUST_FREQ_HZ <= 0.30, 'primary gust frequency stays within 0.15–0.30 Hz');
-  assert.ok(GUST_BEAT_HZ >= 0.15 && GUST_BEAT_HZ <= 0.30, 'secondary gust harmonic stays within 0.15–0.30 Hz');
-  assert.ok(STORM_SPEED_BOOST > 0 && STORM_CROSSWIND > 0 && STREAK_LENGTH_MAX > 2, 'storm surges boost speed, crosswind, and streak length');
-
-  // Gust envelope settles to calm when stationary and cycles between calm lulls and surges during forward flight.
-  assert.equal(evaluateGustEnvelope(2.0, 0), 0, 'gust envelope drops to 0 when stationary');
-  let minGust = Infinity;
-  let maxGust = -Infinity;
-  for (let i = 0; i < 120; i++) {
-    const g = evaluateGustEnvelope(i * 0.25, 1.0);
-    assert.ok(g >= 0 && g <= 1, `gust ${g} stays in [0, 1]`);
-    if (g < minGust) minGust = g;
-    if (g > maxGust) maxGust = g;
-  }
-  assert.ok(minGust < 0.05 && maxGust > 0.8, `gust envelope spans calm lulls (${minGust.toFixed(2)}) to storm surges (${maxGust.toFixed(2)})`);
-
-  // ForestWorld.update() drives flight-coupled storm uniforms smoothly and supports varying flight vectors.
-  const world = buildHeadlessWorld('forest');
-  world.update(0.05);
-  const forwardVel = world.stormUniforms.uSnowVel.value.clone();
-  assert.ok(forwardVel.y < -SNOW_FLY_SPEED * 0.9, 'forward flight pushes snow backward along plate -Y');
-  assert.ok(forwardVel.z <= -SNOW_FALL_SPEED, 'snow falls downward along plate -Z');
-  assert.ok(world.stormUniforms.uSnowTravel.value.y < 0, 'update integrates backward snow travel');
-
-  // Lateral flight vector rotates snow velocity accordingly; zero speed relaxes back to calm vertical fall.
-  world.setFlight(1, 0, 0, FOREST_FLY_SPEED);
-  world.update(0.05);
-  assert.ok(world.stormUniforms.uSnowVel.value.x < -SNOW_FLY_SPEED * 0.9, 'lateral flight vector redirects snow headwind');
-  world.setFlight(0, 1, 0, 0);
-  world.update(0.05);
-  assert.equal(world.stormUniforms.uGust.value, 0, 'zero flight speed disables storm gusts');
-  assert.equal(world.stormUniforms.uSnowVel.value.y, 0, 'zero flight speed stops horizontal snow rush');
-  assert.equal(world.stormUniforms.uSnowVel.value.z, -SNOW_FALL_SPEED, 'zero flight speed preserves calm vertical snowfall');
-  world.dispose();
-
-  const treeGeo = createPineTreeGeometry(4, 8, true);
-  const pos = treeGeo.attributes.position;
-  const part = treeGeo.attributes.aTreePart;
-  assert.ok(pos && pos.count > 40, '3D pine tree has multi-tier sculpted vertices');
-  assert.ok(part && part.itemSize === 2, '3D pine tree encodes trunk/foliage and snow profile');
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    const z = pos.getZ(i);
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
-  }
-  assert.ok(minZ < 0 && maxZ === 1, `3D pine spans anchored trunk base (${minZ}) to unit spire tip (${maxZ})`);
-  treeGeo.dispose();
 });

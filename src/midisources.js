@@ -1,100 +1,38 @@
-// Normalisation, provider registry, and fan-out for remote MIDI catalogues.
+// Normalisation and fan-out for remote MIDI catalogues.
 //
 // A provider turns a query into results with a licence, and turns a result into
-// bytes. This module holds the parts that do not touch the network or the DOM:
-// the result shapes, licence labels, file choice, provider selection, timeout
-// wrapper, round-robin interleaving, and deduplication.
-// tests/midisources.test.mjs runs it under `node --test`.
+// bytes. This module holds the parts that do not touch the network: the result
+// shape, the licence labels, the file choice, the timeout wrapper, and the
+// deduplication. tests/midisources.test.mjs runs it under `node --test`.
 
-/** The proxy path that adds CORS and MIDI validation to a third-party download. */
+/** The proxy path that adds CORS to a third-party download. */
 export const PROXY_PATH = '/api/midi';
 
 /** The label shown when a record carries no licence. */
 export const UNKNOWN_LICENSE = 'Licence not stated';
 
 const CC_HOST = /creativecommons\.org\/(licenses\/([a-z-]+)\/(\d\.\d)|publicdomain\/(mark|zero)\/(\d\.\d))/i;
-const CC_SHORT = /^cc[\s-]+([a-z-]+)(?:[\s-]+(\d\.\d))?/i;
-const PD_SHORT = /^(public\s+domain|pd|pd-[a-z0-9-]+|cc0(?:\s+\d\.\d)?)$/i;
-const OPEN_SHORT = /^(gfdl|mit|gpl|lgpl|apache|artistic|fal|free\s+art)/i;
-
-const WIKIMEDIA_FILE_BASE = 'https://commons.wikimedia.org/wiki/';
-
-const providerRegistry = new Map();
-
-/** Register a remote provider by id so result downloads can dispatch cleanly. */
-export function registerProvider(provider) {
-  if (provider?.id) providerRegistry.set(provider.id, provider);
-  return provider;
-}
-
-/** Look up a previously registered provider by id. */
-export function registeredProvider(id) {
-  return providerRegistry.get(id) || null;
-}
 
 /**
- * Strip HTML tags and common entities from metadata strings such as Wikimedia
- * Commons `Artist` and `ObjectName` fields.
- *
- * @param {string | null | undefined} value
- */
-export function stripHtml(value) {
-  return String(value ?? '')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/** Remove a trailing `.mid` or `.midi` extension for display titles. */
-export function stripMidiExtension(name) {
-  return String(name ?? '').replace(/\.midi?$/i, '').trim();
-}
-
-/**
- * Turn a licence URL (and optional short label such as Wikimedia Commons
- * `LicenseShortName`) into a short label the UI can show next to a result.
- * Unrecognised or missing values return the unknown label, so the result still
+ * Turn a licence URL into a short label the UI can show next to a result.
+ * Unrecognised or missing URLs return the unknown label, so the result still
  * shows something honest.
  *
  * @param {string | null | undefined} url
- * @param {string | null | undefined} [fallbackLabel]
  * @returns {{ label: string, url: string | null, known: boolean }}
  */
-export function describeLicense(url, fallbackLabel = '') {
+export function describeLicense(url) {
   const link = String(url ?? '').trim();
-  const match = link ? link.match(CC_HOST) : null;
-  if (match) {
-    if (match[4]) {
-      return { label: `Public domain (${match[5]})`, url: link, known: true };
-    }
-    const code = match[2].toUpperCase();
-    return { label: `CC ${code} ${match[3]}`, url: link, known: true };
-  }
+  if (!link) return { label: UNKNOWN_LICENSE, url: null, known: false };
 
-  const short = stripHtml(fallbackLabel);
-  if (short) {
-    if (PD_SHORT.test(short)) {
-      const label = /^cc0/i.test(short) ? 'Public domain (CC0)' : 'Public domain';
-      return { label, url: link || null, known: true };
-    }
-    const ccMatch = short.match(CC_SHORT);
-    if (ccMatch) {
-      const code = ccMatch[1].toUpperCase();
-      const ver = ccMatch[2] ? ` ${ccMatch[2]}` : '';
-      return { label: `CC ${code}${ver}`, url: link || null, known: true };
-    }
-    if (OPEN_SHORT.test(short)) {
-      return { label: short, url: link || null, known: true };
-    }
-  }
+  const match = link.match(CC_HOST);
+  if (!match) return { label: UNKNOWN_LICENSE, url: link, known: false };
 
-  return { label: UNKNOWN_LICENSE, url: link || null, known: false };
+  if (match[4]) {
+    return { label: `Public domain (${match[5]})`, url: link, known: true };
+  }
+  const code = match[2].toUpperCase();
+  return { label: `CC ${code} ${match[3]}`, url: link, known: true };
 }
 
 /**
@@ -121,7 +59,8 @@ export function creatorName(creator) {
 }
 
 /**
- * Build a canonical result from one Internet Archive search document.
+ * Build a canonical result from one archive search document. The result is
+ * what the UI shows, so every field it needs is filled here.
  *
  * @param {Record<string, unknown>} doc
  * @returns {object | null}
@@ -145,97 +84,9 @@ export function normaliseArchiveDoc(doc) {
   };
 }
 
-/**
- * Build a canonical result from one Wikimedia Commons `generator=search` page
- * with `prop=imageinfo`. Rejects entries without an HTTPS MIDI download URL.
- *
- * @param {Record<string, any>} page
- * @returns {object | null}
- */
-export function normaliseWikimediaPage(page) {
-  const info = Array.isArray(page?.imageinfo) ? page.imageinfo[0] : null;
-  const downloadUrl = String(info?.url ?? '').trim();
-  if (!downloadUrl || !/^https:\/\//i.test(downloadUrl)) return null;
-
-  const mime = String(info?.mime ?? '').toLowerCase();
-  const rawTitle = String(page?.title ?? '').trim();
-  const isMidi = mime === 'audio/midi' || mime === 'audio/x-midi' || /\.midi?$/i.test(downloadUrl) || /\.midi?$/i.test(rawTitle);
-  if (!isMidi) return null;
-
-  const meta = info?.extmetadata ?? {};
-  const fallbackName = stripMidiExtension(rawTitle.replace(/^File:/i, '').replace(/_/g, ' '));
-  const objectName = stripMidiExtension(stripHtml(meta.ObjectName?.value));
-  const title = objectName || fallbackName || 'Untitled MIDI';
-  const composer = stripHtml(meta.Artist?.value);
-  const licence = describeLicense(meta.LicenseUrl?.value, meta.LicenseShortName?.value);
-  const pageKey = page?.pageid != null ? String(page.pageid) : rawTitle || downloadUrl;
-  const sourceUrl = String(info?.descriptionurl ?? '').trim()
-    || (rawTitle ? `${WIKIMEDIA_FILE_BASE}${encodeURIComponent(rawTitle.replace(/\s+/g, '_'))}` : downloadUrl);
-  const size = Number(info?.size);
-
-  return {
-    id: `wikimedia:${pageKey}`,
-    provider: 'wikimedia',
-    source: 'Wikimedia Commons',
-    title,
-    composer,
-    license: licence.label,
-    licenseUrl: licence.url,
-    sourceUrl,
-    downloadUrl,
-    size: Number.isFinite(size) && size > 0 ? size : 0,
-  };
-}
-
 /** The proxy URL for one third-party download. */
 export function proxyUrl(target, base = PROXY_PATH) {
   return `${base}?url=${encodeURIComponent(target)}`;
-}
-
-/**
- * Filter a provider list to the user's selected source ids.
- * Passing `'all'`, null, undefined, or an empty collection returns all providers.
- *
- * @param {object[]} providers
- * @param {'all' | string[] | Set<string> | null | undefined} selectedIds
- */
-export function filterProviders(providers, selectedIds) {
-  const list = [...(providers ?? [])].filter(Boolean);
-  if (!selectedIds || selectedIds === 'all') return list;
-  const set = selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
-  if (!set.size) return list;
-  return list.filter((p) => set.has(p.id));
-}
-
-/** Resolve the provider object responsible for a remote result. */
-export function resolveProvider(providers, result) {
-  const id = result?.provider;
-  if (!id) return null;
-  return (providers ?? []).find((p) => p?.id === id) || registeredProvider(id);
-}
-
-/**
- * Round-robin interleave result buckets from multiple providers so every source
- * surfaces its strongest hits instead of letting the first source fill the cap.
- *
- * @param {object[][]} buckets
- */
-export function interleave(buckets) {
-  const lists = (buckets ?? []).filter((b) => Array.isArray(b) && b.length > 0);
-  const out = [];
-  let row = 0;
-  for (;;) {
-    let added = false;
-    for (const list of lists) {
-      if (row < list.length) {
-        if (list[row]) out.push(list[row]);
-        added = true;
-      }
-    }
-    if (!added) break;
-    row += 1;
-  }
-  return out;
 }
 
 /** How long a provider may take before the fan-out gives up on it. */
@@ -262,10 +113,8 @@ async function withTimeout(provider, query, { limit, timeoutMs }) {
 }
 
 /**
- * Query every active provider at once. One dead provider must not blank the
- * list, so a failure becomes an entry in `errors` and the rest of the results
- * stay. When multiple providers answer, results are interleaved round-robin so
- * each catalogue gets fair representation before the limit applies.
+ * Query every provider at once. One dead provider must not blank the list, so
+ * a failure becomes an entry in `errors` and the rest of the results stay.
  *
  * @param {{ id: string, label: string, search: Function }[]} providers
  * @param {string} query
@@ -280,19 +129,18 @@ export async function searchAll(providers, query, { limit = 12, timeoutMs = DEFA
     providers.map((provider) => withTimeout(provider, trimmed, { limit, timeoutMs })),
   );
 
-  const buckets = [];
+  const results = [];
   const errors = [];
   settled.forEach((outcome, index) => {
     const provider = providers[index];
     if (outcome.status === 'fulfilled') {
-      const list = (outcome.value ?? []).filter(Boolean);
-      if (list.length) buckets.push(list);
+      for (const result of outcome.value ?? []) if (result) results.push(result);
     } else {
       errors.push({ source: provider.label || provider.id, message: String(outcome.reason?.message || outcome.reason) });
     }
   });
 
-  return { results: dedupe(interleave(buckets)).slice(0, limit), errors };
+  return { results: dedupe(results).slice(0, limit), errors };
 }
 
 /** Drop repeated results, keeping the first. */

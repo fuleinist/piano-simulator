@@ -5,12 +5,10 @@ import { OffWorld } from './off.js';
 import { CloudsWorld } from './clouds.js';
 import { OceanWorld } from './ocean.js';
 import { BeachWorld } from './beach.js';
-import { LakeWorld } from './lake.js';
-import { ForestWorld } from './forest.js';
 import { StarsWorld } from './stars.js';
 import { DunesWorld } from './dunes.js';
 import { ImpastoWorld } from './impasto.js';
-import { BlackholeWorld } from './blackhole.js';
+import { SwirlWorld } from './swirl.js';
 import { StageWorld } from './stage.js';
 
 // Ordered id -> WorldClass registry matching BACKDROP_ORDER.
@@ -20,12 +18,10 @@ const WORLD_MAP = {
   clouds: CloudsWorld,
   ocean: OceanWorld,
   beach: BeachWorld,
-  lake: LakeWorld,
-  forest: ForestWorld,
   stars: StarsWorld,
   dunes: DunesWorld,
   impasto: ImpastoWorld,
-  blackhole: BlackholeWorld,
+  swirl: SwirlWorld,
   stage: StageWorld,
 };
 
@@ -53,11 +49,9 @@ export {
   CloudsWorld,
   OceanWorld,
   BeachWorld,
-  LakeWorld,
-  ForestWorld,
   StarsWorld,
   DunesWorld,
   ImpastoWorld,
-  BlackholeWorld,
+  SwirlWorld,
   StageWorld,
 };

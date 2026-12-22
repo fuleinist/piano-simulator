@@ -1,6 +1,6 @@
 # Backdrop Worlds
 
-Every backdrop in Piano Simulator is a self-contained 3D world (plus `off`, the plain fallback plate) built headlessly inside the plate's own coordinate frame (`+X` across the keyboard, `+Y` toward the horizon = world `-Z`, `+Z` up = world `+Y`, origin at `y = -31.0`). Worlds render into an offscreen target in `src/backdrop.js` and composite behind the stage with a 0.6 s cross-fade (`uThemeMix`).
+Every backdrop in Piano Simulator is a self-contained 3D world (plus `off`, the plain fallback plate) built headlessly inside the plate's own coordinate frame (`+X` across the keyboard, `+Y` toward the horizon = world `-Z`, `+Z` up = world `+Y`, origin at `y = -8.5`). Worlds render into an offscreen target in `src/backdrop.js` and composite behind the stage with a 0.6 s cross-fade (`uThemeMix`).
 
 All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come directly from `src/backdroppolicy.js` (`BACKDROPS`, `WORLD_BUDGETS`, `budgetFor(id)`) and `world.budget()`.
 
@@ -12,13 +12,11 @@ All triangle budgets, policy ceilings, MIDI bindings, and fog colours below come
 | `clouds` | `#e8a978` (`0xe8a978`) | `12 / 60,000 / 0` | `8 / 41,112 / 0` | `6 / 6,808 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
 | `ocean` | `#5c759a` (`0x5c759a`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
 | `beach` | `#b8dce8` (`0xb8dce8`) | `10 / 80,000 / 0` | `3 / 66,040 / 0` | `3 / 14,040 / 0` | `uEnergy`, `uKeyTexture` |
-| `lake` | `#edb78a` (`0xedb78a`) | `10 / 80,000 / 0` | `4 / 53,080 / 0` | `4 / 11,864 / 0` | None |
-| `forest` | `#c6d4e4` (`0xc6d4e4`) | `12 / 100,000 / 1,024` | `6 / 88,320 / 1,024` | `6 / 23,296 / 512` | None |
 | `stars` | `#040712` (`0x040712`) | `20 / 40,000 / 0` | `8 / 12,872 / 0` | `4 / 4,752 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
 | `dunes` | `#dca972` (`0xdca972`) | `40 / 120,000 / 1,024` | `4 / 82,264 / 512` | `4 / 21,752 / 256` | `uEnergy`, `uKeyTexture` |
-| `impasto` | `#0b1f48` (`0x0b1f48`) | `30 / 100,000 / 0` | `9 / 88,576 / 0` | `6 / 7,060 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
-| `blackhole` | `#04050c` (`0x04050c`) | `16 / 40,000 / 0` | `9 / 17,548 / 0` | `6 / 3,764 / 0` | None |
-| `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 16,208 / 256` | `8 / 5,848 / 128` | `uEnergy`, `uKeyTexture` |
+| `impasto` | `#242228` (`0x242228`) | `30 / 100,000 / 0` | `8 / 37,000 / 0` | `5 / 6,256 / 0` | `uEnergy`, `uPitchBalance`, `uKeyTexture` |
+| `swirl` | `#050816` (`0x050816`) | `20 / 80,000 / 0` | `13 / 55,936 / 0` | `6 / 9,216 / 0` | `uEnergy`, `uSustain`, `uKeyTexture` |
+| `stage` | `#3b3f4a` (`0x3b3f4a`) | `25 / 60,000 / 512` | `8 / 15,860 / 256` | `8 / 5,500 / 128` | `uEnergy`, `uKeyTexture` |
 
 ---
 
@@ -79,42 +77,14 @@ A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand
 
 ---
 
-## Lake (`lake`)
-
-A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mountain ridge (`MOUNTAIN_HEIGHT = 52`). Perspective-projected altocumulus and lenticular clouds sweep across a cobalt-to-apricot sky dome and reflect 1:1 across shallow water animated by live capillary ripples, framed by sculpted wet salt-crust flats in the foreground.
-
-- **Objects drawn**: Inverted golden-hour sky dome (`lake:sky`), low starburst sun disc (`lake:sun`), panoramic distant mountain silhouette ring (`lake:mountains`), and graded reflective lake / salt-flat surface (`lake:surface`; scales segments across tiers 0 / 1 / 2).
-- **Policy ceiling (`budgetFor('lake')`)**: 10 objects, 80,000 triangles, 0 particles.
-- **Measured budget**: Tier 0 — 4 objects, 53,080 triangles, 0 particles; Tier 2 — 4 objects, 11,864 triangles, 0 particles.
-- **MIDI signals**: None (pure continuous ambient animation).
-- **Fog colour**: `#edb78a` (`0xedb78a`).
-- **Shader cost**: 3 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
-
-![Lake backdrop at perform preset](screenshots/backdrops/lake.png)
-
----
-
-## Forest (`forest`)
-
-A winter twilight 3D pine-forest fly-through where undulating snow terrain, two instanced layers of procedural multi-tier scalloped snow-laden evergreens, and a flight-coupled snowstorm scroll continuously backward beneath the piano (`plate -Y` / world `+Z`). A low-frequency gust envelope (`0.15–0.3 Hz`) modulates snow speed, lateral crosswind, flake size, opacity, and view-space velocity-aligned billboard streak length driven by the flight direction uniform (`uFlightDir` / `uFlightSpeed`), settling into gentle bokeh snowfall during calm lulls.
-
-- **Objects drawn**: Pastel twilight winter sky dome (`forest:sky`), veiled winter glow disc (`forest:sun`), scrolling undulating snow ground (`forest:ground`), hero/mid-ground instanced 3D pines (`forest:trees:near`), distant misty flanking pines (`forest:trees:far`), and instanced velocity-aligned snowstorm layer (`forest:snow`; scales 1,024 / 768 / 512 particles across tiers 0 / 1 / 2).
-- **Policy ceiling (`budgetFor('forest')`)**: 12 objects, 100,000 triangles, 1,024 particles.
-- **Measured budget**: Tier 0 — 6 objects, 88,320 triangles, 1,024 particles; Tier 2 — 6 objects, 23,296 triangles, 512 particles.
-- **MIDI signals**: None (pure continuous ambient animation).
-- **Fog colour**: `#c6d4e4` (`0xc6d4e4`).
-- **Shader cost**: 2 `fbm`, 2 `vnoise`, 0 loops, 0 texture samples.
-
----
-
 ## Stars (`stars`)
 
-A rotating 3D night cosmos turning at `starsSpinRate()`, pairing concentric parallax star shells with a narrowed blue-indigo and amber tilted Milky Way ribbon, subtle indigo-violet nebula layers, thinned horizon dust, and a single silver-blue moon.
+A rotating 3D night cosmos turning at `starsSpinRate()`, pairing concentric parallax star shells with a warm tilted Milky Way ribbon, soft nebula billboards, a warm horizon dust band, and an anchored celestial glow behind the sheet panel.
 
-- **Objects drawn**: Inverted night sky dome (`stars:sky`), 3 subtle nebula billboards (`stars:nebula:upper-core`, `upper-warm`, `lower-band`; dropped at tier 2), 1 instanced Milky Way billboard ribbon (`stars:milkyway`), and 3 concentric instanced star shells (`stars:shell:near`, `mid`, `far`; `far` dropped at tier 2).
+- **Objects drawn**: Inverted night sky dome (`stars:sky`), 3 warm nebula billboards (`stars:nebula:upper-core`, `upper-warm`, `lower-band`; dropped at tier 2), 1 instanced Milky Way billboard ribbon (`stars:milkyway`), and 3 concentric instanced star shells (`stars:shell:near`, `mid`, `far`; `far` dropped at tier 2).
 - **Policy ceiling (`budgetFor('stars')`)**: 20 objects, 40,000 triangles, 0 particles.
 - **Measured budget**: Tier 0 — 8 objects, 12,872 triangles, 0 particles; Tier 2 — 4 objects, 4,752 triangles, 0 particles.
-- **MIDI signals**: `uEnergy`, `uSustain`, `uKeyTexture` (wired in the shader and pinned neutral by `MidiBus` during idle continuous ambient animation).
+- **MIDI signals**: `uEnergy` (lifts star brightness and horizon key bloom), `uSustain` (deepens twinkle and swells nebula/Milky Way glow), `uKeyTexture` (adds a cool-silver bloom along the horizon above sounding keys).
 - **Fog colour**: `#040712` (`0x040712`).
 
 ![Stars backdrop at perform preset](screenshots/backdrops/stars.png)
@@ -137,43 +107,39 @@ A late-afternoon 3D desert heightfield sculpted by two octaves of asymmetric rid
 
 ## Impasto (`impasto`)
 
-A dynamic 3D Van Gogh *Starry Night* oil painting built in pure Three.js WebGPU/TSL: a deep Prussian and ultramarine painted sky dome, sculpted 3D oil-paint underpainting and twin-vortex relief slabs (spanning both a concave panoramic canvas behind the piano and a swirling ground canvas beneath it), and thousands of GPU-advected curved 3D instanced impasto brushstrokes flowing along interlocking spirals, sweeping horizon waves, and concentric orbiting golden-yellow celestial star halos with bristle-groove relief and woven linen canvas grain.
+A 3D oil-paint gallery composed of depth-staggered non-rectangular sculpted paint slabs with vertex-stage brush relief, domain-warped FBM heavy-brush marbling, carved anisotropic grooves, and sharp gallery-light specular ridges.
 
-- **Objects drawn**: Starry Night painted sky dome (`impasto:sky`), 5 sculpted organic oil-paint slabs (`impasto:slab:ground`, `backdrop`, `vortex-main`, `vortex-sub`, `orb-halo`; reduced to 2 slabs at tier 2), and 3 instanced 3D curved brushstroke ribbon layers (`impasto:strokes:sky-swirl`, `ground-swirl`, `orb`; stroke counts and ribbon subdivisions scale across tiers 0 / 1 / 2).
+- **Objects drawn**: Inverted dark gallery dome (`impasto:sky`) and 7 sculpted organic paint slabs (`impasto:slab:ground`, `deep-indigo`, `mid-ochre`, `near-umber`, `crest-sienna`, plus two pitched upper slabs `upper-indigo` and `upper-ochre` above the horizon; reduced to 4 slabs at half segment resolution at tier 2).
 - **Policy ceiling (`budgetFor('impasto')`)**: 30 objects, 100,000 triangles, 0 particles.
-- **Measured budget**: Tier 0 — 9 objects, 88,576 triangles, 0 particles; Tier 2 — 6 objects, 7,060 triangles, 0 particles.
-- **MIDI signals**: `uEnergy`, `uPitchBalance`, `uKeyTexture` (pinned neutral by `MidiBus` for continuous ambient oil-paint animation).
-- **Fog colour**: `#0b1f48` (`0x0b1f48`).
+- **Measured budget**: Tier 0 — 8 objects, 37,000 triangles, 0 particles; Tier 2 — 5 objects, 6,256 triangles, 0 particles.
+- **MIDI signals**: `uEnergy` (drives vertex brush relief height and specular ridge contrast), `uPitchBalance` (shifts pigment temperature from warm burnt sienna/ochre in the bass to cool Prussian indigo in the treble), `uKeyTexture` (warms paint slabs above sounding keys).
+- **Fog colour**: `#242228` (`0x242228`).
 
 ![Impasto backdrop at perform preset](screenshots/backdrops/impasto.png)
 
 ---
 
-## Blackhole (`blackhole`)
+## Swirl (`swirl`)
 
-A 3D relativistic black hole world adapted from [`ibra-kdbra/black-hole`](https://github.com/ibra-kdbra/black-hole) (MIT License) into procedural Three.js r187 TSL node materials. Features a depth-written Schwarzschild event-horizon shadow with a simmering Fresnel rim, a shimmering photon ring and Einstein halo, gravitationally lensed upper/lower accretion arches, a tilted Keplerian + Kerr frame-dragging accretion disc with unwound two-phase flow-map advection, relativistic Doppler beaming, gravitational redshift, and an orbiting hot-spot flare, plus subtle synchrotron polar jets and Planckian blackbody star shells.
+A nocturnal field of depth-staggered 3D conical helical spiral coils in soft lavender and periwinkle with warm dusty-rose accents, using real hardware depth occlusion (`depthWrite: true`) so near turns overlap deeper receding turns before dissolving into midnight fog.
 
-- **Objects drawn**: Deep-space cosmic dome (`blackhole:sky`), opaque event-horizon shadow sphere (`blackhole:shadow`), shimmering photon ring (`blackhole:photonRing`), gravitational-lensing arches (`blackhole:lensArch`), relativistic accretion disc (`blackhole:disc`), north/south synchrotron polar jets (`blackhole:jet:north`, `blackhole:jet:south`; dropped at tier 2), and two Planckian blackbody starfield shells (`blackhole:stars:near`, `blackhole:stars:far`; `far` dropped at tier 2).
-- **Policy ceiling (`budgetFor('blackhole')`)**: 16 objects, 40,000 triangles, 0 particles.
-- **Measured budget**: Tier 0 — 9 objects, 17,548 triangles, 0 particles; Tier 2 — 6 objects, 3,764 triangles, 0 particles.
-- **MIDI signals**: None (pure continuous ambient animation).
-- **Fog colour**: `#04050c` (`0x04050c`).
-- **Shader cost**: 3 `fbm`, 3 `vnoise`, 0 loops, 0 texture samples.
-- **Scale and framing**: built at 260x the base radii (shadow radius 5,200 u) with the stage 260x further from the hole (standoff 32,500 u) and framed at `BH_X = -5,000`, `BH_Z = -5,800` so the full sphere and ring fit Front, Perform, and Side; the backdrop pass raises the camera far plane to 81,800 via `renderFar` (restored to 800 before the stage draws).
-- **Animated ring**: orbital phase runs on `uTime * BH_SCALE * ORBIT_TEMPO` so Keplerian rotation stays visible at any scale; the ISCO rim carries an orbiting bright clump and the photon ring / lensed arches carry orbiting hot-spot knots (28 s period) with matching bloom.
-- **Attribution**: Visual design and relativistic shader architecture adapted from [ibra-kdbra/black-hole](https://github.com/ibra-kdbra/black-hole) (MIT License).
+- **Objects drawn**: Starry nocturnal sky dome (`swirl:sky`) and 12 staggered multi-turn 3D spiral coil tubes (`swirl:tube:fg-left/center/right`, `mid-left/center/right`, `back-left/center/right`, `far-left/center/right`; reduced to 5 lower-resolution coils at tier 2).
+- **Policy ceiling (`budgetFor('swirl')`)**: 20 objects, 80,000 triangles, 0 particles.
+- **Measured budget**: Tier 0 — 13 objects, 55,936 triangles, 0 particles; Tier 2 — 6 objects, 9,216 triangles, 0 particles.
+- **MIDI signals**: `uEnergy` (tightens helical twist and inward funnel pull), `uSustain` (widens and softens glowing lavender filaments), `uKeyTexture` (adds a warm rose-gold / periwinkle glow band above sounding keys).
+- **Fog colour**: `#050816` (`0x050816`).
 
-![Blackhole backdrop at front preset](screenshots/backdrops/blackhole.png)
+![Swirl backdrop at perform preset](screenshots/backdrops/swirl.png)
 
 ---
 
 ## Stage (`stage`)
 
-An enclosed dark concert hall featuring a brushed reflective stage floor with six distinct elliptical spotlight pools, a smooth curved cyclorama fading seamlessly into `#3b3f4a` fog, a slim overhead truss rig raised to `LAMP_Z = 58.0` (world `Y = +27.0`) with six angled spotlight cans and emissive lenses, six discrete Fresnel-rimmed additive volumetric beam cones clipped flush into the floor, and drifting low floor haze.
+An enclosed dark concert hall featuring a brushed reflective stage floor with six distinct elliptical spotlight pools, dark architectural back and side walls, a slim overhead truss rig with six angled spotlight cans and emissive lenses, six discrete Fresnel-rimmed additive volumetric beam cones clipped flush into the floor, and drifting low floor haze.
 
-- **Objects drawn**: Dark hall dome (`stage:sky`), curved cyclorama (`stage:walls`), slim overhead truss (`stage:truss` at `LAMP_Z = 58.0`, world `Y = +27.0`), brushed reflective floor (`stage:floor`; halves segments at tier 2), 6 lamp housings (`stage:lamps`), 6 emissive lenses (`stage:lenses`), 6 volumetric beam cones (`stage:beams`; drops outer 2 spotlights at tier 2), and 256 floor haze billboard puffs (`stage:haze`; halves to 128 at tier 2).
+- **Objects drawn**: Dark hall dome (`stage:sky`), 3 acoustic back/side walls (`stage:walls`), slim overhead truss (`stage:truss`), brushed reflective floor (`stage:floor`; halves segments at tier 2), 6 lamp housings (`stage:lamps`), 6 emissive lenses (`stage:lenses`), 6 volumetric beam cones (`stage:beams`; drops outer 2 spotlights at tier 2), and 256 floor haze billboard puffs (`stage:haze`; halves to 128 at tier 2).
 - **Policy ceiling (`budgetFor('stage')`)**: 25 objects, 60,000 triangles, 512 particles.
-- **Measured budget**: Tier 0 — 8 objects, 16,208 triangles, 256 particles; Tier 2 — 8 objects, 5,848 triangles, 128 particles.
+- **Measured budget**: Tier 0 — 8 objects, 15,860 triangles, 256 particles; Tier 2 — 8 objects, 5,500 triangles, 128 particles.
 - **MIDI signals**: `uEnergy` (lifts overall beam intensity, floor pool brightness, and floor haze height), `uKeyTexture` (brightens and narrows the spotlight shaft and floor pool in each active key's column).
 - **Fog colour**: `#3b3f4a` (`0x3b3f4a`).
 
@@ -181,6 +147,6 @@ An enclosed dark concert hall featuring a brushed reflective stage floor with si
 
 ### Selective Bloom (`?bloom=1`)
 
-Enabling opt-in selective bloom via `?bloom=1` or `window.__piano.scene.postfx.enable('bloom')` runs a tier-scaled MRT `bloomEmissive` pass over the backdrop world so bright world elements (such as the six spotlight lenses and upper shafts on `stage`, ocean sun glitter, the *Starry Night* celestial orb on `impasto`, blackhole photon ring and inner accretion rim, and star glow) bloom before the ACES tone fit, while the piano, hands, keys, sheet panel, and UI remain crisp and unbloomed.
+Enabling opt-in selective bloom via `?bloom=1` or `window.__piano.scene.postfx.enable('bloom')` runs a half-resolution MRT `bloomEmissive` pass over the backdrop world so bright world elements (such as the six spotlight lenses and upper shafts on `stage`, ocean sun glitter, swirl rings, and star glow) bloom before the ACES tone fit, while the piano, hands, keys, sheet panel, and UI remain crisp and unbloomed.
 
 ![Stage backdrop with selective bloom enabled](screenshots/backdrops/bloom-on.png)

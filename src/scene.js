@@ -7,10 +7,9 @@ import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
-import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize } from './backdroppolicy.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
-import { KEYBOARD_SHADOW_FRUSTUM } from './handmaterialpolicy.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
 // camera directly above its target, so the keys read at their real width and
@@ -187,19 +186,8 @@ export class Scene {
 
   _environment() {
     const pmrem = new PMREMGenerator(this.renderer);
-    const envScene = new RoomEnvironment();
-    // Soften RoomEnvironment's bright emissive light panels so glossy piano surfaces
-    // (especially the tilted music desk) receive smooth studio fill without white glare.
-    envScene.traverse((obj) => {
-      if (!obj.isMesh || !obj.material) return;
-      const mat = obj.material;
-      if (mat.emissive && mat.emissive.r + mat.emissive.g + mat.emissive.b > 0) {
-        mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * 0.32;
-      }
-    });
-    this.scene.environment = pmrem.fromScene(envScene, 0.16).texture;
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.55;
-    envScene.dispose();
     pmrem.dispose();
   }
 
@@ -210,20 +198,15 @@ export class Scene {
     const key = new THREE.DirectionalLight(0xfff0da, 2.4);
     key.position.set(20, 44, 26);
     key.castShadow = true;
-    key.shadow.mapSize.set(KEYBOARD_SHADOW_FRUSTUM.mapSize, KEYBOARD_SHADOW_FRUSTUM.mapSize);
+    key.shadow.mapSize.set(2048, 2048);
     const c = key.shadow.camera;
-    c.left = KEYBOARD_SHADOW_FRUSTUM.left;
-    c.right = KEYBOARD_SHADOW_FRUSTUM.right;
-    c.top = KEYBOARD_SHADOW_FRUSTUM.top;
-    c.bottom = KEYBOARD_SHADOW_FRUSTUM.bottom;
-    c.near = KEYBOARD_SHADOW_FRUSTUM.near;
-    c.far = KEYBOARD_SHADOW_FRUSTUM.far;
-    key.shadow.bias = KEYBOARD_SHADOW_FRUSTUM.bias;
-    key.shadow.normalBias = KEYBOARD_SHADOW_FRUSTUM.normalBias;
-    key.shadow.radius = KEYBOARD_SHADOW_FRUSTUM.radius;
+    c.left = -85; c.right = 85; c.top = 85; c.bottom = -85; c.near = 1; c.far = 260;
+    key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.02;
+    key.shadow.radius = 4;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0x5f7dff, 0.6);
+    const rim = new THREE.DirectionalLight(0x5f7dff, 0.9);
     rim.position.set(-24, 18, -34);
     this.scene.add(rim);
 
@@ -235,10 +218,9 @@ export class Scene {
   }
 
   _floor() {
-    const side = plateSize(cameraFar());
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(side, side),
-      new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.88, metalness: 0.04 })
+      new THREE.PlaneGeometry(640, 640),
+      new THREE.MeshStandardMaterial({ color: 0x0a0d15, roughness: 0.55, metalness: 0.25 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = PLATE_Y;
@@ -466,9 +448,8 @@ export class Scene {
     // camera's own distance from the keys, and is untouched at the default
     // view distance.
     const pull = Math.max(1, this.camera.position.distanceTo(this.controls.target) / FOG_REFERENCE);
-    const fogScale = this.backdrop && this.backdrop.id === 'off' ? 0.72 : 1.0;
-    this.scene.fog.near = FOG_NEAR * pull * fogScale;
-    this.scene.fog.far = FOG_FAR * pull * fogScale;
+    this.scene.fog.near = FOG_NEAR * pull;
+    this.scene.fog.far = FOG_FAR * pull;
 
     // A gesture owns the camera while it runs.
     if (this._dragging) {

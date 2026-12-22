@@ -1,15 +1,13 @@
 // The sheet-music overlay: a white paper band over the stage that scrolls the
-// piece past a fixed marker. Supports both 五线谱 (grand staff) and 简谱
-// (movable-do numbered notation), reading the layout from src/score.js and
-// building only the blocks near the marker so a long piece keeps a small DOM.
+// piece past a fixed marker. It reads the layout from src/score.js and builds
+// only the blocks near the marker, so a long piece keeps a small DOM.
 //
 // The paper is an HTML overlay, not part of the WebGL scene. A recording
 // captures the canvas only, so the view hides the paper while a capture runs.
 
 import {
-  BASS, BEAM_SPACE, BEAM_THICK, DEFAULT_SCORE_MODE, HEAD_RX, HEAD_RY, OPEN_RX,
-  SCORE_MODES, SCORE_MODE_LABELS, TREBLE, isValidScoreMode, keyAt, keyLabelOf,
-  keyMarkSteps, layoutJianpu, layoutScore, normaliseScoreMode, signatureAt,
+  BASS, BEAM_SPACE, BEAM_THICK, HEAD_RX, HEAD_RY, OPEN_RX, TREBLE, keyAt, keyMarkSteps,
+  layoutScore, signatureAt,
 } from './score.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -24,7 +22,6 @@ const CLEF_FONT = '"Bravura", "Segoe UI Symbol", "Noto Music", serif';
 const ACC_FONT = '"Segoe UI Symbol", serif';
 const FLAG_LEN = 1.5; // flag length, in line gaps
 const SIG_FONT = '"Segoe UI Symbol", "Noto Music", serif';
-const JP_FONT = 'system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif';
 // A printed key signature packs its marks far tighter than a line gap, and each
 // mark is tall and narrow. The view squeezes the glyph to reach that shape.
 const KEY_GAP = 0.78; // mark pitch: twice the old mark, and the same air between two
@@ -34,35 +31,6 @@ const BRACKET = 5; // the system line, in px from the right edge of the gutter
 // A sign from the layout reads as its music glyph: a sharp, a flat, a natural.
 const ACC_GLYPH = { '#': '\u266F', b: '\u266D', n: '\u266E' };
 const signGlyph = (sign) => ACC_GLYPH[sign] || sign;
-
-const SCORE_MODE_STYLE_ID = 'score-mode-styles';
-
-function ensureScoreModeStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(SCORE_MODE_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = SCORE_MODE_STYLE_ID;
-  style.textContent = [
-    '.score-mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 2px 0 8px 20px; }',
-    '.score-mode-row .btn.small { padding: 5px 6px; font-size: 12px; }',
-    '.sc-jp-divider { stroke: #cdd3dd; stroke-width: 1; stroke-dasharray: 4 4; }',
-    '.sc-jp-guide { stroke: rgba(205, 211, 221, 0.45); stroke-width: 1; }',
-    '.sc-jp-key { fill: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif; font-weight: 700; }',
-    '.sc-jp-hand { fill: #667085; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 600; }',
-    '.sc-jp-sig-bar { stroke: var(--ink); stroke-width: 1.4; }',
-    '.sc-jp-digit { fill: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif; font-weight: 700; font-variant-numeric: tabular-nums; }',
-    '.sc-jp-acc { fill: var(--ink); font-family: "Segoe UI Symbol", serif; font-weight: 600; }',
-    '.sc-jp-oct { fill: var(--ink); }',
-    '.sc-jp-aug { fill: var(--ink); }',
-    '.sc-jp-dash { stroke: var(--ink); stroke-width: 1.7; stroke-linecap: round; }',
-    '.sc-jp-line { stroke: var(--ink); stroke-width: 1.6; stroke-linecap: butt; }',
-    '.sc-jp-rest { fill: #525c6e; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 600; }',
-    '.sc-jp-head.on .sc-jp-digit, .sc-jp-head.on .sc-jp-acc, .sc-jp-head.on .sc-jp-oct { fill: var(--note); }',
-    '.sc-jp-note.on .sc-jp-aug { fill: var(--note); }',
-    '.sc-jp-note.on .sc-jp-dash, .sc-jp-note.on .sc-jp-line { stroke: var(--note); }',
-  ].join('\n');
-  document.head.appendChild(style);
-}
 
 /** The flag that hangs from the stem of an eighth or a sixteenth note. */
 function flagPath(stem, gap, index) {
@@ -134,26 +102,19 @@ function centredBaseline(char, size, family, target, host) {
 }
 
 export class ScoreView {
-  constructor({ root, svg, mode = DEFAULT_SCORE_MODE } = {}) {
+  constructor({ root, svg }) {
     this.root = root;
     this.svg = svg;
-    this.mode = normaliseScoreMode(mode);
     this.notes = [];
     this.bars = [];
     this.meta = {};
     this.layout = null;
     this.chunks = new Map();
     this.buckets = new Map();
-    this.marks = new Map();
     this.visible = false;
     this.recording = false;
     this.time = 0;
     this.paintedAt = NaN;
-    this.modeBar = null;
-    this.jpKeyNode = null;
-    this.jpSigNodes = null;
-
-    this._mountModeSwitcher();
   }
 
   /** Take a new piece. `bars` holds the bar-line times in seconds. */
@@ -167,39 +128,9 @@ export class ScoreView {
     if (this.visible) this._build();
   }
 
-  /** Switch between `'staff'` (五线谱) and `'jianpu'` (简谱). */
-  setMode(mode) {
-    if (!isValidScoreMode(mode)) return this.mode;
-    if (mode === this.mode) {
-      this._syncModeButtons();
-      return this.mode;
-    }
-    this.mode = mode;
-    this._syncModeButtons();
-    if (this.root?.dataset) this.root.dataset.mode = mode;
-    this.layout = null;
-    this.paintedAt = NaN;
-    if (this.visible) {
-      this._build();
-    } else if (this.svg) {
-      this._clear();
-    }
-    return this.mode;
-  }
-
-  /** Current sheet notation mode (`'staff'` or `'jianpu'`). */
-  getMode() {
-    return this.mode;
-  }
-
-  /** Toggle between 五线谱 (`'staff'`) and 简谱 (`'jianpu'`). */
-  toggleMode() {
-    return this.setMode(this.mode === 'jianpu' ? 'staff' : 'jianpu');
-  }
-
   setVisible(on) {
     this.visible = Boolean(on);
-    if (this.root) this.root.hidden = !this.visible || this.recording;
+    this.root.hidden = !this.visible || this.recording;
     if (this.visible) {
       if (!this.layout) this._build();
       this.paintedAt = NaN;
@@ -210,7 +141,7 @@ export class ScoreView {
   /** A recording captures the canvas, so the paper must not claim to be in it. */
   setRecording(on) {
     this.recording = Boolean(on);
-    if (this.root) this.root.hidden = !this.visible || this.recording;
+    this.root.hidden = !this.visible || this.recording;
   }
 
   resize() {
@@ -232,65 +163,13 @@ export class ScoreView {
     this._paint(time);
   }
 
-  // --- Mode Switcher UI --------------------------------------------------
-
-  _mountModeSwitcher() {
-    if (typeof document === 'undefined') return;
-    ensureScoreModeStyles();
-    if (this.root?.dataset) this.root.dataset.mode = this.mode;
-
-    const existing = document.querySelector('.score-mode-row[data-score-modes]');
-    if (existing) {
-      this.modeBar = existing;
-      this._syncModeButtons();
-      return;
-    }
-    const anchor = document.getElementById('scoreToggle');
-    const hostRow = anchor && anchor.closest ? anchor.closest('label') : null;
-    if (!hostRow || !hostRow.parentElement) return;
-
-    const bar = document.createElement('div');
-    bar.className = 'score-mode-row';
-    bar.dataset.scoreModes = 'true';
-    bar.setAttribute('role', 'group');
-    bar.setAttribute('aria-label', 'Sheet notation style');
-
-    for (const id of SCORE_MODES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn small';
-      btn.dataset.scoreMode = id;
-      btn.textContent = SCORE_MODE_LABELS[id];
-      bar.appendChild(btn);
-    }
-
-    bar.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-score-mode]');
-      if (!btn) return;
-      this.setMode(btn.dataset.scoreMode);
-    });
-
-    hostRow.after(bar);
-    this.modeBar = bar;
-    this._syncModeButtons();
-  }
-
-  _syncModeButtons() {
-    if (!this.modeBar) return;
-    for (const btn of this.modeBar.querySelectorAll('button[data-score-mode]')) {
-      const active = btn.dataset.scoreMode === this.mode;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    }
-  }
-
   // --- Build -------------------------------------------------------------
 
   _clear() {
     for (const chunk of this.chunks.values()) chunk.g.remove();
     this.chunks.clear();
     this.buckets.clear();
-    if (this.svg) this.svg.replaceChildren();
+    this.svg.replaceChildren();
     this.world = null;
     this.clip = null;
     this.gutter = null;
@@ -301,17 +180,14 @@ export class ScoreView {
     this.sigKey = null;
     this.keyNodes = null;
     this.keyKey = null;
-    this.jpKeyNode = null;
-    this.jpSigNodes = null;
   }
 
   _build() {
-    if (!this.svg || !this.root) return;
     const width = Math.max(260, Math.round(this.root.clientWidth || window.innerWidth * 0.7));
     // The band is the first thing the eye needs, so it takes a third of the
     // window. The camera sits lower, so a taller band stays clear of the keys.
     const maxHeight = Math.min(280, Math.max(120, window.innerHeight * 0.38));
-    const opts = {
+    const layout = layoutScore(this.notes, {
       bars: this.bars,
       width,
       maxHeight,
@@ -319,10 +195,7 @@ export class ScoreView {
       ppq: this.meta.ppq || 480,
       timeSignatures: this.meta.timeSignatures || [],
       keySignatures: this.meta.keySignatures || [],
-    };
-    const layout = this.mode === 'jianpu'
-      ? layoutJianpu(this.notes, opts)
-      : layoutScore(this.notes, opts);
+    });
     this.layout = layout;
     this._clear();
 
@@ -359,18 +232,14 @@ export class ScoreView {
     defs.appendChild(fade);
     this.svg.appendChild(defs);
 
-    if (this.mode === 'jianpu') this._drawJianpuGuides();
-    else this._drawStaves();
-
+    this._drawStaves();
     this.world = SVG('g', { class: 'sc-world' });
     // The clip belongs to a group with no transform of its own, so the clip
     // rectangle stays on the paper while the note layer moves under it.
     this.clip = SVG('g', { class: 'sc-window', 'clip-path': 'url(#sc-clip)' });
     this.clip.appendChild(this.world);
     this.svg.appendChild(this.clip);
-
-    if (this.mode === 'jianpu') this._drawJianpuGutter();
-    else this._drawGutter();
+    this._drawGutter();
     this._drawNeedle();
 
     this.paintedAt = NaN;
@@ -383,11 +252,6 @@ export class ScoreView {
    */
   _layoutGutter() {
     const { gap } = this.layout;
-    if (this.mode === 'jianpu') {
-      this.gutterWidth = 86;
-      this.marginX = Math.round(this.gutterWidth - BRACKET);
-      return;
-    }
     // Room for a clef, the key signature and a time signature, so none of them
     // covers a scrolling note. The widest signature of the piece sets the room.
     const signs = Math.max(0, ...this.layout.keys.map((key) => Math.abs(key.accidentals)));
@@ -469,81 +333,6 @@ export class ScoreView {
     this.svg.appendChild(this.gutter);
   }
 
-  /** The Jianpu gutter: `1 = <Key>`, fraction time signature, RH/LH labels, and bracket. */
-  _drawJianpuGutter() {
-    const layout = this.layout;
-    const { height, rows } = layout;
-    const width = this.gutterWidth;
-
-    this.gutter = SVG('g', { class: 'sc-gutter' });
-    this.gutter.appendChild(
-      SVG('rect', { x: 0, y: 0, width, height, fill: 'url(#sc-gutter)' }),
-    );
-
-    const keyY = rows.trebleTopY + 14;
-    this.jpKeyNode = SVG('text', {
-      class: 'sc-jp-key',
-      x: 12,
-      y: keyY,
-      'font-size': 13,
-      'text-anchor': 'start',
-    });
-    this.gutter.appendChild(this.jpKeyNode);
-    this.keyKey = null;
-    this._showKey(null);
-
-    const sigX = 36;
-    const sigMidY = rows.dividerY;
-    const topNode = SVG('text', {
-      class: 'sc-sig', x: sigX, y: sigMidY - 5,
-      'font-size': 13, 'text-anchor': 'middle',
-    });
-    const barNode = SVG('line', {
-      class: 'sc-jp-sig-bar', x1: sigX - 8, x2: sigX + 8, y1: sigMidY, y2: sigMidY,
-    });
-    const botNode = SVG('text', {
-      class: 'sc-sig', x: sigX, y: sigMidY + 13,
-      'font-size': 13, 'text-anchor': 'middle',
-    });
-    this.gutter.append(topNode, barNode, botNode);
-    this.jpSigNodes = { top: topNode, bottom: botNode };
-    this.sigKey = null;
-    this._showSignature(null);
-
-    for (const [label, y] of [['RH', rows.trebleMidY + 4], ['LH', rows.bassMidY + 4]]) {
-      const tag = SVG('text', {
-        class: 'sc-jp-hand', x: width - 22, y,
-        'font-size': 10, 'text-anchor': 'middle',
-      });
-      tag.textContent = label;
-      this.gutter.appendChild(tag);
-    }
-
-    const top = rows.trebleTopY + 4;
-    const bottom = rows.bassBottomY - 4;
-    this.gutter.appendChild(SVG('path', {
-      class: 'sc-bracket',
-      d: `M ${width - BRACKET} ${top} h -4 v ${bottom - top} h 4`,
-    }));
-    this.svg.appendChild(this.gutter);
-  }
-
-  /** Horizontal row guides for Jianpu mode (RH upper row, LH lower row). */
-  _drawJianpuGuides() {
-    const { width, rows } = this.layout;
-    this.staves = SVG('g', { class: 'sc-staves' });
-    this.staves.appendChild(SVG('line', {
-      class: 'sc-jp-divider', x1: 0, x2: width, y1: rows.dividerY, y2: rows.dividerY,
-    }));
-    this.staves.appendChild(SVG('line', {
-      class: 'sc-jp-guide', x1: 0, x2: width, y1: rows.trebleMidY, y2: rows.trebleMidY,
-    }));
-    this.staves.appendChild(SVG('line', {
-      class: 'sc-jp-guide', x1: 0, x2: width, y1: rows.bassMidY, y2: rows.bassMidY,
-    }));
-    this.svg.appendChild(this.staves);
-  }
-
   /** The y of a step on a staff, in paper coordinates. */
   _yOf(step, staff) {
     const { gap, staves } = this.layout;
@@ -554,17 +343,10 @@ export class ScoreView {
   /** Write the marks of the key in force at a time into the gutter. */
   _showKey(time) {
     const keys = this.layout ? this.layout.keys : [];
-    if (!keys.length) return;
+    if (!keys.length || !this.keyNodes) return;
     const key = time === null ? keys[0] : keyAt(keys, time);
     if (!key || this.keyKey === key.accidentals) return;
     this.keyKey = key.accidentals;
-
-    if (this.mode === 'jianpu') {
-      if (this.jpKeyNode) this.jpKeyNode.textContent = `1=${keyLabelOf(key.accidentals)}`;
-      return;
-    }
-
-    if (!this.keyNodes) return;
     // A mark keeps the height of a note accidental and narrows across, so five
     // of them fit in fewer than two line gaps.
     const size = this.layout.gap * KEY_SIZE;
@@ -595,15 +377,6 @@ export class ScoreView {
     const key = `${sig.beats}/${sig.unit}`;
     if (this.sigKey === key) return;
     this.sigKey = key;
-
-    if (this.mode === 'jianpu') {
-      if (this.jpSigNodes) {
-        this.jpSigNodes.top.textContent = String(sig.beats);
-        this.jpSigNodes.bottom.textContent = String(sig.unit);
-      }
-      return;
-    }
-
     for (const pair of this.sigNodes || []) {
       this._setDigit(pair.top, String(sig.beats));
       this._setDigit(pair.bottom, String(sig.unit));
@@ -647,10 +420,10 @@ export class ScoreView {
   // --- Chunks ------------------------------------------------------------
 
   _chunk(index) {
-    if (this.mode === 'jianpu') return this._chunkJianpu(index);
     const layout = this.layout;
     const { gap, pxPerSecond } = layout;
     const start = index * layout.chunkSeconds;
+    const span = layout.chunkSeconds * pxPerSecond;
     const x0 = start * pxPerSecond;
     const block = SVG('g', { class: 'sc-block', transform: `translate(${x0} 0)` });
 
@@ -731,140 +504,6 @@ export class ScoreView {
         }
       } else if (mark.kind === 'rest') {
         block.appendChild(restNode(mark, gap, mark.x - x0));
-      }
-    }
-
-    this.world.appendChild(block);
-    const chunk = { g: block, live };
-    this.chunks.set(index, chunk);
-    return chunk;
-  }
-
-  _chunkJianpu(index) {
-    const layout = this.layout;
-    const { pxPerSecond, rows } = layout;
-    const start = index * layout.chunkSeconds;
-    const x0 = start * pxPerSecond;
-    const block = SVG('g', { class: 'sc-block', transform: `translate(${x0} 0)` });
-
-    for (const time of layout.bars) {
-      if (time < start || time >= start + layout.chunkSeconds) continue;
-      const x = (time - start) * pxPerSecond;
-      block.appendChild(SVG('line', {
-        class: 'sc-bar', x1: x, x2: x, y1: rows.trebleTopY + 2, y2: rows.bassBottomY - 2,
-      }));
-    }
-
-    const live = [];
-    for (const glyph of this.buckets.get(index) || []) {
-      const node = SVG('g', { class: 'sc-jp-note', transform: `translate(${glyph.x - x0} 0)` });
-      const fs = glyph.fontSize;
-      const heads = [];
-
-      for (const head of glyph.heads) {
-        const headGroup = SVG('g', { class: 'sc-jp-head' });
-        if (head.accidental) {
-          const accSize = Math.max(8, fs * 0.68);
-          const sign = signGlyph(head.accidental);
-          const acc = SVG('text', {
-            class: 'sc-jp-acc',
-            x: -fs * 0.48,
-            y: head.y - fs * 0.14,
-            'text-anchor': 'middle',
-            'font-size': accSize,
-          });
-          acc.textContent = sign;
-          headGroup.appendChild(acc);
-        }
-        const text = SVG('text', {
-          class: 'sc-jp-digit',
-          x: 0,
-          y: centredBaseline(head.digit, fs, JP_FONT, head.y, this.svg),
-          'text-anchor': 'middle',
-          'font-size': fs,
-        });
-        text.textContent = head.digit;
-        headGroup.appendChild(text);
-
-        for (const dot of head.dots) {
-          headGroup.appendChild(SVG('circle', {
-            class: 'sc-jp-oct', cx: dot.x, cy: dot.y, r: dot.r,
-          }));
-        }
-        node.appendChild(headGroup);
-        heads.push({ el: headGroup, start: head.start, end: head.end });
-      }
-
-      if (glyph.rhythm.dotted) {
-        node.appendChild(SVG('circle', {
-          class: 'sc-jp-aug',
-          cx: fs * 0.56,
-          cy: glyph.dashY,
-          r: Math.max(1.4, fs * 0.11),
-        }));
-      }
-
-      for (const dash of glyph.dashes || []) {
-        const half = Math.max(3.5, fs * 0.28);
-        node.appendChild(SVG('line', {
-          class: 'sc-jp-dash',
-          x1: dash.x - half,
-          x2: dash.x + half,
-          y1: dash.y,
-          y2: dash.y,
-        }));
-      }
-
-      // Unbeamed eighth/sixteenth notes draw their own short underline(s).
-      if (!glyph.beam && glyph.rhythm.underlines > 0) {
-        const half = Math.max(5, fs * 0.42);
-        for (let line = 0; line < glyph.rhythm.underlines; line++) {
-          const uy = glyph.underlineY + line * 3.2;
-          node.appendChild(SVG('line', {
-            class: 'sc-jp-line',
-            x1: -half, x2: half, y1: uy, y2: uy,
-          }));
-        }
-      }
-
-      block.appendChild(node);
-      live.push({ heads, stem: node });
-    }
-
-    for (const mark of this.marks.get(index) || []) {
-      if (mark.kind === 'jp-beam') {
-        block.appendChild(SVG('line', {
-          class: 'sc-jp-line',
-          x1: mark.x1 - x0,
-          x2: mark.x2 - x0,
-          y1: mark.y,
-          y2: mark.y,
-        }));
-      } else if (mark.kind === 'rest') {
-        const group = SVG('g', { class: 'sc-jp-rest-group', transform: `translate(${mark.x - x0} 0)` });
-        const fs = mark.fontSize || layout.fontSize;
-        for (const dx of mark.positions || [0]) {
-          const zero = SVG('text', {
-            class: 'sc-jp-rest',
-            x: dx,
-            y: centredBaseline('0', fs, JP_FONT, mark.y, this.svg),
-            'text-anchor': 'middle',
-            'font-size': fs,
-          });
-          zero.textContent = '0';
-          group.appendChild(zero);
-          if (mark.underlines > 0) {
-            const half = Math.max(4.5, fs * 0.36);
-            for (let line = 0; line < mark.underlines; line++) {
-              const uy = mark.underlineY + line * 3.2;
-              group.appendChild(SVG('line', {
-                class: 'sc-jp-line',
-                x1: dx - half, x2: dx + half, y1: uy, y2: uy,
-              }));
-            }
-          }
-        }
-        block.appendChild(group);
       }
     }
 

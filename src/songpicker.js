@@ -10,8 +10,6 @@
 // can be reloaded from the start after a seek or a stop.
 
 import { searchSongs } from './songsearch.js';
-import { translateGroupLabel } from './i18n.js';
-import { i18n } from './i18nui.js';
 
 const optionId = (n) => `song-option-${n}`;
 
@@ -37,7 +35,6 @@ export class SongPicker {
    * }} options
    */
   constructor({ input, listbox, onSelect }) {
-    i18n.init();
     this.input = input;
     this.listbox = listbox;
     this.onSelect = onSelect || (() => {});
@@ -90,10 +87,6 @@ export class SongPicker {
 
     document.addEventListener('pointerdown', (e) => {
       if (this.opened && !this.root.contains(e.target)) this.close();
-    });
-
-    i18n.onChange(() => {
-      if (this.opened) this._render();
     });
   }
 
@@ -176,7 +169,7 @@ export class SongPicker {
       const heading = document.createElement('div');
       heading.className = 'cb-group';
       heading.setAttribute('role', 'presentation');
-      heading.textContent = translateGroupLabel(i18n.lang, group.label);
+      heading.textContent = group.label;
       this.listbox.append(heading);
 
       for (const item of matches) {
@@ -205,7 +198,7 @@ export class SongPicker {
       const empty = document.createElement('div');
       empty.className = 'cb-empty';
       empty.setAttribute('role', 'presentation');
-      empty.textContent = this.items.size ? i18n.t('picker.noMatch') : i18n.t('picker.empty');
+      empty.textContent = this.items.size ? 'No pieces match' : 'No pieces available';
       this.listbox.append(empty);
     }
 
