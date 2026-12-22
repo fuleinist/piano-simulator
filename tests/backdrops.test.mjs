@@ -763,4 +763,29 @@ test('stage overhead truss and lamps are scaled to realistic concert proportions
     trussTopNdc.y < 1.0,
     `front-view truss top NDC y (${trussTopNdc.y.toFixed(3)}) stays visible inside the frame`,
   );
+
+  // Perform-view in-frame guard: raising the truss for front clearance must not
+  // push the overhead box truss above the top edge of the perform camera frame.
+  const perfView = presetView('perform', 16 / 9, 0);
+  const perfCam = new PerspectiveCamera(perfView.fov, 16 / 9, 0.5, 2000);
+  perfCam.position.set(...perfView.pos);
+  perfCam.lookAt(...perfView.target);
+  perfCam.updateMatrixWorld();
+  perfCam.updateProjectionMatrix();
+
+  const perfTrussTopNdc = new THREE.Vector3(
+    0,
+    PLATE_Y + STAGE_RIG.trussUpperZ + STAGE_RIG.trussChordSize * 0.5,
+    -STAGE_RIG.lampY,
+  ).project(perfCam);
+  const perfLidTipNdc = new THREE.Vector3(lidTipX, lidTipY, d.lidFrontZ).project(perfCam);
+
+  assert.ok(
+    perfTrussTopNdc.y > perfLidTipNdc.y,
+    `perform-view truss top NDC y (${perfTrussTopNdc.y.toFixed(3)}) stays above grand lid tip (${perfLidTipNdc.y.toFixed(3)})`,
+  );
+  assert.ok(
+    perfTrussTopNdc.y < 1.0,
+    `perform-view truss top NDC y (${perfTrussTopNdc.y.toFixed(3)}) stays strictly inside the top frame edge`,
+  );
 });

@@ -19,8 +19,8 @@ import { World, billboardBasisPlate, createSkyDomeMesh, hexToSceneLinear, measur
 // clipped into the floor, and drifting low floor haze.
 
 const SKY_RADIUS = 560;
-const LAMP_Y = 56.0;
-const LAMP_Z = 83.0;
+const LAMP_Y = 44.0;
+const LAMP_Z = 78.5;
 const BEAM_TOP_R = 1.50;
 const BEAM_BOT_R = 5.80;
 
