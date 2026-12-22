@@ -17,7 +17,10 @@ import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.j
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
-import { travelLead, easeInOut, blendPose } from './motion.js';
+import {
+  travelLead, easeInOut, blendPose,
+  sampleWristPosition, keyDipDepth, velocityStrikeScale, isFingerSustaining,
+} from './motion.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
 // Scene forward, the axis a palm rolls about.
@@ -235,6 +238,9 @@ class RiggedHand {
       .multiplyScalar(SCALE);
     this.tilt = new THREE.Quaternion();
     this.rollQuat = new THREE.Quaternion();
+    this._prevPos = new THREE.Vector3();
+    this._offset = new THREE.Vector3();
+    this._tiltEuler = new THREE.Euler();
     this.roll = 0;
 
     this.curls = {};
@@ -287,6 +293,11 @@ class RiggedHand {
       c.strikeCurls = solve.curls;
       // Resting fingers straighten to hover above the keys beneath them.
       c.idleCurls = solve.idleCurls;
+      // Pre-compute chord velocity & black-key profile for key-dip tracking.
+      const chordNotes = Object.values(c.fingers);
+      const velSum = chordNotes.reduce((acc, n) => acc + (Number.isFinite(n.velocity) ? n.velocity : 0.8), 0);
+      c.avgVelocity = chordNotes.length ? velSum / chordNotes.length : 0.8;
+      c.allBlack = chordNotes.length > 0 && chordNotes.every((n) => isBlack(n.midi));
     }
 
     if (this.chords.length) {
@@ -333,7 +344,9 @@ class RiggedHand {
     const tr = this._transition(t);
     // Land on the path the frame loop would have driven, so a seek into the
     // middle of a shift shows a hand in transit rather than one that jumped.
-    this.pos.lerpVectors(tr.from.wrist, tr.to.wrist, easeInOut(tr.s));
+    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    this.pos.set(sx, sy, sz);
+    this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
     for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
     this._pose(tr);
@@ -349,51 +362,54 @@ class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
 
-    // The wrist arcs over the keys while the pose travels, and settles as the
-    // fingers land: sin(pi s) is zero at both ends of the window, so the strike
-    // still meets the key. The arc grows with the distance travelled, because a
-    // leap lifts the whole hand and a neighbouring key does not.
-    const travelled = c.wrist.distanceTo(tr.from.wrist);
-    const lift = Math.sin(Math.PI * tr.s) * Math.min(1.0, travelled * 0.18);
-    // The press dip matches the fingertip pad, so a struck tip meets the key
-    // surface instead of punching through it.
-    const target = new THREE.Vector3(c.wrist.x, c.wrist.y + lift + (active ? -TIP_PAD : 0.1), c.wrist.z);
+    // Sample the wrist deterministically in song time so wrist arrival stays
+    // phase-locked with finger spread and palm roll at every playback speed.
+    this._prevPos.copy(this.pos);
+    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    const pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
+    this.pos.set(wx, wy + (active ? -pressDip : 0.1), wz);
 
-    const w = 14;
-    const acc = new THREE.Vector3(
-      (target.x - this.pos.x) * w * w - this.vel.x * 2 * w,
-      (target.y - this.pos.y) * w * w - this.vel.y * 2 * w,
-      (target.z - this.pos.z) * w * w - this.vel.z * 2 * w,
-    );
-    this.vel.addScaledVector(acc, dt);
-    this.pos.addScaledVector(this.vel, dt);
-
-    // Pronation belongs to the pose: the palm turns as the hand travels and is
-    // at its solved angle when the fingers land.
+    // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
+    if (dt > 1e-4) {
+      this.vel.subVectors(this.pos, this._prevPos).divideScalar(dt);
+    } else {
+      this.vel.set(0, 0, 0);
+    }
 
     // Expressive tilt belongs to the travel, not the strike. A pitch while the
     // fingers are down would lift the tips off the keys the solve just placed
     // them on, so it stays off during contact.
     const travelling = active ? 0 : 1;
-    this.tilt.setFromEuler(new THREE.Euler(
+    this._tiltEuler.set(
       0,
       THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * travelling,
       THREE.MathUtils.clamp(-this.vel.x * 0.02, -0.18, 0.18) * this.side * travelling,
-    ));
+    );
+    this.tilt.setFromEuler(this._tiltEuler);
 
-    this._curl(t, dt, c, active);
+    this._curl(t, dt, tr, active);
     this._pose(tr);
     this._place();
   }
 
-  _curl(t, dt, c, active) {
+  _curl(t, dt, tr, active) {
+    const c = tr.to;
+    const prev = tr.from !== tr.to ? tr.from : null;
     for (const finger of [1, 2, 3, 4, 5]) {
       const note = c.fingers[finger];
       const striking = active && note && t >= note.time - 0.03;
+      const sustaining = !striking && prev && isFingerSustaining(prev, finger, t);
       const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
       const solved = c.strikeCurls && c.strikeCurls[finger];
-      const target = striking ? (solved || rest.map((v, i) => v + STRIKE_CURL[finger][i])) : rest;
-      const rate = Math.min(1, dt * (striking ? 26 : 12));
+      let target = rest;
+      if (striking) {
+        const scale = velocityStrikeScale(note.velocity);
+        const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
+        target = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
+      } else if (sustaining) {
+        target = (prev.strikeCurls && prev.strikeCurls[finger]) || rest;
+      }
+      const rate = Math.min(1, dt * (striking ? 26 : sustaining ? 20 : 12));
       this.curls[finger] = this.curls[finger].map((v, i) => v + (target[i] - v) * rate);
     }
   }
@@ -432,8 +448,8 @@ class RiggedHand {
     const roll = this.roll || 0;
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, roll * this.rig.rollSign);
     const q = this.root.quaternion.copy(this.rollQuat).multiply(this.calibration).multiply(this.tilt);
-    const offset = this.wristModel.clone().applyQuaternion(q);
-    this.root.position.copy(this.pos).sub(offset);
+    this._offset.copy(this.wristModel).applyQuaternion(q);
+    this.root.position.copy(this.pos).sub(this._offset);
     if (this.helper) this.root.updateMatrixWorld(true);
   }
 }

@@ -101,3 +101,93 @@ export function blendPose(from, to, s) {
   }
   return pose;
 }
+
+/** Key depression angle in radians, matching `PRESS_ANGLE` in `src/piano.js`. */
+export const KEY_PRESS_ANGLE = 0.05;
+
+/** Approximate pivot-to-strike-point lever length, in white-key scene units. */
+export const WHITE_KEY_LEVER = 5.4;
+export const BLACK_KEY_LEVER = 3.4;
+
+/** Maximum vertical travel arc height (scene units) and growth per white key travelled. */
+export const MAX_TRAVEL_ARC = 1.0;
+export const TRAVEL_ARC_PER_KEY = 0.18;
+
+/**
+ * Parabolic-like vertical lift arc over the keys during a hand shift.
+ * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched.
+ */
+export function wristArcHeight(distanceKeys, s) {
+  const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 0));
+  if (u <= 0 || u >= 1) return 0;
+  const dist = Number.isFinite(distanceKeys) ? Math.max(0, distanceKeys) : 0;
+  return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY);
+}
+
+/**
+ * Deterministic song-time wrist position `[x, y, z]` along a chord transition.
+ * Both `update()` and `seek()` sample this path, eliminating spring lag and
+ * keeping wrist arrival phase-locked with finger spread and palm roll at any
+ * playback speed.
+ *
+ * @param {{x:number,y:number,z:number}|number[]} fromWrist
+ * @param {{x:number,y:number,z:number}|number[]} toWrist
+ * @param {number} s raw travel fraction in [0, 1]
+ * @returns {[number, number, number]}
+ */
+export function sampleWristPosition(fromWrist, toWrist, s) {
+  const fx = Array.isArray(fromWrist) ? fromWrist[0] : fromWrist.x;
+  const fy = Array.isArray(fromWrist) ? fromWrist[1] : fromWrist.y;
+  const fz = Array.isArray(fromWrist) ? fromWrist[2] : fromWrist.z;
+  const tx = Array.isArray(toWrist) ? toWrist[0] : toWrist.x;
+  const ty = Array.isArray(toWrist) ? toWrist[1] : toWrist.y;
+  const tz = Array.isArray(toWrist) ? toWrist[2] : toWrist.z;
+
+  const u = easeInOut(s);
+  const dist = Math.hypot(tx - fx, ty - fy, tz - fz);
+  const arc = wristArcHeight(dist, s);
+  return [
+    fx + (tx - fx) * u,
+    fy + (ty - fy) * u + arc,
+    fz + (tz - fz) * u,
+  ];
+}
+
+/**
+ * Downward key depression depth at the fingertip strike point (scene units),
+ * matching `PRESS_ANGLE = 0.05` rad and modulated gently by MIDI velocity.
+ *
+ * @param {number} velocity MIDI velocity in [0, 1]
+ * @param {boolean} black whether the key is a black key
+ * @param {number} pressAngle key press angle in radians
+ */
+export function keyDipDepth(velocity = 0.8, black = false, pressAngle = KEY_PRESS_ANGLE) {
+  const v = Number.isFinite(velocity) ? Math.min(1, Math.max(0.25, velocity)) : 0.8;
+  const lever = black ? BLACK_KEY_LEVER : WHITE_KEY_LEVER;
+  const angle = Number.isFinite(pressAngle) ? Math.max(0, pressAngle) : KEY_PRESS_ANGLE;
+  const weight = 0.72 + 0.28 * v;
+  return Math.sin(angle) * lever * weight;
+}
+
+/**
+ * Velocity-driven multiplier for extra strike curl depth: soft notes press
+ * lightly (0.85x), forte notes press with fuller finger weight (1.12x).
+ */
+export function velocityStrikeScale(velocity = 0.8) {
+  const v = Number.isFinite(velocity) ? Math.min(1, Math.max(0, velocity)) : 0.8;
+  return 0.85 + 0.27 * v;
+}
+
+/**
+ * True when `finger` in `prevChord` is still sustaining a key at song time `t`,
+ * so the renderer can keep that fingertip anchored down until release while
+ * free fingers prepare for the next chord.
+ */
+export function isFingerSustaining(prevChord, finger, t, releaseMargin = 0.015) {
+  const note = prevChord?.fingers?.[finger];
+  if (!note || !Number.isFinite(t)) return false;
+  const end = Number.isFinite(note.end)
+    ? note.end
+    : (Number.isFinite(note.time) && Number.isFinite(note.duration) ? note.time + note.duration : -Infinity);
+  return t >= note.time - 0.03 && end > t + releaseMargin;
+}

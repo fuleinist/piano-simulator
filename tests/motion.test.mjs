@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 
 import {
   TRAVEL_BASE_S, TRAVEL_PER_KEY_S, MAX_LEAD_S, GAP_SHARE,
+  KEY_PRESS_ANGLE, MAX_TRAVEL_ARC,
   travelLead, easeInOut, blendPose,
+  wristArcHeight, sampleWristPosition, keyDipDepth, velocityStrikeScale, isFingerSustaining,
 } from '../src/motion.js';
 import { REST_CURLS } from '../src/handrig.js';
 
@@ -140,4 +142,46 @@ test('the worst measured fan spreads over frames instead of one', () => {
 
   // No sample leaves the range the solver asked for.
   for (const v of samples) assert.ok(v >= 0 && v <= delta + 1e-12);
+});
+
+test('sampleWristPosition is exact at both endpoints and arcs smoothly in transit', () => {
+  const from = { x: 0, y: 2.0, z: 4.0 };
+  const to = { x: 8, y: 2.0, z: 3.0 };
+
+  assert.deepEqual(sampleWristPosition(from, to, 0), [0, 2.0, 4.0]);
+  assert.deepEqual(sampleWristPosition(from, to, 1), [8, 2.0, 3.0]);
+
+  const mid = sampleWristPosition(from, to, 0.5);
+  assert.ok(Math.abs(mid[0] - 4.0) < 1e-12, 'x reaches midpoint at s=0.5');
+  assert.ok(mid[1] > 2.0, 'wrist lifts over keys at midpoint');
+  assert.ok(mid[1] <= 2.0 + MAX_TRAVEL_ARC + 1e-12, 'wrist arc respects MAX_TRAVEL_ARC');
+  assert.equal(wristArcHeight(10, 0), 0);
+  assert.equal(wristArcHeight(10, 1), 0);
+});
+
+test('keyDipDepth and velocityStrikeScale scale monotonically with velocity and key lever', () => {
+  const softWhite = keyDipDepth(0.3, false, KEY_PRESS_ANGLE);
+  const loudWhite = keyDipDepth(1.0, false, KEY_PRESS_ANGLE);
+  const loudBlack = keyDipDepth(1.0, true, KEY_PRESS_ANGLE);
+
+  assert.ok(loudWhite > softWhite, 'louder velocity depresses further');
+  assert.ok(loudWhite > loudBlack, 'longer white-key lever dips further than black key');
+  assert.ok(loudWhite > 0.1 && loudWhite < 0.4, `realistic dip in white-key units: ${loudWhite}`);
+
+  assert.ok(velocityStrikeScale(1.0) > velocityStrikeScale(0.2));
+  assert.ok(velocityStrikeScale(0) >= 0.85 && velocityStrikeScale(1) <= 1.15);
+});
+
+test('isFingerSustaining keeps held fingers anchored until release margin', () => {
+  const prevChord = {
+    fingers: {
+      1: { midi: 60, time: 1.0, end: 2.0 },
+      5: { midi: 67, time: 1.0, duration: 0.4 },
+    },
+  };
+  assert.equal(isFingerSustaining(prevChord, 1, 1.5), true);
+  assert.equal(isFingerSustaining(prevChord, 1, 2.0), false);
+  assert.equal(isFingerSustaining(prevChord, 5, 1.2), true);
+  assert.equal(isFingerSustaining(prevChord, 5, 1.45), false);
+  assert.equal(isFingerSustaining(prevChord, 3, 1.2), false);
 });
