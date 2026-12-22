@@ -110,8 +110,8 @@ export const WHITE_KEY_LEVER = 5.4;
 export const BLACK_KEY_LEVER = 3.4;
 
 /** Maximum vertical travel arc height (scene units) and growth per white key travelled. */
-export const MAX_TRAVEL_ARC = 1.0;
-export const TRAVEL_ARC_PER_KEY = 0.18;
+export const MAX_TRAVEL_ARC = 0.55;
+export const TRAVEL_ARC_PER_KEY = 0.06;
 
 /** Time constant (seconds) for easing idle hover when resting between distant phrases. */
 export const PRESS_EASE_S = 0.055;
@@ -127,11 +127,14 @@ function smoothstep(edge0, edge1, x) {
  * Parabolic-like vertical lift arc over the keys during a hand shift.
  * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched.
  */
-export function wristArcHeight(distanceKeys, s) {
+export function wristArcHeight(distanceKeys, s, leadSeconds = null) {
   const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 0));
   if (u <= 0 || u >= 1) return 0;
   const dist = Number.isFinite(distanceKeys) ? Math.max(0, distanceKeys) : 0;
-  return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY);
+  const timeScale = leadSeconds == null
+    ? 1
+    : smoothstep(0.08, 0.22, Number.isFinite(leadSeconds) ? leadSeconds : 0);
+  return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY) * timeScale;
 }
 
 /**
@@ -145,7 +148,7 @@ export function wristArcHeight(distanceKeys, s) {
  * @param {number} s raw travel fraction in [0, 1]
  * @returns {[number, number, number]}
  */
-export function sampleWristPosition(fromWrist, toWrist, s) {
+export function sampleWristPosition(fromWrist, toWrist, s, leadSeconds = null) {
   const fx = Array.isArray(fromWrist) ? fromWrist[0] : fromWrist.x;
   const fy = Array.isArray(fromWrist) ? fromWrist[1] : fromWrist.y;
   const fz = Array.isArray(fromWrist) ? fromWrist[2] : fromWrist.z;
@@ -155,7 +158,7 @@ export function sampleWristPosition(fromWrist, toWrist, s) {
 
   const u = easeInOut(s);
   const dist = Math.hypot(tx - fx, ty - fy, tz - fz);
-  const arc = wristArcHeight(dist, s);
+  const arc = wristArcHeight(dist, s, leadSeconds);
   return [
     fx + (tx - fx) * u,
     fy + (ty - fy) * u + arc,
@@ -185,13 +188,18 @@ export function keyDipDepth(velocity = 0.8, black = false, pressAngle = KEY_PRES
  * frames, and eases smoothly back to `-toPressDip` by `s = 1` so the chord
  * boundary endpoint is exact with zero single-frame Y step.
  */
-export function wristPressOffset(s, fromPressDip, toPressDip) {
+export function wristPressOffset(s, fromPressDip, toPressDip, leadSeconds = null) {
   const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 1));
   if (u <= 0) return -fromPressDip;
   if (u >= 1) return -toPressDip;
-  const release = 1 - smoothstep(0.0, 0.28, u);
-  const land = smoothstep(0.72, 1.0, u);
-  return -fromPressDip * release - toPressDip * land;
+  const linearDip = -(fromPressDip + (toPressDip - fromPressDip) * easeInOut(u));
+  const release = 1 - smoothstep(0.0, 0.5, u);
+  const land = smoothstep(0.5, 1.0, u);
+  const fullLift = -fromPressDip * release - toPressDip * land;
+  const liftScale = leadSeconds == null
+    ? 1
+    : smoothstep(0.09, 0.22, Number.isFinite(leadSeconds) ? leadSeconds : 0);
+  return linearDip + (fullLift - linearDip) * liftScale;
 }
 
 /**
@@ -246,19 +254,18 @@ export function chordSustainEnd(chord, releaseMargin = 0.015) {
 }
 
 /**
- * Song-time transition progress `s` in `[0, 1]` from `fromChord` to `toChord`,
- * gated so travel never begins while any finger in `fromChord` is sustaining.
- * Remains continuous (`s = 0` at sustain release) and phase-locked (`s = 1` at
- * `toChord.time`).
+ * Song-time transition progress `s` in `[0, 1]` from `fromChord` to `toChord`.
+ * Never compresses the travel window on legato or overlapping-voice passages:
+ * starts smoothly at `toChord.time - lead` (`s = 0`) and lands phase-locked at
+ * `toChord.time` (`s = 1`).
  */
-export function transitionProgress(fromChord, toChord, lead, t, releaseMargin = 0.015) {
+export function transitionProgress(fromChord, toChord, lead, t) {
   if (!fromChord || !toChord || fromChord === toChord) return 1;
   if (!Number.isFinite(t)) return 1;
-  const sustainEnd = chordSustainEnd(fromChord, releaseMargin);
-  if (t < sustainEnd) return 0;
+  if (t >= toChord.time) return 1;
   const safeLead = Number.isFinite(lead) ? Math.max(0, lead) : 0;
-  const start = Math.max(toChord.time - safeLead, sustainEnd);
-  const span = toChord.time - start;
-  if (!(span > 0)) return t >= toChord.time ? 1 : 0;
-  return Math.min(1, Math.max(0, (t - start) / span));
+  if (!(safeLead > 0)) return 0;
+  const start = toChord.time - safeLead;
+  if (t <= start) return 0;
+  return Math.min(1, Math.max(0, (t - start) / safeLead));
 }

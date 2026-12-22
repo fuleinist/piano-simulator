@@ -21,7 +21,7 @@ import {
 import {
   travelLead, easeInOut, blendPose, PRESS_EASE_S,
   sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
-  isFingerSustaining, isChordSustaining, transitionProgress,
+  isFingerSustaining, transitionProgress,
 } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
@@ -341,12 +341,14 @@ class RiggedHand {
     // Bones stay in metres; the group scales the whole rig into scene units.
     this.root.scale.setScalar(SCALE);
     const model = cloneSkeleton(gltf.scene);
+    this._skinnedMeshes = [];
     model.traverse((o) => {
       if (o.isMesh || o.isSkinnedMesh) {
         o.castShadow = true;
         o.receiveShadow = true;
         o.frustumCulled = false;
         o.material = skin;
+        if (o.isSkinnedMesh) this._skinnedMeshes.push(o);
       }
     });
     this.root.add(model);
@@ -468,25 +470,22 @@ class RiggedHand {
     return travelLead(c.wrist.distanceTo(prev.wrist), c.time - prev.time);
   }
 
-  // Pick the chord the hand is playing or moving to. Hold the current chord
-  // while any of its fingers are still sustaining so held tips stay anchored
-  // on their keys in world space.
+  // Pick the chord the hand is playing or moving to. Never freeze on a single
+  // sustaining finger so overlapping inner voices are never skipped.
   _advance(t) {
     while (this.idx + 1 < this.chords.length
-      && !isChordSustaining(this.chords[this.idx], t)
       && this.chords[this.idx + 1].time - t <= this._lead(this.idx + 1)) this.idx++;
   }
 
   // Where the pose is along the travel: the chord it left, the chord it is
-  // reaching for, and how far it has got. Gated on `from` sustain so travel
-  // begins smoothly at release (`s = 0`) and lands phase-locked (`s = 1`).
+  // reaching for, and how far it has got along its uncompressed song-time window.
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
-    if (!from) return { from: to, to, s: 1 };
+    if (!from) return { from: to, to, s: 1, lead: 0 };
     const lead = this._lead(this.idx);
     const s = transitionProgress(from, to, lead, t);
-    return { from, to, s };
+    return { from, to, s, lead };
   }
 
   seek(t) {
@@ -497,11 +496,11 @@ class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
     // Land on the exact path the frame loop drives so a seek matches playback.
-    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
     const fromDip = tr.from.pressDip ?? TIP_PAD;
     const toDip = tr.to.pressDip ?? TIP_PAD;
     this._idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
-    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
     this.pos.set(sx, sy + yOff, sz);
     this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
@@ -522,7 +521,7 @@ class RiggedHand {
     // Sample the wrist deterministically in song time so wrist arrival stays
     // phase-locked with finger spread and palm roll at every playback speed.
     this._prevPos.copy(this.pos);
-    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
     const fromDip = tr.from.pressDip ?? TIP_PAD;
     const toDip = tr.to.pressDip ?? TIP_PAD;
 
@@ -535,7 +534,7 @@ class RiggedHand {
       const hoverRate = dt > 0 ? Math.min(1, dt / PRESS_EASE_S) : 1;
       this._idleHover += (hoverTarget - this._idleHover) * hoverRate;
     }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
     this.pos.set(wx, wy + yOff, wz);
 
     // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
@@ -635,7 +634,12 @@ class RiggedHand {
       .multiply(this.tilt);
     this._offset.copy(this.wristModel).applyQuaternion(q);
     this.root.position.copy(this.pos).sub(this._offset);
-    if (this.helper) this.root.updateMatrixWorld(true);
+    // Flush world transforms and skeleton bone matrices every frame so
+    // WebGPURenderer's SkinnedMesh stays locked to `this.root` and `this.forearm`.
+    this.root.updateMatrixWorld(true);
+    for (const mesh of this._skinnedMeshes) {
+      if (mesh.skeleton) mesh.skeleton.update();
+    }
   }
 }
 
@@ -645,6 +649,9 @@ export class Hands {
     this.scene = scene;
     this._skinMat = createHandSkinMaterial();
     this._skinMat.mrtNode = null;
+    // Dedicated NodeMaterial instances for each rigged SkinnedMesh so WebGPU
+    // never shares compiled SkinningNode state across ProceduralHand or L/R.
+    this._riggedSkinMats = [];
     this._nailMat = NAIL.clone();
     this._nailMat.mrtNode = null;
     this._forearmAlphaMap = buildForearmAlphaMap();
@@ -672,7 +679,7 @@ export class Hands {
   _applyOpacity() {
     const alpha = this._opacity;
     const isTransparent = alpha < 0.999;
-    for (const mat of [this._skinMat, this._nailMat, this._buttonMat]) {
+    for (const mat of [this._skinMat, ...this._riggedSkinMats, this._nailMat, this._buttonMat]) {
       if (mat.transparent !== isTransparent) {
         mat.transparent = isTransparent;
         mat.needsUpdate = true;
@@ -766,8 +773,13 @@ export class Hands {
         loader.loadAsync(`${base}left.glb`),
         loader.loadAsync(`${base}right.glb`),
       ]);
-      const L = new RiggedHand('L', left, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
-      const R = new RiggedHand('R', right, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
+      const skinL = createHandSkinMaterial();
+      skinL.mrtNode = null;
+      const skinR = createHandSkinMaterial();
+      skinR.mrtNode = null;
+      this._riggedSkinMats = [skinL, skinR];
+      const L = new RiggedHand('L', left, { skin: skinL, forearm: this._forearmMat, button: this._buttonMat });
+      const R = new RiggedHand('R', right, { skin: skinR, forearm: this._forearmMat, button: this._buttonMat });
 
       for (const hand of [this.L, this.R]) this.scene.remove(hand.root);
       this.L = L;
@@ -838,6 +850,8 @@ export class Hands {
     this._opacityInput = null;
     this._opacityVal = null;
     this._skinMat.dispose();
+    for (const mat of this._riggedSkinMats) mat.dispose();
+    this._riggedSkinMats = [];
     this._nailMat.dispose();
     this._forearmMat.dispose();
     this._forearmAlphaMap.dispose();
