@@ -14,6 +14,7 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { keyX, keyTopY, isBlack } from './layout.js';
 import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
+import { createHandSkinMaterial } from './handmaterial.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
@@ -536,7 +537,7 @@ class RiggedHand {
 export class Hands {
   constructor(scene, options = {}) {
     this.scene = scene;
-    this._skinMat = SKIN.clone();
+    this._skinMat = createHandSkinMaterial();
     this._skinMat.mrtNode = null;
     this._nailMat = NAIL.clone();
     this._nailMat.mrtNode = null;
