@@ -1,4 +1,5 @@
-// Hand ergonomics & forearm fade policy tests. Run: node --test tests/handpolicy.test.mjs
+// Hand ergonomics, suit sleeve, & forearm fade policy tests.
+// Run: node --test tests/handpolicy.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -8,9 +9,12 @@ import {
   BLACK_KEY_WRIST_PITCH,
   FOREARM_FADE_START,
   FOREARM_FADE_END,
+  SUIT_SLEEVE_PALETTE,
+  SUIT_BUTTON_COUNT,
   shoulderWristYaw,
   blackKeyWristPitch,
   forearmFadeAlpha,
+  suitButtonTransforms,
 } from '../src/handpolicy.js';
 
 test('shoulderWristYaw is zero directly in front of each shoulder', () => {
@@ -55,4 +59,25 @@ test('forearmFadeAlpha holds opaque near wrist, fades monotonically to zero, and
     assert.ok(a >= 0 && a <= 0.6 + 1e-12, `bounds failed at t=${t}`);
     prev = a;
   }
+});
+
+test('suitButtonTransforms places 4 mirror-symmetric buttons in the opaque cuff zone', () => {
+  const right = suitButtonTransforms(1);
+  const left = suitButtonTransforms(-1);
+  assert.equal(right.length, SUIT_BUTTON_COUNT);
+  assert.equal(left.length, SUIT_BUTTON_COUNT);
+
+  for (let i = 0; i < SUIT_BUTTON_COUNT; i++) {
+    const r = right[i];
+    const l = left[i];
+    assert.ok(r.axialT <= FOREARM_FADE_START, `button ${i} sits in opaque cuff zone (${r.axialT})`);
+    assert.equal(forearmFadeAlpha(r.axialT, 1), 1);
+    assert.ok(Math.abs(r.position[0] + l.position[0]) < 1e-12, `X mirror symmetry at button ${i}`);
+    assert.ok(Math.abs(r.position[1] - l.position[1]) < 1e-12, `Y match at button ${i}`);
+    assert.ok(Math.abs(r.position[2] - l.position[2]) < 1e-12, `Z match at button ${i}`);
+    assert.ok(Math.abs(Math.hypot(...r.normal) - 1) < 1e-12, `unit normal at button ${i}`);
+  }
+
+  assert.ok(SUIT_SLEEVE_PALETTE.buttonRoughness < SUIT_SLEEVE_PALETTE.fabricRoughness,
+    'buttons are glossier than matte suit wool');
 });

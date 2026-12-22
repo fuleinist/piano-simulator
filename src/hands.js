@@ -22,7 +22,8 @@ import { travelLead, easeInOut, blendPose } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
-  shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha,
+  SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
+  shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -54,26 +55,95 @@ function buildForearmAlphaMap() {
   return tex;
 }
 
-// Lightweight tapered forearm cuff in rig metre space, aligned to the rig basis
-// so it extends smoothly behind the wrist (+Z in scene space) with a soft fade.
-function buildForearmMesh(rig, material) {
-  const geo = new THREE.CylinderGeometry(
+// Dedicated black tailored suit jacket sleeve and glossy cuff-button materials.
+function createSuitSleeveMaterial(alphaMap) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: SUIT_SLEEVE_PALETTE.fabricHex,
+    roughness: SUIT_SLEEVE_PALETTE.fabricRoughness,
+    metalness: SUIT_SLEEVE_PALETTE.fabricMetalness,
+    sheen: SUIT_SLEEVE_PALETTE.fabricSheen,
+    sheenRoughness: SUIT_SLEEVE_PALETTE.fabricSheenRoughness,
+    sheenColor: new THREE.Color(SUIT_SLEEVE_PALETTE.fabricSheenHex),
+    alphaMap,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  mat.mrtNode = null;
+  return mat;
+}
+
+function createSuitButtonMaterial() {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: SUIT_SLEEVE_PALETTE.buttonHex,
+    roughness: SUIT_SLEEVE_PALETTE.buttonRoughness,
+    metalness: SUIT_SLEEVE_PALETTE.buttonMetalness,
+    clearcoat: SUIT_SLEEVE_PALETTE.buttonClearcoat,
+    clearcoatRoughness: SUIT_SLEEVE_PALETTE.buttonClearcoatRoughness,
+  });
+  mat.mrtNode = null;
+  return mat;
+}
+
+// Tailored black suit jacket sleeve in rig metre space with a crisp cuff hem
+// and 4 glossy cuff buttons along the outer (ulnar/pinky) seam.
+function buildForearmMesh(rig, sleeveMat, buttonMat) {
+  const group = new THREE.Group();
+  group.name = 'forearm-suit-sleeve';
+
+  const sleeveGeo = new THREE.CylinderGeometry(
     FOREARM_WRIST_RADIUS_M,
     FOREARM_CUFF_RADIUS_M,
     FOREARM_LENGTH_M,
-    20,
+    24,
     1,
     true,
   );
-  geo.scale(FOREARM_OVAL_X, 1, FOREARM_OVAL_Y);
-  // Shift top cap (y = +L/2) to origin so the cylinder extends along -Y.
-  geo.translate(0, -FOREARM_LENGTH_M * 0.5, 0);
+  sleeveGeo.scale(FOREARM_OVAL_X, 1, FOREARM_OVAL_Y);
+  // Shift top cap (y = +L/2) to origin so the sleeve extends along -Y.
+  sleeveGeo.translate(0, -FOREARM_LENGTH_M * 0.5, 0);
 
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.name = 'forearm-cuff';
-  mesh.castShadow = false;
-  mesh.receiveShadow = true;
-  mesh.frustumCulled = false;
+  const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
+  sleeve.name = 'suit-sleeve-fabric';
+  sleeve.castShadow = false;
+  sleeve.receiveShadow = true;
+  sleeve.frustumCulled = false;
+  group.add(sleeve);
+
+  // Subtle rounded cuff hem right at the wrist opening so the sleeve reads tailored.
+  const hemGeo = new THREE.TorusGeometry(FOREARM_WRIST_RADIUS_M, 0.0022, 8, 24);
+  hemGeo.rotateX(Math.PI / 2);
+  hemGeo.scale(FOREARM_OVAL_X, 1, FOREARM_OVAL_Y);
+  const hem = new THREE.Mesh(hemGeo, sleeveMat);
+  hem.name = 'suit-sleeve-hem';
+  hem.castShadow = false;
+  hem.receiveShadow = true;
+  hem.frustumCulled = false;
+  group.add(hem);
+
+  // Four glossy cuff buttons along the outer ulnar (pinky-side) seam.
+  if (buttonMat) {
+    const ulnarSign = -(rig.thumbSign || -1);
+    const btnGeo = new THREE.CylinderGeometry(
+      SUIT_BUTTON_RADIUS_M,
+      SUIT_BUTTON_RADIUS_M * 1.06,
+      SUIT_BUTTON_THICKNESS_M,
+      14,
+    );
+    const up = new THREE.Vector3(0, 1, 0);
+    const nrm = new THREE.Vector3();
+    for (const [idx, b] of suitButtonTransforms(ulnarSign).entries()) {
+      const btn = new THREE.Mesh(btnGeo, buttonMat);
+      btn.name = `suit-cuff-button-${idx + 1}`;
+      btn.position.set(b.position[0], b.position[1], b.position[2]);
+      nrm.set(b.normal[0], b.normal[1], b.normal[2]).normalize();
+      btn.quaternion.setFromUnitVectors(up, nrm);
+      btn.castShadow = false;
+      btn.receiveShadow = true;
+      btn.frustumCulled = false;
+      group.add(btn);
+    }
+  }
 
   // Map cylinder +Y to rig.forward (so -Y extends behind wrist),
   // +X to rig.lateral, and +Z to -rig.normal (back of hand).
@@ -82,10 +152,10 @@ function buildForearmMesh(rig, material) {
     new THREE.Vector3().fromArray(rig.forward),
     new THREE.Vector3().fromArray(rig.normal).negate(),
   );
-  mesh.quaternion.setFromRotationMatrix(basis);
+  group.quaternion.setFromRotationMatrix(basis);
   const wristLocal = rig.worldPos.get('wrist');
-  if (wristLocal) mesh.position.fromArray(wristLocal);
-  return mesh;
+  if (wristLocal) group.position.fromArray(wristLocal);
+  return group;
 }
 const SHADOW_OPACITY_THRESHOLD = 0.25;
 const OPACITY_STYLE_ID = 'model-opacity-styles';
@@ -253,7 +323,7 @@ class ProceduralHand {
 
 // --- Rigged controller ----------------------------------------------------
 class RiggedHand {
-  constructor(side, gltf, { skin = SKIN, forearm = null } = {}) {
+  constructor(side, gltf, { skin = SKIN, forearm = null, button = null } = {}) {
     this.kind = 'rigged';
     this.side = side === 'R' ? 1 : -1;
     this.chords = [];
@@ -311,7 +381,7 @@ class RiggedHand {
     this.wristPitch = 0;
 
     if (forearm) {
-      this.forearm = buildForearmMesh(this.rig, forearm);
+      this.forearm = buildForearmMesh(this.rig, forearm, button);
       model.add(this.forearm);
     }
 
@@ -542,12 +612,8 @@ export class Hands {
     this._nailMat = NAIL.clone();
     this._nailMat.mrtNode = null;
     this._forearmAlphaMap = buildForearmAlphaMap();
-    this._forearmMat = this._skinMat.clone();
-    this._forearmMat.alphaMap = this._forearmAlphaMap;
-    this._forearmMat.transparent = true;
-    this._forearmMat.depthWrite = false;
-    this._forearmMat.side = THREE.DoubleSide;
-    this._forearmMat.mrtNode = null;
+    this._forearmMat = createSuitSleeveMaterial(this._forearmAlphaMap);
+    this._buttonMat = createSuitButtonMaterial();
     this._opacity = clampOpacity(options.opacity, DEFAULT_MODEL_OPACITY);
     this._opacityEl = null;
     this._opacityInput = null;
@@ -570,7 +636,7 @@ export class Hands {
   _applyOpacity() {
     const alpha = this._opacity;
     const isTransparent = alpha < 0.999;
-    for (const mat of [this._skinMat, this._nailMat]) {
+    for (const mat of [this._skinMat, this._nailMat, this._buttonMat]) {
       if (mat.transparent !== isTransparent) {
         mat.transparent = isTransparent;
         mat.needsUpdate = true;
@@ -664,8 +730,8 @@ export class Hands {
         loader.loadAsync(`${base}left.glb`),
         loader.loadAsync(`${base}right.glb`),
       ]);
-      const L = new RiggedHand('L', left, { skin: this._skinMat, forearm: this._forearmMat });
-      const R = new RiggedHand('R', right, { skin: this._skinMat, forearm: this._forearmMat });
+      const L = new RiggedHand('L', left, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
+      const R = new RiggedHand('R', right, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
 
       for (const hand of [this.L, this.R]) this.scene.remove(hand.root);
       this.L = L;
@@ -739,6 +805,7 @@ export class Hands {
     this._nailMat.dispose();
     this._forearmMat.dispose();
     this._forearmAlphaMap.dispose();
+    this._buttonMat.dispose();
     if (this.scene) {
       this.scene.remove(this.L.root);
       this.scene.remove(this.R.root);
