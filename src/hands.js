@@ -326,6 +326,67 @@ class ProceduralHand {
 }
 
 // --- Rigged controller ----------------------------------------------------
+// Issue #109: the sustaining-tip anchor used to drop in a single frame at note
+// release, snapping a held fingertip up to ~3.7 u in one 60 fps step. The pin
+// now fades out across the last ANCHOR_FADE_S of the held note: _pose blends
+// the solved pin toward the strike pose with this weight, so the tip leaves the
+// key over several frames.
+const ANCHOR_FADE_S = 0.08;
+
+// End time of a note, mirroring motion.js noteEndTime (kept private there).
+function noteEndForFade(note) {
+  if (!note) return -Infinity;
+  if (Number.isFinite(note.end)) return note.end;
+  if (Number.isFinite(note.time) && Number.isFinite(note.duration)) return note.time + note.duration;
+  return -Infinity;
+}
+
+/**
+ * Weight of the sustaining fingertip anchor solve at song time `t` for
+ * `finger` during chord transition `tr` (`{ from, to }`): 1 while the note is
+ * held, smoothstep-ramped to 0 across the final ANCHOR_FADE_S before the held
+ * note ends. Mirrors the striking/sustaining predicates of `_sustainedAnchor`
+ * (and `_curl`) so the hard-null strike case keeps priority and the two never
+ * disagree about which note is sustaining.
+ */
+export function sustainingAnchorWeight(tr, finger, t) {
+  const c = tr?.to;
+  if (!c) return 0;
+  const prev = tr.from !== c ? tr.from : null;
+  const note = c.fingers?.[finger];
+  const active = t >= c.time - 0.04 && t <= c.end + 0.1;
+  const sustainingCurrent = isFingerSustaining(c, finger, t);
+  const striking = active && note && t >= note.time - 0.03
+    && (sustainingCurrent || t <= note.time + 0.06);
+  if (striking) return 0;
+  let end = -Infinity;
+  if (prev) {
+    if (isFingerSustaining(prev, finger, t)) {
+      end = noteEndForFade(prev.fingers?.[finger]);
+    } else if (prev.sustained?.[finger]
+      && isFingerSustaining({ fingers: prev.sustained }, finger, t)) {
+      end = noteEndForFade(prev.sustained[finger]);
+    }
+  }
+  if (!Number.isFinite(end) && c.sustained?.[finger]
+    && isFingerSustaining({ fingers: c.sustained }, finger, t)) {
+    end = noteEndForFade(c.sustained[finger]);
+  }
+  // Issue #109: _sustainedAnchor drops the anchor as soon as the new chord's
+  // note strikes (t >= note.time - 0.03), not when the held note ends. Fading
+  // out at the held note's end would still leave weight > 0 on the drop frame,
+  // snapping the tip. Cap the fade at that cancel time so it reaches ~0 first.
+  let fadeEnd = end;
+  if (note && Number.isFinite(note.time) && t <= note.time + 0.06) {
+    fadeEnd = Math.min(end, note.time - 0.03);
+  }
+  if (!Number.isFinite(fadeEnd) || t >= fadeEnd) return 0;
+  const fadeStart = fadeEnd - ANCHOR_FADE_S;
+  if (t <= fadeStart) return 1;
+  const u = (fadeEnd - t) / ANCHOR_FADE_S;
+  return u * u * (3 - 2 * u);
+}
+
 export class RiggedHand {
   constructor(side, gltf, { skin = SKIN, forearm = null, button = null } = {}) {
     this.kind = 'rigged';
@@ -779,8 +840,18 @@ export class RiggedHand {
           abduction,
           [this._anchorRel.x, this._anchorRel.y, this._anchorRel.z],
         );
-        curls = solved.curls;
-        abduction = solved.abduction;
+        // Issue #109: ramp the pin out over the final ANCHOR_FADE_S of the
+        // held note, blending the solved pin toward the strike pose so the
+        // tip leaves the key across several frames instead of snapping up in
+        // the one frame the anchor disappears.
+        const weight = sustainingAnchorWeight(tr, finger, t);
+        if (weight >= 1) {
+          curls = solved.curls;
+          abduction = solved.abduction;
+        } else {
+          curls = solved.curls.map((v, i) => curls[i] + (v - curls[i]) * weight);
+          abduction += (solved.abduction - abduction) * weight;
+        }
       }
 
       this.abduction[finger] = abduction;

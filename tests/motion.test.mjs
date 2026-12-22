@@ -20,6 +20,9 @@ import {
   REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
 } from '../src/handrig.js';
 import { keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
+// The ramp export only exists after the issue #109 fix, so importing it here
+// makes this regression test fail outright against the old hard-release code.
+import { sustainingAnchorWeight } from '../src/hands.js';
 
 const FINGERS = [1, 2, 3, 4, 5];
 
@@ -317,7 +320,7 @@ test('60 fps overlapping-voice and legato regression: zero skipped chords and bo
   }
 });
 
-test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist step and < 0.15 u tip drift', () => {
+test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist step, < 0.15 u tip drift, and bounded fingertip release step', () => {
   const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
   const rig = buildRig(fixture);
 
@@ -427,6 +430,13 @@ test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist s
   const anchor5 = chords[0].tipAnchors[5];
   const dt = 1 / 60;
 
+  // Issue #109: mirror RiggedHand._curl + _pose for the sustaining pinky so
+  // the fingertip world step across the anchor release is measurable at 60 fps.
+  let curl5 = REST_CURLS[5].slice();
+  let prevTipWorld = null;
+  let maxReleaseStep = 0;
+  let sawRampWeight = false;
+
   for (let t = chords[0].time; t <= chords[chords.length - 1].time; t += dt) {
     while (idx + 1 < chords.length && chords[idx + 1].time - t <= leadOf(idx + 1)) idx++;
     if (idx - prevIdx > 1) skipped++;
@@ -451,9 +461,77 @@ test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist s
       const drift = Math.hypot(worldTip[0] - anchor5[0], worldTip[1] - anchor5[1], worldTip[2] - anchor5[2]);
       if (drift > maxDrift) maxDrift = drift;
     }
+
+    // Mirror _curl for finger 5: eased curl state toward strike/sustain targets.
+    const note5 = c.fingers[5];
+    const active5 = t >= c.time - 0.04 && t <= c.end + 0.1;
+    const sustainingCur5 = isFingerSustaining(c, 5, t);
+    const striking5 = Boolean(active5 && note5 && t >= note5.time - 0.03
+      && (sustainingCur5 || t <= note5.time + 0.06));
+    const sustainingPrev5 = !striking5 && idx > 0 && (
+      isFingerSustaining(from, 5, t)
+      || Boolean(from.sustained?.[5] && isFingerSustaining({ fingers: from.sustained }, 5, t))
+    );
+    const sustainingHeld5 = !striking5 && !sustainingPrev5
+      && Boolean(c.sustained?.[5] && isFingerSustaining({ fingers: c.sustained }, 5, t));
+    const rest5 = REST_CURLS[5];
+    const baseStrike5 = rest5.map((v, i) => v + STRIKE_CURLS[5][i]);
+    let target5 = rest5;
+    if (striking5) {
+      const scale = velocityStrikeScale(note5.velocity);
+      target5 = baseStrike5.map((v, i) => rest5[i] + (v - rest5[i]) * scale);
+    } else if (sustainingPrev5) {
+      target5 = from.strikeCurls?.[5] || rest5;
+    } else if (sustainingHeld5) {
+      target5 = c.strikeCurls?.[5] || rest5;
+    }
+    const rate5 = Math.min(1, dt * (striking5 ? 26 : (sustainingPrev5 || sustainingHeld5) ? 20 : 12));
+    curl5 = curl5.map((v, i) => v + (target5[i] - v) * rate5);
+
+    // Mirror _pose for finger 5: blended spread base plus the weighted pin.
+    const spread5 = blendPose(
+      { abduction: from.solve.spread },
+      { abduction: c.solve.spread },
+      easeInOut(s),
+    ).abduction[5];
+    let anchorPose5 = null;
+    if (!striking5) {
+      if (sustainingPrev5) anchorPose5 = from.tipAnchors?.[5];
+      else if (sustainingHeld5) anchorPose5 = c.tipAnchors?.[5];
+    }
+    const weight5 = sustainingAnchorWeight({ from: idx > 0 ? from : c, to: c }, 5, t);
+    if (weight5 > 0 && weight5 < 1) sawRampWeight = true;
+    let finalCurls5 = curl5;
+    let finalAbduction5 = spread5;
+    if (anchorPose5) {
+      const local5 = [anchorPose5[0] - pos[0], anchorPose5[1] - pos[1], anchorPose5[2] - pos[2]];
+      const solved5 = solveFingerAnchor(rig, 5, curl5, spread5, local5);
+      if (weight5 >= 1) {
+        finalCurls5 = solved5.curls;
+        finalAbduction5 = solved5.abduction;
+      } else {
+        finalCurls5 = solved5.curls.map((v, i) => curl5[i] + (v - curl5[i]) * weight5);
+        finalAbduction5 += (solved5.abduction - spread5) * weight5;
+      }
+    }
+    const tip5 = fingerTip(rig, 5, finalCurls5, finalAbduction5, 0);
+    const worldTip5 = [pos[0] + tip5[0], pos[1] + tip5[1], pos[2] + tip5[2]];
+    if (prevTipWorld && t >= 23.95) {
+      maxReleaseStep = Math.max(maxReleaseStep, Math.hypot(
+        worldTip5[0] - prevTipWorld[0],
+        worldTip5[1] - prevTipWorld[1],
+        worldTip5[2] - prevTipWorld[2],
+      ));
+    }
+    prevTipWorld = worldTip5;
   }
 
   assert.equal(skipped, 0, 'zero skipped chords across overlapping pinky hold');
   assert.ok(maxStep < 1.5, `max wrist step per 60 fps frame stays bounded (${maxStep.toFixed(3)} u)`);
   assert.ok(maxDrift < 0.15, `sustaining pinky tip stays pinned within 0.15 u (measured ${maxDrift.toFixed(4)} u)`);
+  // Issue #109: the anchor used to hard-drop at release, snapping the held
+  // pinky tip in one frame. The weight must ramp fractionally, and the tip's
+  // world step per 60 fps frame across the release must stay bounded.
+  assert.ok(sawRampWeight, 'sustaining anchor weight ramps fractionally across the release instead of hard-dropping');
+  assert.ok(maxReleaseStep < 1.2, `max fingertip step per 60 fps frame across the release stays bounded (${maxReleaseStep.toFixed(3)} u)`);
 });
