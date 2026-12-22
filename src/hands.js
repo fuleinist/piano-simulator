@@ -372,10 +372,18 @@ export function sustainingAnchorWeight(tr, finger, t) {
     && isFingerSustaining({ fingers: c.sustained }, finger, t)) {
     end = noteEndForFade(c.sustained[finger]);
   }
-  if (!Number.isFinite(end) || t >= end) return 0;
-  const fadeStart = end - ANCHOR_FADE_S;
+  // Issue #109: _sustainedAnchor drops the anchor as soon as the new chord's
+  // note strikes (t >= note.time - 0.03), not when the held note ends. Fading
+  // out at the held note's end would still leave weight > 0 on the drop frame,
+  // snapping the tip. Cap the fade at that cancel time so it reaches ~0 first.
+  let fadeEnd = end;
+  if (note && Number.isFinite(note.time) && t <= note.time + 0.06) {
+    fadeEnd = Math.min(end, note.time - 0.03);
+  }
+  if (!Number.isFinite(fadeEnd) || t >= fadeEnd) return 0;
+  const fadeStart = fadeEnd - ANCHOR_FADE_S;
   if (t <= fadeStart) return 1;
-  const u = (end - t) / ANCHOR_FADE_S;
+  const u = (fadeEnd - t) / ANCHOR_FADE_S;
   return u * u * (3 - 2 * u);
 }
 
