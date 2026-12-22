@@ -14,17 +14,153 @@ import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { keyX, keyTopY, isBlack } from './layout.js';
 import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
+import { createHandSkinMaterial } from './handmaterial.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
 import {
-  travelLead, easeInOut, blendPose,
-  sampleWristPosition, keyDipDepth, velocityStrikeScale, isFingerSustaining,
+  travelLead, easeInOut, blendPose, PRESS_EASE_S,
+  sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
+  isFingerSustaining, isChordSustaining, transitionProgress,
 } from './motion.js';
+import {
+  FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
+  FOREARM_OVAL_X, FOREARM_OVAL_Y,
+  SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
+  shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
+} from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
 // Scene forward, the axis a palm rolls about.
 const FORWARD_AXIS = new THREE.Vector3(0, 0, 1);
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const RIGHT_AXIS = new THREE.Vector3(1, 0, 0);
+
+// 1x64 vertical alpha gradient so the lower forearm fades smoothly into the backdrop.
+function buildForearmAlphaMap() {
+  const height = 64;
+  const data = new Uint8Array(height * 4);
+  for (let y = 0; y < height; y++) {
+    // CylinderGeometry UV v=1 at top (wrist) and v=0 at bottom (cuff end).
+    const t = 1 - y / (height - 1);
+    const a = Math.round(forearmFadeAlpha(t, 1) * 255);
+    const idx = y * 4;
+    data[idx] = a;
+    data[idx + 1] = a;
+    data[idx + 2] = a;
+    data[idx + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, 1, height, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Dedicated black tailored suit jacket sleeve and glossy cuff-button materials.
+function createSuitSleeveMaterial(alphaMap) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: SUIT_SLEEVE_PALETTE.fabricHex,
+    roughness: SUIT_SLEEVE_PALETTE.fabricRoughness,
+    metalness: SUIT_SLEEVE_PALETTE.fabricMetalness,
+    sheen: SUIT_SLEEVE_PALETTE.fabricSheen,
+    sheenRoughness: SUIT_SLEEVE_PALETTE.fabricSheenRoughness,
+    sheenColor: new THREE.Color(SUIT_SLEEVE_PALETTE.fabricSheenHex),
+    alphaMap,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  mat.mrtNode = null;
+  return mat;
+}
+
+function createSuitButtonMaterial() {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: SUIT_SLEEVE_PALETTE.buttonHex,
+    roughness: SUIT_SLEEVE_PALETTE.buttonRoughness,
+    metalness: SUIT_SLEEVE_PALETTE.buttonMetalness,
+    clearcoat: SUIT_SLEEVE_PALETTE.buttonClearcoat,
+    clearcoatRoughness: SUIT_SLEEVE_PALETTE.buttonClearcoatRoughness,
+  });
+  mat.mrtNode = null;
+  return mat;
+}
+
+// Tailored black suit jacket sleeve in rig metre space with a crisp cuff hem
+// and 4 glossy cuff buttons along the outer (ulnar/pinky) seam.
+function buildForearmMesh(rig, sleeveMat, buttonMat) {
+  const group = new THREE.Group();
+  group.name = 'forearm-suit-sleeve';
+
+  const sleeveGeo = new THREE.CylinderGeometry(
+    FOREARM_WRIST_RADIUS_M,
+    FOREARM_CUFF_RADIUS_M,
+    FOREARM_LENGTH_M,
+    24,
+    1,
+    true,
+  );
+  sleeveGeo.scale(FOREARM_OVAL_X, 1, FOREARM_OVAL_Y);
+  // Shift top cap (y = +L/2) to origin so the sleeve extends along -Y.
+  sleeveGeo.translate(0, -FOREARM_LENGTH_M * 0.5, 0);
+
+  const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
+  sleeve.name = 'suit-sleeve-fabric';
+  sleeve.castShadow = false;
+  sleeve.receiveShadow = true;
+  sleeve.frustumCulled = false;
+  group.add(sleeve);
+
+  // Subtle rounded cuff hem right at the wrist opening so the sleeve reads tailored.
+  const hemGeo = new THREE.TorusGeometry(FOREARM_WRIST_RADIUS_M, 0.0022, 8, 24);
+  hemGeo.rotateX(Math.PI / 2);
+  hemGeo.scale(FOREARM_OVAL_X, 1, FOREARM_OVAL_Y);
+  const hem = new THREE.Mesh(hemGeo, sleeveMat);
+  hem.name = 'suit-sleeve-hem';
+  hem.castShadow = false;
+  hem.receiveShadow = true;
+  hem.frustumCulled = false;
+  group.add(hem);
+
+  // Four glossy cuff buttons along the outer ulnar (pinky-side) seam.
+  if (buttonMat) {
+    const ulnarSign = -(rig.thumbSign || -1);
+    const btnGeo = new THREE.CylinderGeometry(
+      SUIT_BUTTON_RADIUS_M,
+      SUIT_BUTTON_RADIUS_M * 1.06,
+      SUIT_BUTTON_THICKNESS_M,
+      14,
+    );
+    const up = new THREE.Vector3(0, 1, 0);
+    const nrm = new THREE.Vector3();
+    for (const [idx, b] of suitButtonTransforms(ulnarSign).entries()) {
+      const btn = new THREE.Mesh(btnGeo, buttonMat);
+      btn.name = `suit-cuff-button-${idx + 1}`;
+      btn.position.set(b.position[0], b.position[1], b.position[2]);
+      nrm.set(b.normal[0], b.normal[1], b.normal[2]).normalize();
+      btn.quaternion.setFromUnitVectors(up, nrm);
+      btn.castShadow = false;
+      btn.receiveShadow = true;
+      btn.frustumCulled = false;
+      group.add(btn);
+    }
+  }
+
+  // Map cylinder +Y to rig.forward (so -Y extends behind wrist),
+  // +X to rig.lateral, and +Z to -rig.normal (back of hand).
+  const basis = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3().fromArray(rig.lateral),
+    new THREE.Vector3().fromArray(rig.forward),
+    new THREE.Vector3().fromArray(rig.normal).negate(),
+  );
+  group.quaternion.setFromRotationMatrix(basis);
+  const wristLocal = rig.worldPos.get('wrist');
+  if (wristLocal) group.position.fromArray(wristLocal);
+  return group;
+}
 const SHADOW_OPACITY_THRESHOLD = 0.25;
 const OPACITY_STYLE_ID = 'model-opacity-styles';
 
@@ -191,7 +327,7 @@ class ProceduralHand {
 
 // --- Rigged controller ----------------------------------------------------
 class RiggedHand {
-  constructor(side, gltf, { skin = SKIN } = {}) {
+  constructor(side, gltf, { skin = SKIN, forearm = null, button = null } = {}) {
     this.kind = 'rigged';
     this.side = side === 'R' ? 1 : -1;
     this.chords = [];
@@ -238,10 +374,20 @@ class RiggedHand {
       .multiplyScalar(SCALE);
     this.tilt = new THREE.Quaternion();
     this.rollQuat = new THREE.Quaternion();
+    this._yawQuat = new THREE.Quaternion();
+    this._pitchQuat = new THREE.Quaternion();
     this._prevPos = new THREE.Vector3();
     this._offset = new THREE.Vector3();
     this._tiltEuler = new THREE.Euler();
+    this._idleHover = 0;
     this.roll = 0;
+    this.wristYaw = 0;
+    this.wristPitch = 0;
+
+    if (forearm) {
+      this.forearm = buildForearmMesh(this.rig, forearm, button);
+      model.add(this.forearm);
+    }
 
     this.curls = {};
     for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
@@ -293,11 +439,17 @@ class RiggedHand {
       c.strikeCurls = solve.curls;
       // Resting fingers straighten to hover above the keys beneath them.
       c.idleCurls = solve.idleCurls;
+      // Shoulder-anchored radial/ulnar wrist yaw and subtle black-key pitch.
+      c.wristYaw = shoulderWristYaw(c.wrist.x, this.side);
+      let blackCount = 0;
+      for (const e of entries) if (isBlack(e.midi)) blackCount++;
+      c.wristPitch = blackKeyWristPitch(entries.length ? blackCount / entries.length : 0);
       // Pre-compute chord velocity & black-key profile for key-dip tracking.
       const chordNotes = Object.values(c.fingers);
       const velSum = chordNotes.reduce((acc, n) => acc + (Number.isFinite(n.velocity) ? n.velocity : 0.8), 0);
       c.avgVelocity = chordNotes.length ? velSum / chordNotes.length : 0.8;
       c.allBlack = chordNotes.length > 0 && chordNotes.every((n) => isBlack(n.midi));
+      c.pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
     }
 
     if (this.chords.length) {
@@ -316,23 +468,24 @@ class RiggedHand {
     return travelLead(c.wrist.distanceTo(prev.wrist), c.time - prev.time);
   }
 
-  // Pick the chord the hand is playing or moving to. A chord becomes current
-  // only when its own travel window opens, so the previous pose holds until
-  // the movement can start.
+  // Pick the chord the hand is playing or moving to. Hold the current chord
+  // while any of its fingers are still sustaining so held tips stay anchored
+  // on their keys in world space.
   _advance(t) {
     while (this.idx + 1 < this.chords.length
+      && !isChordSustaining(this.chords[this.idx], t)
       && this.chords[this.idx + 1].time - t <= this._lead(this.idx + 1)) this.idx++;
   }
 
   // Where the pose is along the travel: the chord it left, the chord it is
-  // reaching for, and how far it has got. A seek and a playthrough both sample
-  // this, so the hand looks the same whether the clock ran or jumped.
+  // reaching for, and how far it has got. Gated on `from` sustain so travel
+  // begins smoothly at release (`s = 0`) and lands phase-locked (`s = 1`).
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
     if (!from) return { from: to, to, s: 1 };
     const lead = this._lead(this.idx);
-    const s = lead > 0 ? Math.min(1, Math.max(0, (t - (to.time - lead)) / lead)) : 1;
+    const s = transitionProgress(from, to, lead, t);
     return { from, to, s };
   }
 
@@ -342,10 +495,14 @@ class RiggedHand {
     const c = this.chords[this.idx];
     if (!c) return;
     const tr = this._transition(t);
-    // Land on the path the frame loop would have driven, so a seek into the
-    // middle of a shift shows a hand in transit rather than one that jumped.
+    const active = t >= c.time - 0.04 && t <= c.end + 0.1;
+    // Land on the exact path the frame loop drives so a seek matches playback.
     const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
-    this.pos.set(sx, sy, sz);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
+    this._idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    this.pos.set(sx, sy + yOff, sz);
     this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
     for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
@@ -366,8 +523,20 @@ class RiggedHand {
     // phase-locked with finger spread and palm roll at every playback speed.
     this._prevPos.copy(this.pos);
     const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
-    const pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
-    this.pos.set(wx, wy + (active ? -pressDip : 0.1), wz);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
+
+    // Smoothly ease idle hover between distant phrases without any single-frame
+    // Y step at travel start, while keeping the `s = 1` strike endpoint exact.
+    const hoverTarget = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    if (hoverTarget === 0 && active && tr.s >= 1) {
+      this._idleHover = 0;
+    } else {
+      const hoverRate = dt > 0 ? Math.min(1, dt / PRESS_EASE_S) : 1;
+      this._idleHover += (hoverTarget - this._idleHover) * hoverRate;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    this.pos.set(wx, wy + yOff, wz);
 
     // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
     if (dt > 1e-4) {
@@ -376,10 +545,9 @@ class RiggedHand {
       this.vel.set(0, 0, 0);
     }
 
-    // Expressive tilt belongs to the travel, not the strike. A pitch while the
-    // fingers are down would lift the tips off the keys the solve just placed
-    // them on, so it stays off during contact.
-    const travelling = active ? 0 : 1;
+    // Pronation, shoulder-anchored yaw, and black-key pitch ride the travel
+    // window in `_pose()`. Extra velocity-driven tilt stays off during contact.
+    const travelling = active || tr.s <= 0 || tr.s >= 1 ? 0 : 1;
     this._tiltEuler.set(
       0,
       THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * travelling,
@@ -397,8 +565,10 @@ class RiggedHand {
     const prev = tr.from !== tr.to ? tr.from : null;
     for (const finger of [1, 2, 3, 4, 5]) {
       const note = c.fingers[finger];
-      const striking = active && note && t >= note.time - 0.03;
-      const sustaining = !striking && prev && isFingerSustaining(prev, finger, t);
+      const sustainingCurrent = isFingerSustaining(c, finger, t);
+      const striking = active && note && t >= note.time - 0.03
+        && (sustainingCurrent || t <= note.time + 0.06);
+      const sustainingPrev = !striking && prev && isFingerSustaining(prev, finger, t);
       const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
       const solved = c.strikeCurls && c.strikeCurls[finger];
       let target = rest;
@@ -406,10 +576,10 @@ class RiggedHand {
         const scale = velocityStrikeScale(note.velocity);
         const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
         target = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
-      } else if (sustaining) {
+      } else if (sustainingPrev) {
         target = (prev.strikeCurls && prev.strikeCurls[finger]) || rest;
       }
-      const rate = Math.min(1, dt * (striking ? 26 : sustaining ? 20 : 12));
+      const rate = Math.min(1, dt * (striking ? 26 : sustainingPrev ? 20 : 12));
       this.curls[finger] = this.curls[finger].map((v, i) => v + (target[i] - v) * rate);
     }
   }
@@ -428,6 +598,14 @@ class RiggedHand {
     const rollTo = tr.to.solve.roll || 0;
     this.roll = rollFrom + (rollTo - rollFrom) * eased;
 
+    const yawFrom = tr.from.wristYaw || 0;
+    const yawTo = tr.to.wristYaw || 0;
+    this.wristYaw = yawFrom + (yawTo - yawFrom) * eased;
+
+    const pitchFrom = tr.from.wristPitch || 0;
+    const pitchTo = tr.to.wristPitch || 0;
+    this.wristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
+
     for (const finger of [1, 2, 3, 4, 5]) {
       // Every finger takes its place from the ordered solve, so idle fingers
       // fan out with the playing ones instead of staying put and colliding.
@@ -443,11 +621,18 @@ class RiggedHand {
   }
 
   _place() {
-    // Pronation turns the palm about the forward axis, in scene space, so the
-    // thumb side dips onto its key. The wrist stays the pivot.
+    // Pronation turns the palm about the forward axis; shoulder-anchored yaw
+    // and black-key pitch turn gently around the wrist pivot in scene space.
     const roll = this.roll || 0;
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, roll * this.rig.rollSign);
-    const q = this.root.quaternion.copy(this.rollQuat).multiply(this.calibration).multiply(this.tilt);
+    this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
+    this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
+    const q = this.root.quaternion
+      .copy(this._yawQuat)
+      .multiply(this._pitchQuat)
+      .multiply(this.rollQuat)
+      .multiply(this.calibration)
+      .multiply(this.tilt);
     this._offset.copy(this.wristModel).applyQuaternion(q);
     this.root.position.copy(this.pos).sub(this._offset);
     if (this.helper) this.root.updateMatrixWorld(true);
@@ -458,10 +643,13 @@ class RiggedHand {
 export class Hands {
   constructor(scene, options = {}) {
     this.scene = scene;
-    this._skinMat = SKIN.clone();
+    this._skinMat = createHandSkinMaterial();
     this._skinMat.mrtNode = null;
     this._nailMat = NAIL.clone();
     this._nailMat.mrtNode = null;
+    this._forearmAlphaMap = buildForearmAlphaMap();
+    this._forearmMat = createSuitSleeveMaterial(this._forearmAlphaMap);
+    this._buttonMat = createSuitButtonMaterial();
     this._opacity = clampOpacity(options.opacity, DEFAULT_MODEL_OPACITY);
     this._opacityEl = null;
     this._opacityInput = null;
@@ -484,7 +672,7 @@ export class Hands {
   _applyOpacity() {
     const alpha = this._opacity;
     const isTransparent = alpha < 0.999;
-    for (const mat of [this._skinMat, this._nailMat]) {
+    for (const mat of [this._skinMat, this._nailMat, this._buttonMat]) {
       if (mat.transparent !== isTransparent) {
         mat.transparent = isTransparent;
         mat.needsUpdate = true;
@@ -492,6 +680,7 @@ export class Hands {
       mat.opacity = alpha;
       mat.depthWrite = alpha > 0.001;
     }
+    this._forearmMat.opacity = alpha;
 
     const allowShadow = alpha >= SHADOW_OPACITY_THRESHOLD;
     for (const hand of [this.L, this.R]) {
@@ -577,8 +766,8 @@ export class Hands {
         loader.loadAsync(`${base}left.glb`),
         loader.loadAsync(`${base}right.glb`),
       ]);
-      const L = new RiggedHand('L', left, { skin: this._skinMat });
-      const R = new RiggedHand('R', right, { skin: this._skinMat });
+      const L = new RiggedHand('L', left, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
+      const R = new RiggedHand('R', right, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
 
       for (const hand of [this.L, this.R]) this.scene.remove(hand.root);
       this.L = L;
@@ -650,6 +839,9 @@ export class Hands {
     this._opacityVal = null;
     this._skinMat.dispose();
     this._nailMat.dispose();
+    this._forearmMat.dispose();
+    this._forearmAlphaMap.dispose();
+    this._buttonMat.dispose();
     if (this.scene) {
       this.scene.remove(this.L.root);
       this.scene.remove(this.R.root);

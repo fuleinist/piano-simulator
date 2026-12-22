@@ -113,6 +113,16 @@ export const BLACK_KEY_LEVER = 3.4;
 export const MAX_TRAVEL_ARC = 1.0;
 export const TRAVEL_ARC_PER_KEY = 0.18;
 
+/** Time constant (seconds) for easing idle hover when resting between distant phrases. */
+export const PRESS_EASE_S = 0.055;
+
+function smoothstep(edge0, edge1, x) {
+  const span = edge1 - edge0;
+  if (!(span > 0)) return x >= edge1 ? 1 : 0;
+  const u = Math.min(1, Math.max(0, (x - edge0) / span));
+  return u * u * (3 - 2 * u);
+}
+
 /**
  * Parabolic-like vertical lift arc over the keys during a hand shift.
  * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched.
@@ -170,6 +180,21 @@ export function keyDipDepth(velocity = 0.8, black = false, pressAngle = KEY_PRES
 }
 
 /**
+ * Smooth vertical press-dip offset during a chord transition: starts at
+ * `-fromPressDip` at `s = 0`, eases smoothly to `0` across the opening travel
+ * frames, and eases smoothly back to `-toPressDip` by `s = 1` so the chord
+ * boundary endpoint is exact with zero single-frame Y step.
+ */
+export function wristPressOffset(s, fromPressDip, toPressDip) {
+  const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 1));
+  if (u <= 0) return -fromPressDip;
+  if (u >= 1) return -toPressDip;
+  const release = 1 - smoothstep(0.0, 0.28, u);
+  const land = smoothstep(0.72, 1.0, u);
+  return -fromPressDip * release - toPressDip * land;
+}
+
+/**
  * Velocity-driven multiplier for extra strike curl depth: soft notes press
  * lightly (0.85x), forte notes press with fuller finger weight (1.12x).
  */
@@ -178,16 +203,62 @@ export function velocityStrikeScale(velocity = 0.8) {
   return 0.85 + 0.27 * v;
 }
 
+function noteEndTime(note) {
+  if (!note) return -Infinity;
+  if (Number.isFinite(note.end)) return note.end;
+  if (Number.isFinite(note.time) && Number.isFinite(note.duration)) return note.time + note.duration;
+  return -Infinity;
+}
+
 /**
  * True when `finger` in `prevChord` is still sustaining a key at song time `t`,
- * so the renderer can keep that fingertip anchored down until release while
- * free fingers prepare for the next chord.
+ * so the renderer can keep that fingertip anchored down until release.
  */
 export function isFingerSustaining(prevChord, finger, t, releaseMargin = 0.015) {
   const note = prevChord?.fingers?.[finger];
   if (!note || !Number.isFinite(t)) return false;
-  const end = Number.isFinite(note.end)
-    ? note.end
-    : (Number.isFinite(note.time) && Number.isFinite(note.duration) ? note.time + note.duration : -Infinity);
-  return t >= note.time - 0.03 && end > t + releaseMargin;
+  return t >= note.time - 0.03 && noteEndTime(note) > t + releaseMargin;
+}
+
+/**
+ * True when any finger in `chord` is still sustaining a key at song time `t`.
+ */
+export function isChordSustaining(chord, t, releaseMargin = 0.015) {
+  if (!chord?.fingers || !Number.isFinite(t)) return false;
+  for (const finger of [1, 2, 3, 4, 5]) {
+    if (isFingerSustaining(chord, finger, t, releaseMargin)) return true;
+  }
+  return false;
+}
+
+/**
+ * Latest song time at which any finger in `chord` is still sustaining
+ * (accounting for `releaseMargin`), or `-Infinity` if none.
+ */
+export function chordSustainEnd(chord, releaseMargin = 0.015) {
+  if (!chord?.fingers) return -Infinity;
+  let maxEnd = -Infinity;
+  for (const finger of [1, 2, 3, 4, 5]) {
+    const end = noteEndTime(chord.fingers[finger]);
+    if (end - releaseMargin > maxEnd) maxEnd = end - releaseMargin;
+  }
+  return maxEnd;
+}
+
+/**
+ * Song-time transition progress `s` in `[0, 1]` from `fromChord` to `toChord`,
+ * gated so travel never begins while any finger in `fromChord` is sustaining.
+ * Remains continuous (`s = 0` at sustain release) and phase-locked (`s = 1` at
+ * `toChord.time`).
+ */
+export function transitionProgress(fromChord, toChord, lead, t, releaseMargin = 0.015) {
+  if (!fromChord || !toChord || fromChord === toChord) return 1;
+  if (!Number.isFinite(t)) return 1;
+  const sustainEnd = chordSustainEnd(fromChord, releaseMargin);
+  if (t < sustainEnd) return 0;
+  const safeLead = Number.isFinite(lead) ? Math.max(0, lead) : 0;
+  const start = Math.max(toChord.time - safeLead, sustainEnd);
+  const span = toChord.time - start;
+  if (!(span > 0)) return t >= toChord.time ? 1 : 0;
+  return Math.min(1, Math.max(0, (t - start) / span));
 }
