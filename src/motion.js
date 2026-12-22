@@ -15,7 +15,7 @@
 // depend on the frame rate, and a seek samples the same path a playthrough
 // would have travelled.
 
-import { FINGERS, REST_CURLS } from './handrig.js';
+import { FINGERS, REST_CURLS, MAX_ABDUCTION, fingerTip } from './handrig.js';
 
 /** Seconds a shift of one white key takes. */
 export const TRAVEL_BASE_S = 0.09;
@@ -268,4 +268,57 @@ export function transitionProgress(fromChord, toChord, lead, t) {
   const start = toChord.time - safeLead;
   if (t <= start) return 0;
   return Math.min(1, Math.max(0, (t - start) / safeLead));
+}
+
+/**
+ * Solve `(curls, abduction)` for a single sustaining finger so its fingertip
+ * stays pinned to `localTarget` (in calibrated scene space relative to wrist)
+ * while the wrist travels or other fingers strike. Bounded to anatomical joint
+ * limits so unreachable holds degrade smoothly without inverting joints.
+ */
+export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTarget) {
+  const curls = initCurls.slice();
+  let abduction = Number.isFinite(initAbduction) ? initAbduction : 0;
+  const nC = curls.length;
+  const minAbd = -MAX_ABDUCTION - 0.15;
+  const maxAbd = MAX_ABDUCTION + 0.15;
+  const minC = finger === 1 ? [-0.4, -0.3] : [-0.3, -0.1, -0.1];
+  const maxC = finger === 1 ? [1.2, 1.4] : [1.45, 1.75, 1.35];
+
+  const errAt = (c, a) => {
+    const tip = fingerTip(rig, finger, c, a, 0);
+    const dx = tip[0] - localTarget[0];
+    const dy = tip[1] - localTarget[1];
+    const dz = tip[2] - localTarget[2];
+    return dx * dx + dy * dy + dz * dz;
+  };
+
+  let bestErr = errAt(curls, abduction);
+  const eps = 1e-3;
+  for (let iter = 0; iter < 8 && bestErr > 1e-5; iter++) {
+    const ePlusA = errAt(curls, Math.min(maxAbd, abduction + eps));
+    const eMinusA = errAt(curls, Math.max(minAbd, abduction - eps));
+    const gA = (ePlusA - eMinusA) / (2 * eps);
+    const hA = Math.max(1e-2, (ePlusA - 2 * bestErr + eMinusA) / (eps * eps));
+    const candA = Math.max(minAbd, Math.min(maxAbd, abduction + Math.max(-0.25, Math.min(0.25, -gA / (hA + 0.1)))));
+    const errA = errAt(curls, candA);
+    if (errA < bestErr) { abduction = candA; bestErr = errA; }
+
+    for (let j = 0; j < nC; j++) {
+      const orig = curls[j];
+      curls[j] = Math.min(maxC[j], orig + eps);
+      const ePlus = errAt(curls, abduction);
+      curls[j] = Math.max(minC[j], orig - eps);
+      const eMinus = errAt(curls, abduction);
+      curls[j] = orig;
+      const g = (ePlus - eMinus) / (2 * eps);
+      const h = Math.max(1e-2, (ePlus - 2 * bestErr + eMinus) / (eps * eps));
+      const cand = Math.max(minC[j], Math.min(maxC[j], orig + Math.max(-0.35, Math.min(0.35, -g / (h + 0.1)))));
+      curls[j] = cand;
+      const err = errAt(curls, abduction);
+      if (err < bestErr) bestErr = err;
+      else curls[j] = orig;
+    }
+  }
+  return { curls, abduction, error: Math.sqrt(bestErr) };
 }
