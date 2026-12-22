@@ -6,12 +6,20 @@
 // and an arrival that lands exactly on the chord.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import {
   TRAVEL_BASE_S, TRAVEL_PER_KEY_S, MAX_LEAD_S, GAP_SHARE,
+  KEY_PRESS_ANGLE, MAX_TRAVEL_ARC,
   travelLead, easeInOut, blendPose,
+  wristArcHeight, sampleWristPosition, keyDipDepth, wristPressOffset,
+  velocityStrikeScale, isFingerSustaining, isChordSustaining,
+  chordSustainEnd, transitionProgress, solveFingerAnchor,
 } from '../src/motion.js';
-import { REST_CURLS } from '../src/handrig.js';
+import {
+  REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
+} from '../src/handrig.js';
+import { keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
 
 const FINGERS = [1, 2, 3, 4, 5];
 
@@ -140,4 +148,312 @@ test('the worst measured fan spreads over frames instead of one', () => {
 
   // No sample leaves the range the solver asked for.
   for (const v of samples) assert.ok(v >= 0 && v <= delta + 1e-12);
+});
+
+test('sampleWristPosition is exact at both endpoints and arcs smoothly in transit', () => {
+  const from = { x: 0, y: 2.0, z: 4.0 };
+  const to = { x: 8, y: 2.0, z: 3.0 };
+
+  assert.deepEqual(sampleWristPosition(from, to, 0), [0, 2.0, 4.0]);
+  assert.deepEqual(sampleWristPosition(from, to, 1), [8, 2.0, 3.0]);
+
+  const mid = sampleWristPosition(from, to, 0.5);
+  assert.ok(Math.abs(mid[0] - 4.0) < 1e-12, 'x reaches midpoint at s=0.5');
+  assert.ok(mid[1] > 2.0, 'wrist lifts over keys at midpoint');
+  assert.ok(mid[1] <= 2.0 + MAX_TRAVEL_ARC + 1e-12, 'wrist arc respects MAX_TRAVEL_ARC');
+  assert.equal(wristArcHeight(10, 0), 0);
+  assert.equal(wristArcHeight(10, 1), 0);
+});
+
+test('keyDipDepth and velocityStrikeScale scale monotonically with velocity and key lever', () => {
+  const softWhite = keyDipDepth(0.3, false, KEY_PRESS_ANGLE);
+  const loudWhite = keyDipDepth(1.0, false, KEY_PRESS_ANGLE);
+  const loudBlack = keyDipDepth(1.0, true, KEY_PRESS_ANGLE);
+
+  assert.ok(loudWhite > softWhite, 'louder velocity depresses further');
+  assert.ok(loudWhite > loudBlack, 'longer white-key lever dips further than black key');
+  assert.ok(loudWhite > 0.1 && loudWhite < 0.4, `realistic dip in white-key units: ${loudWhite}`);
+
+  assert.ok(velocityStrikeScale(1.0) > velocityStrikeScale(0.2));
+  assert.ok(velocityStrikeScale(0) >= 0.85 && velocityStrikeScale(1) <= 1.15);
+});
+
+test('wristPressOffset eases smoothly without a one-frame Y step and keeps s=0/s=1 exact', () => {
+  const fromDip = 0.12;
+  const toDip = 0.13;
+  assert.equal(wristPressOffset(0, fromDip, toDip), -fromDip);
+  assert.equal(wristPressOffset(1, fromDip, toDip), -toDip);
+
+  // Sample 18 frames (~300 ms travel at 60 fps): no single-frame jump >= 0.08 u.
+  let prevY = wristPressOffset(0, fromDip, toDip);
+  let maxStep = 0;
+  for (let i = 1; i <= 18; i++) {
+    const y = wristPressOffset(i / 18, fromDip, toDip);
+    maxStep = Math.max(maxStep, Math.abs(y - prevY));
+    prevY = y;
+  }
+  assert.ok(maxStep < 0.08, `per-frame Y offset step stays smooth (${maxStep.toFixed(4)} u)`);
+});
+
+test('isFingerSustaining, isChordSustaining, and uncompressed transitionProgress', () => {
+  const prevChord = {
+    time: 1.0,
+    end: 2.0,
+    fingers: {
+      1: { midi: 60, time: 1.0, end: 2.0 },
+      5: { midi: 67, time: 1.0, duration: 0.4 },
+    },
+  };
+  assert.equal(isFingerSustaining(prevChord, 1, 1.5), true);
+  assert.equal(isFingerSustaining(prevChord, 1, 2.0), false);
+  assert.equal(isFingerSustaining(prevChord, 5, 1.2), true);
+  assert.equal(isFingerSustaining(prevChord, 5, 1.45), false);
+  assert.equal(isFingerSustaining(prevChord, 3, 1.2), false);
+  assert.equal(isChordSustaining(prevChord, 1.8), true);
+  assert.equal(isChordSustaining(prevChord, 1.99), false);
+  assert.ok(Math.abs(chordSustainEnd(prevChord) - 1.985) < 1e-12);
+
+  // Legato / overlapping-voice next chord: transitionProgress must NOT compress
+  // the travel window into < 1 frame; it starts at `to.time - lead` and lands
+  // phase-locked at `to.time`.
+  const nextChord = { time: 2.0, end: 2.4, fingers: { 2: { midi: 72, time: 2.0, end: 2.4 } } };
+  assert.equal(transitionProgress(prevChord, nextChord, 0.30, 1.70), 0, 'starts smoothly at to.time - lead');
+  const midS = transitionProgress(prevChord, nextChord, 0.30, 1.85);
+  assert.ok(Math.abs(midS - 0.5) < 1e-9, `travels smoothly at midpoint (midS=${midS})`);
+  assert.equal(transitionProgress(prevChord, nextChord, 0.30, 2.0), 1, 'phase-locked s=1 at boundary');
+});
+
+test('60 fps overlapping-voice and legato regression: zero skipped chords and bounded wrist step', () => {
+  // Mirrors Moonlight Sonata RH chords 57..60: pinky sustains MIDI 68 across
+  // inner-voice legato chords, followed by a wider shift.
+  const chords = [
+    {
+      time: 22.97,
+      end: 24.124,
+      wrist: { x: 1.8, y: 2.1, z: 3.6 },
+      pressDip: 0.12,
+      fingers: {
+        5: { midi: 68, time: 22.97, end: 24.124 },
+        2: { midi: 64, time: 22.97, end: 23.477 },
+      },
+    },
+    {
+      time: 23.477,
+      end: 23.80,
+      wrist: { x: 0.4, y: 2.05, z: 4.1 },
+      pressDip: 0.115,
+      fingers: {
+        2: { midi: 61, time: 23.477, end: 23.80 },
+      },
+    },
+    {
+      time: 23.80,
+      end: 24.124,
+      wrist: { x: 1.5, y: 2.1, z: 3.7 },
+      pressDip: 0.12,
+      fingers: {
+        3: { midi: 64, time: 23.80, end: 24.124 },
+      },
+    },
+    {
+      time: 24.124,
+      end: 24.55,
+      wrist: { x: -2.8, y: 2.15, z: 5.2 },
+      pressDip: 0.125,
+      fingers: {
+        1: { midi: 56, time: 24.124, end: 24.55 },
+      },
+    },
+  ];
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const leadOf = (i) => (i > 0
+    ? travelLead(dist(chords[i].wrist, chords[i - 1].wrist), chords[i].time - chords[i - 1].time)
+    : 0);
+
+  let idx = 0;
+  let prevIdx = 0;
+  let prevPos = null;
+  let maxStep = 0;
+  let maxYStep = 0;
+  let skipped = 0;
+  const visited = new Set([0]);
+  const dt = 1 / 60;
+
+  for (let t = chords[0].time; t <= chords[chords.length - 1].end; t += dt) {
+    while (idx + 1 < chords.length && chords[idx + 1].time - t <= leadOf(idx + 1)) idx++;
+    if (idx - prevIdx > 1) skipped++;
+    prevIdx = idx;
+    visited.add(idx);
+
+    const c = chords[idx];
+    const from = idx > 0 ? chords[idx - 1] : c;
+    const lead = leadOf(idx);
+    const s = idx > 0 ? transitionProgress(from, c, lead, t) : 1;
+    const [wx, wy, wz] = sampleWristPosition(from.wrist, c.wrist, s, lead);
+    const y = wy + wristPressOffset(s, from.pressDip, c.pressDip, lead);
+    const pos = [wx, y, wz];
+
+    if (prevPos) {
+      maxStep = Math.max(maxStep, Math.hypot(pos[0] - prevPos[0], pos[1] - prevPos[1], pos[2] - prevPos[2]));
+      maxYStep = Math.max(maxYStep, Math.abs(pos[1] - prevPos[1]));
+    }
+    prevPos = pos;
+  }
+
+  assert.equal(skipped, 0, 'never skips an inner-voice chord while another finger sustains');
+  assert.equal(visited.size, chords.length, `visited all ${chords.length} chords in order`);
+  assert.ok(maxStep < 1.5, `max wrist step per 60 fps frame stays bounded (${maxStep.toFixed(3)} u)`);
+  assert.ok(maxYStep < 0.2, `max wrist Y step per 60 fps frame stays bounded (${maxYStep.toFixed(3)} u)`);
+
+  // Held pinky remains sustaining across the inner-voice chord 1 onset, and
+  // every chord boundary lands at exact s = 1 with 0.0 u wrist error.
+  assert.equal(isFingerSustaining(chords[0], 5, chords[1].time), true);
+  for (let i = 1; i < chords.length; i++) {
+    const sAtOnset = transitionProgress(chords[i - 1], chords[i], leadOf(i), chords[i].time);
+    assert.equal(sAtOnset, 1);
+    const [ex, ey, ez] = sampleWristPosition(chords[i - 1].wrist, chords[i].wrist, sAtOnset, leadOf(i));
+    assert.ok(Math.hypot(ex - chords[i].wrist.x, ey - chords[i].wrist.y, ez - chords[i].wrist.z) < 1e-12);
+  }
+});
+
+test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist step and < 0.15 u tip drift', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const rig = buildRig(fixture);
+
+  // Mirrors Moonlight Sonata RH chords 57..60: pinky (f5) sustains MIDI 68
+  // from 22.977 to 24.124 while inner voices strike MIDI 61 (f2) and 64 (f4).
+  const chords = [
+    {
+      time: 22.977,
+      end: 24.124,
+      keyTop: keyTopY(68),
+      fingers: {
+        1: { midi: 56, time: 22.977, end: 23.477, velocity: 0.7 },
+        5: { midi: 68, time: 22.977, end: 24.124, velocity: 0.75 },
+      },
+    },
+    {
+      time: 23.477,
+      end: 23.977,
+      keyTop: keyTopY(61),
+      fingers: {
+        2: { midi: 61, time: 23.477, end: 23.977, velocity: 0.65 },
+      },
+    },
+    {
+      time: 23.977,
+      end: 24.565,
+      keyTop: keyTopY(64),
+      fingers: {
+        4: { midi: 64, time: 23.977, end: 24.565, velocity: 0.65 },
+      },
+    },
+    {
+      time: 24.124,
+      end: 24.565,
+      keyTop: keyTopY(68),
+      fingers: {
+        5: { midi: 68, time: 24.124, end: 24.565, velocity: 0.75 },
+      },
+    },
+  ];
+
+  // Solve chords with sustaining-finger anchor propagation (same logic as RiggedHand.load).
+  const activeNotes = new Map();
+  for (const c of chords) {
+    const sustained = {};
+    for (const [f, info] of activeNotes.entries()) {
+      if (info.note.end <= c.time + 0.015) { activeNotes.delete(f); continue; }
+      if (!c.fingers[f]) sustained[f] = info;
+    }
+    const struckEntries = Object.entries(c.fingers).map(([f, n]) => ({
+      finger: Number(f),
+      midi: n.midi,
+      curls: REST_CURLS[f].map((v, i) => v + STRIKE_CURLS[f][i]),
+    }));
+    const sustainedEntries = Object.entries(sustained).map(([f, info]) => ({
+      finger: Number(f),
+      midi: info.note.midi,
+      curls: REST_CURLS[f].map((v, i) => v + STRIKE_CURLS[f][i]),
+    }));
+    const entries = [...struckEntries, ...sustainedEntries].sort((a, b) => a.finger - b.finger);
+    const solve = solveContact(rig, entries);
+    c.solve = solve;
+    c.sustained = {};
+    for (const [f, info] of Object.entries(sustained)) c.sustained[f] = info.note;
+
+    const base = Math.max(solve.wrist[1], c.keyTop + 1.6);
+    const lift = Math.max(0, ...solve.tips.map((tip, i) => keyTopY(entries[i].midi) + 0.02 - tip[1]));
+    let wristZ = solve.wrist[2];
+    if (sustainedEntries.length) {
+      let dzSum = 0;
+      for (const se of sustainedEntries) {
+        const k = entries.findIndex((e) => e.finger === se.finger);
+        dzSum += sustained[se.finger].anchorWorld[2] - solve.tips[k][2];
+      }
+      let dz = dzSum / sustainedEntries.length;
+      for (const se of struckEntries) {
+        const k = entries.findIndex((e) => e.finger === se.finger);
+        const [zMin, zMax] = keyStrikeRange(se.midi);
+        dz = Math.max(zMin - 0.6 - solve.tips[k][2], Math.min(zMax + 0.3 - solve.tips[k][2], dz));
+      }
+      wristZ += dz;
+    }
+    c.wrist = { x: solve.wrist[0], y: base + lift, z: wristZ };
+    c.pressDip = Math.max(TIP_PAD, keyDipDepth(0.7, Object.values(c.fingers).every((n) => isBlack(n.midi))) * 0.55);
+    c.tipAnchors = {};
+    for (const [f, n] of Object.entries(c.fingers)) {
+      const fn = Number(f);
+      const tipLocal = fingerTip(rig, fn, solve.curls[fn], solve.spread[fn] || 0, 0);
+      const anchor = [c.wrist.x + tipLocal[0], c.wrist.y - c.pressDip + tipLocal[1], c.wrist.z + tipLocal[2]];
+      c.tipAnchors[fn] = anchor;
+      activeNotes.set(fn, { note: n, anchorWorld: anchor });
+    }
+    for (const [f, info] of Object.entries(sustained)) c.tipAnchors[Number(f)] = info.anchorWorld;
+  }
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const leadOf = (i) => (i > 0
+    ? travelLead(dist(chords[i].wrist, chords[i - 1].wrist), chords[i].time - chords[i - 1].time)
+    : 0);
+
+  let idx = 0;
+  let prevIdx = 0;
+  let prevPos = null;
+  let maxStep = 0;
+  let maxDrift = 0;
+  let skipped = 0;
+  const anchor5 = chords[0].tipAnchors[5];
+  const dt = 1 / 60;
+
+  for (let t = chords[0].time; t <= chords[chords.length - 1].time; t += dt) {
+    while (idx + 1 < chords.length && chords[idx + 1].time - t <= leadOf(idx + 1)) idx++;
+    if (idx - prevIdx > 1) skipped++;
+    prevIdx = idx;
+
+    const c = chords[idx];
+    const from = idx > 0 ? chords[idx - 1] : c;
+    const lead = leadOf(idx);
+    const s = idx > 0 ? transitionProgress(from, c, lead, t) : 1;
+    const [wx, wy, wz] = sampleWristPosition(from.wrist, c.wrist, s, lead);
+    const pos = [wx, wy + wristPressOffset(s, from.pressDip, c.pressDip, lead), wz];
+    if (prevPos) {
+      maxStep = Math.max(maxStep, Math.hypot(pos[0] - prevPos[0], pos[1] - prevPos[1], pos[2] - prevPos[2]));
+    }
+    prevPos = pos;
+
+    if (t >= 23.20 && t <= 24.05) {
+      const localTarget = [anchor5[0] - pos[0], anchor5[1] - pos[1], anchor5[2] - pos[2]];
+      const solved = solveFingerAnchor(rig, 5, c.solve.curls[5], c.solve.spread[5] || 0, localTarget);
+      const tip = fingerTip(rig, 5, solved.curls, solved.abduction, 0);
+      const worldTip = [pos[0] + tip[0], pos[1] + tip[1], pos[2] + tip[2]];
+      const drift = Math.hypot(worldTip[0] - anchor5[0], worldTip[1] - anchor5[1], worldTip[2] - anchor5[2]);
+      if (drift > maxDrift) maxDrift = drift;
+    }
+  }
+
+  assert.equal(skipped, 0, 'zero skipped chords across overlapping pinky hold');
+  assert.ok(maxStep < 1.5, `max wrist step per 60 fps frame stays bounded (${maxStep.toFixed(3)} u)`);
+  assert.ok(maxDrift < 0.15, `sustaining pinky tip stays pinned within 0.15 u (measured ${maxDrift.toFixed(4)} u)`);
 });

@@ -11,14 +11,18 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { keyX, keyTopY, isBlack } from './layout.js';
+import { keyX, keyTopY, isBlack, keyStrikeRange } from './layout.js';
 import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
 import { createHandSkinMaterial } from './handmaterial.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
-import { travelLead, easeInOut, blendPose } from './motion.js';
+import {
+  travelLead, easeInOut, blendPose, PRESS_EASE_S,
+  sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
+  isFingerSustaining, transitionProgress, solveFingerAnchor,
+} from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
@@ -322,7 +326,7 @@ class ProceduralHand {
 }
 
 // --- Rigged controller ----------------------------------------------------
-class RiggedHand {
+export class RiggedHand {
   constructor(side, gltf, { skin = SKIN, forearm = null, button = null } = {}) {
     this.kind = 'rigged';
     this.side = side === 'R' ? 1 : -1;
@@ -337,12 +341,14 @@ class RiggedHand {
     // Bones stay in metres; the group scales the whole rig into scene units.
     this.root.scale.setScalar(SCALE);
     const model = cloneSkeleton(gltf.scene);
+    this._skinnedMeshes = [];
     model.traverse((o) => {
       if (o.isMesh || o.isSkinnedMesh) {
         o.castShadow = true;
         o.receiveShadow = true;
         o.frustumCulled = false;
         o.material = skin;
+        if (o.isSkinnedMesh) this._skinnedMeshes.push(o);
       }
     });
     this.root.add(model);
@@ -372,10 +378,13 @@ class RiggedHand {
     this.rollQuat = new THREE.Quaternion();
     this._yawQuat = new THREE.Quaternion();
     this._pitchQuat = new THREE.Quaternion();
+    this._extraQuat = new THREE.Quaternion();
+    this._invExtraQuat = new THREE.Quaternion();
+    this._anchorRel = new THREE.Vector3();
+    this._prevPos = new THREE.Vector3();
     this._offset = new THREE.Vector3();
-    this._target = new THREE.Vector3();
-    this._acc = new THREE.Vector3();
     this._tiltEuler = new THREE.Euler();
+    this._idleHover = 0;
     this.roll = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
@@ -400,6 +409,16 @@ class RiggedHand {
     this.chords = buildChords(notes, hand);
     this.idx = 0;
 
+    // Track active sustaining notes across chords so overlapping voices anchor
+    // the wrist solve and record world-space fingertip targets without gating travel.
+    const activeNotes = new Map();
+    const isRight = hand === 'R';
+    const tmpYaw = new THREE.Quaternion();
+    const tmpPitch = new THREE.Quaternion();
+    const tmpRoll = new THREE.Quaternion();
+    const tmpExtra = new THREE.Quaternion();
+    const tmpVec = new THREE.Vector3();
+
     // Solve each chord once: wrist position plus per-finger abduction.
     for (const c of this.chords) {
       // The beam search picks fingers by a generic hand model. Where this rig
@@ -413,16 +432,63 @@ class RiggedHand {
         ordered.forEach((n, i) => { n.finger = chosen[i]; c.fingers[chosen[i]] = n; });
       }
 
+      // Collect fingers still sustaining from earlier chords and not re-struck here.
+      const sustained = {};
+      for (const [f, info] of activeNotes.entries()) {
+        const n = info.note;
+        const nEnd = Number.isFinite(n.end) ? n.end : (n.time + (n.duration || 0));
+        if (nEnd <= c.time + 0.015) {
+          activeNotes.delete(f);
+          continue;
+        }
+        if (!c.fingers[f]) sustained[f] = info;
+      }
+
       // Solve at the strike pose, so a pressed finger meets the key surface and
       // the relaxed pose rests just above it.
-      const entries = Object.entries(c.fingers).map(([finger, note]) => ({
+      const struckEntries = Object.entries(c.fingers).map(([finger, note]) => ({
         finger: Number(finger),
         midi: note.midi,
         curls: REST_CURLS[finger].map((v, i) => v + STRIKE_CURL[finger][i]),
       }));
-      const solve = solveContact(this.rig, entries);
+
+      // Include reachable sustaining fingers in the contact solve so overlapping
+      // inner voices do not yank the wrist out of reach of a held key.
+      const sustainedEntries = [];
+      for (const [f, info] of Object.entries(sustained)) {
+        const fn = Number(f);
+        const m = info.note.midi;
+        let orderOk = true;
+        for (const se of struckEntries) {
+          const bad = isRight
+            ? ((fn < se.finger && m > se.midi) || (fn > se.finger && m < se.midi))
+            : ((fn < se.finger && m < se.midi) || (fn > se.finger && m > se.midi));
+          if (bad) { orderOk = false; break; }
+        }
+        if (orderOk) {
+          sustainedEntries.push({
+            finger: fn,
+            midi: m,
+            curls: REST_CURLS[fn].map((v, i) => v + STRIKE_CURL[fn][i]),
+          });
+        }
+      }
+
+      let entries = struckEntries;
+      let solve = solveContact(this.rig, struckEntries);
+      if (sustainedEntries.length) {
+        const combined = [...struckEntries, ...sustainedEntries].sort((a, b) => a.finger - b.finger);
+        const combSolve = solveContact(this.rig, combined);
+        if (combSolve.maxResidual <= Math.max(1.2, solve.maxResidual + 0.8)) {
+          entries = combined;
+          solve = combSolve;
+        }
+      }
+
       c.entries = entries;
       c.solve = solve;
+      c.sustained = {};
+      for (const [f, info] of Object.entries(sustained)) c.sustained[f] = info.note;
 
       // Each tip clears its OWN key, not the highest key of the chord: a
       // thumb on a white key must not be lifted to the height of a black one.
@@ -430,7 +496,34 @@ class RiggedHand {
       const lift = Math.max(0, ...solve.tips.map((tip, i) =>
         keyTopY(entries[i].midi) + 0.02 - tip[1]));
       c.lift = lift + (base - solve.wrist[1]);
-      c.wrist = new THREE.Vector3(solve.wrist[0], base + lift, solve.wrist[2]);
+
+      // Keep wrist Z aligned with sustaining fingers' pinned world anchors,
+      // clamped so every newly struck finger remains inside its key strike zone.
+      let wristZ = solve.wrist[2];
+      if (sustainedEntries.length) {
+        let dzSum = 0;
+        let dzCount = 0;
+        for (const se of sustainedEntries) {
+          const idxInEntries = entries.findIndex((e) => e.finger === se.finger);
+          const anchor = sustained[se.finger]?.anchorWorld;
+          if (idxInEntries >= 0 && anchor && solve.tips[idxInEntries]) {
+            dzSum += anchor[2] - solve.tips[idxInEntries][2];
+            dzCount++;
+          }
+        }
+        if (dzCount > 0) {
+          let dz = dzSum / dzCount;
+          for (const se of struckEntries) {
+            const idxInEntries = entries.findIndex((e) => e.finger === se.finger);
+            if (idxInEntries < 0 || !solve.tips[idxInEntries]) continue;
+            const tipZ = solve.tips[idxInEntries][2];
+            const [zMin, zMax] = keyStrikeRange(se.midi);
+            dz = Math.max(zMin - 0.6 - tipZ, Math.min(zMax + 0.3 - tipZ, dz));
+          }
+          wristZ += dz;
+        }
+      }
+      c.wrist = new THREE.Vector3(solve.wrist[0], base + lift, wristZ);
       // The strike pose the solve settled on, so the rendered curl matches it.
       c.strikeCurls = solve.curls;
       // Resting fingers straighten to hover above the keys beneath them.
@@ -440,6 +533,38 @@ class RiggedHand {
       let blackCount = 0;
       for (const e of entries) if (isBlack(e.midi)) blackCount++;
       c.wristPitch = blackKeyWristPitch(entries.length ? blackCount / entries.length : 0);
+      // Pre-compute chord velocity & black-key profile for key-dip tracking.
+      const chordNotes = Object.values(c.fingers);
+      const velSum = chordNotes.reduce((acc, n) => acc + (Number.isFinite(n.velocity) ? n.velocity : 0.8), 0);
+      c.avgVelocity = chordNotes.length ? velSum / chordNotes.length : 0.8;
+      c.allBlack = chordNotes.length > 0 && chordNotes.every((n) => isBlack(n.midi));
+      c.pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
+
+      // Record exact struck world-space fingertip anchors for sustain pinning.
+      tmpYaw.setFromAxisAngle(UP_AXIS, c.wristYaw || 0);
+      tmpPitch.setFromAxisAngle(RIGHT_AXIS, c.wristPitch || 0);
+      tmpRoll.setFromAxisAngle(FORWARD_AXIS, (solve.roll || 0) * this.rig.rollSign);
+      tmpExtra.copy(tmpYaw).multiply(tmpPitch).multiply(tmpRoll);
+      c.tipAnchors = {};
+      for (const [f, n] of Object.entries(c.fingers)) {
+        const fn = Number(f);
+        const scale = velocityStrikeScale(n.velocity);
+        const rest = (c.idleCurls && c.idleCurls[fn]) || REST_CURLS[fn];
+        const baseStrike = (c.strikeCurls && c.strikeCurls[fn]) || rest.map((v, i) => v + STRIKE_CURL[fn][i]);
+        const strikeCurl = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
+        const tipLocal = fingerTip(this.rig, fn, strikeCurl, solve.spread[fn] || 0, 0);
+        tmpVec.fromArray(tipLocal).applyQuaternion(tmpExtra);
+        const anchor = [
+          c.wrist.x + tmpVec.x,
+          c.wrist.y - c.pressDip + tmpVec.y,
+          c.wrist.z + tmpVec.z,
+        ];
+        c.tipAnchors[fn] = anchor;
+        activeNotes.set(fn, { note: n, anchorWorld: anchor });
+      }
+      for (const [f, info] of Object.entries(sustained)) {
+        c.tipAnchors[Number(f)] = info.anchorWorld;
+      }
     }
 
     if (this.chords.length) {
@@ -458,24 +583,22 @@ class RiggedHand {
     return travelLead(c.wrist.distanceTo(prev.wrist), c.time - prev.time);
   }
 
-  // Pick the chord the hand is playing or moving to. A chord becomes current
-  // only when its own travel window opens, so the previous pose holds until
-  // the movement can start.
+  // Pick the chord the hand is playing or moving to. Never freeze on a single
+  // sustaining finger so overlapping inner voices are never skipped.
   _advance(t) {
     while (this.idx + 1 < this.chords.length
       && this.chords[this.idx + 1].time - t <= this._lead(this.idx + 1)) this.idx++;
   }
 
   // Where the pose is along the travel: the chord it left, the chord it is
-  // reaching for, and how far it has got. A seek and a playthrough both sample
-  // this, so the hand looks the same whether the clock ran or jumped.
+  // reaching for, and how far it has got along its uncompressed song-time window.
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
-    if (!from) return { from: to, to, s: 1 };
+    if (!from) return { from: to, to, s: 1, lead: 0 };
     const lead = this._lead(this.idx);
-    const s = lead > 0 ? Math.min(1, Math.max(0, (t - (to.time - lead)) / lead)) : 1;
-    return { from, to, s };
+    const s = transitionProgress(from, to, lead, t);
+    return { from, to, s, lead };
   }
 
   seek(t) {
@@ -484,12 +607,18 @@ class RiggedHand {
     const c = this.chords[this.idx];
     if (!c) return;
     const tr = this._transition(t);
-    // Land on the path the frame loop would have driven, so a seek into the
-    // middle of a shift shows a hand in transit rather than one that jumped.
-    this.pos.lerpVectors(tr.from.wrist, tr.to.wrist, easeInOut(tr.s));
+    const active = t >= c.time - 0.04 && t <= c.end + 0.1;
+    // Land on the exact path the frame loop drives so a seek matches playback.
+    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
+    this._idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
+    this.pos.set(sx, sy + yOff, sz);
+    this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
     for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
-    this._pose(tr);
+    this._pose(tr, t);
     this._place();
   }
 
@@ -502,28 +631,37 @@ class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
 
-    // The wrist arcs over the keys while the pose travels, and settles as the
-    // fingers land: sin(pi s) is zero at both ends of the window, so the strike
-    // still meets the key. The arc grows with the distance travelled, because a
-    // leap lifts the whole hand and a neighbouring key does not.
-    const travelled = c.wrist.distanceTo(tr.from.wrist);
-    const lift = Math.sin(Math.PI * tr.s) * Math.min(1.0, travelled * 0.18);
-    // The press dip matches the fingertip pad, so a struck tip meets the key
-    // surface instead of punching through it.
-    this._target.set(c.wrist.x, c.wrist.y + lift + (active ? -TIP_PAD : 0.1), c.wrist.z);
+    // Sample the wrist deterministically in song time so wrist arrival stays
+    // phase-locked with finger spread and palm roll at every playback speed.
+    this._prevPos.copy(this.pos);
+    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
 
-    const w = 14;
-    this._acc.set(
-      (this._target.x - this.pos.x) * w * w - this.vel.x * 2 * w,
-      (this._target.y - this.pos.y) * w * w - this.vel.y * 2 * w,
-      (this._target.z - this.pos.z) * w * w - this.vel.z * 2 * w,
-    );
-    this.vel.addScaledVector(this._acc, dt);
-    this.pos.addScaledVector(this.vel, dt);
+    // Smoothly ease idle hover between distant phrases without any single-frame
+    // Y step at travel start, while keeping the `s = 1` strike endpoint exact.
+    const hoverTarget = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    if (hoverTarget === 0 && active && tr.s >= 1) {
+      this._idleHover = 0;
+    } else {
+      const hoverRate = dt > 0 ? Math.min(1, dt / PRESS_EASE_S) : 1;
+      this._idleHover += (hoverTarget - this._idleHover) * hoverRate;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
+    this.pos.set(wx, wy + yOff, wz);
+
+    // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
+    if (dt > 1e-4) {
+      this.vel.subVectors(this.pos, this._prevPos).divideScalar(dt);
+    } else {
+      this.vel.set(0, 0, 0);
+    }
 
     // Pronation, shoulder-anchored yaw, and black-key pitch ride the travel
-    // window in `_pose()`. Extra velocity-driven tilt stays off during contact.
-    const travelling = active ? 0 : 1;
+    // window in `_pose()`. Extra velocity-driven tilt stays off during contact
+    // or while any finger is sustaining a key.
+    const hasSustained = this._hasAnySustained(tr, t);
+    const travelling = active || hasSustained || tr.s <= 0 || tr.s >= 1 ? 0 : 1;
     this._tiltEuler.set(
       0,
       THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * travelling,
@@ -531,24 +669,69 @@ class RiggedHand {
     );
     this.tilt.setFromEuler(this._tiltEuler);
 
-    this._curl(t, dt, c, active);
-    this._pose(tr);
+    this._curl(t, dt, tr, active);
+    this._pose(tr, t);
     this._place();
   }
 
-  _curl(t, dt, c, active) {
+  _sustainedAnchor(tr, finger, t) {
+    const c = tr.to;
+    const prev = tr.from !== tr.to ? tr.from : null;
+    const note = c.fingers[finger];
+    const active = t >= c.time - 0.04 && t <= c.end + 0.1;
+    const sustainingCurrent = isFingerSustaining(c, finger, t);
+    const striking = active && note && t >= note.time - 0.03
+      && (sustainingCurrent || t <= note.time + 0.06);
+    if (striking) return null;
+    const sustainingPrev = prev && (
+      isFingerSustaining(prev, finger, t)
+      || Boolean(prev.sustained?.[finger] && isFingerSustaining({ fingers: prev.sustained }, finger, t))
+    );
+    if (sustainingPrev) return prev.tipAnchors?.[finger] || null;
+    const sustainingHeld = Boolean(c.sustained?.[finger] && isFingerSustaining({ fingers: c.sustained }, finger, t));
+    if (sustainingHeld) return c.tipAnchors?.[finger] || null;
+    return null;
+  }
+
+  _hasAnySustained(tr, t) {
+    for (const finger of [1, 2, 3, 4, 5]) {
+      if (this._sustainedAnchor(tr, finger, t)) return true;
+    }
+    return false;
+  }
+
+  _curl(t, dt, tr, active) {
+    const c = tr.to;
+    const prev = tr.from !== tr.to ? tr.from : null;
     for (const finger of [1, 2, 3, 4, 5]) {
       const note = c.fingers[finger];
-      const striking = active && note && t >= note.time - 0.03;
+      const sustainingCurrent = isFingerSustaining(c, finger, t);
+      const striking = active && note && t >= note.time - 0.03
+        && (sustainingCurrent || t <= note.time + 0.06);
+      const sustainingPrev = !striking && prev && (
+        isFingerSustaining(prev, finger, t)
+        || Boolean(prev.sustained?.[finger] && isFingerSustaining({ fingers: prev.sustained }, finger, t))
+      );
+      const sustainingHeld = !striking && !sustainingPrev
+        && Boolean(c.sustained?.[finger] && isFingerSustaining({ fingers: c.sustained }, finger, t));
       const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
       const solved = c.strikeCurls && c.strikeCurls[finger];
-      const target = striking ? (solved || rest.map((v, i) => v + STRIKE_CURL[finger][i])) : rest;
-      const rate = Math.min(1, dt * (striking ? 26 : 12));
+      let target = rest;
+      if (striking) {
+        const scale = velocityStrikeScale(note.velocity);
+        const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
+        target = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
+      } else if (sustainingPrev) {
+        target = (prev.strikeCurls && prev.strikeCurls[finger]) || rest;
+      } else if (sustainingHeld) {
+        target = solved || rest;
+      }
+      const rate = Math.min(1, dt * (striking ? 26 : (sustainingPrev || sustainingHeld) ? 20 : 12));
       this.curls[finger] = this.curls[finger].map((v, i) => v + (target[i] - v) * rate);
     }
   }
 
-  _pose(tr) {
+  _pose(tr, t = tr.to.time) {
     const eased = easeInOut(tr.s);
     // The spread and the palm roll travel with the hand. The press stays with
     // the note: `_curl` animates each strike off its own onset, so a finger
@@ -570,12 +753,38 @@ class RiggedHand {
     const pitchTo = tr.to.wristPitch || 0;
     this.wristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
 
+    this.rollQuat.setFromAxisAngle(FORWARD_AXIS, (this.roll || 0) * this.rig.rollSign);
+    this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
+    this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
+    this._extraQuat.copy(this._yawQuat).multiply(this._pitchQuat).multiply(this.rollQuat);
+    this._invExtraQuat.copy(this._extraQuat).invert();
+
     for (const finger of [1, 2, 3, 4, 5]) {
       // Every finger takes its place from the ordered solve, so idle fingers
       // fan out with the playing ones instead of staying put and colliding.
-      const abduction = pose.abduction[finger];
+      let curls = this.curls[finger];
+      let abduction = pose.abduction[finger];
+
+      // Pin any sustaining fingertip to its held world-space key anchor while
+      // the wrist travels or other fingers strike.
+      const anchor = this._sustainedAnchor(tr, finger, t);
+      if (anchor) {
+        this._anchorRel
+          .set(anchor[0] - this.pos.x, anchor[1] - this.pos.y, anchor[2] - this.pos.z)
+          .applyQuaternion(this._invExtraQuat);
+        const solved = solveFingerAnchor(
+          this.rig,
+          finger,
+          curls,
+          abduction,
+          [this._anchorRel.x, this._anchorRel.y, this._anchorRel.z],
+        );
+        curls = solved.curls;
+        abduction = solved.abduction;
+      }
+
       this.abduction[finger] = abduction;
-      for (const bone of poseChain(this.rig, finger, this.curls[finger], abduction).bones) {
+      for (const bone of poseChain(this.rig, finger, curls, abduction).bones) {
         const target = this.bones[bone.name];
         if (!target) continue;
         target.position.fromArray(bone.localPosition);
@@ -599,7 +808,12 @@ class RiggedHand {
       .multiply(this.tilt);
     this._offset.copy(this.wristModel).applyQuaternion(q);
     this.root.position.copy(this.pos).sub(this._offset);
-    if (this.helper) this.root.updateMatrixWorld(true);
+    // Flush world transforms and skeleton bone matrices every frame so
+    // WebGPURenderer's SkinnedMesh stays locked to `this.root` and `this.forearm`.
+    this.root.updateMatrixWorld(true);
+    for (const mesh of this._skinnedMeshes) {
+      if (mesh.skeleton) mesh.skeleton.update();
+    }
   }
 }
 
@@ -609,6 +823,9 @@ export class Hands {
     this.scene = scene;
     this._skinMat = createHandSkinMaterial();
     this._skinMat.mrtNode = null;
+    // Dedicated NodeMaterial instances for each rigged SkinnedMesh so WebGPU
+    // never shares compiled SkinningNode state across ProceduralHand or L/R.
+    this._riggedSkinMats = [];
     this._nailMat = NAIL.clone();
     this._nailMat.mrtNode = null;
     this._forearmAlphaMap = buildForearmAlphaMap();
@@ -636,7 +853,7 @@ export class Hands {
   _applyOpacity() {
     const alpha = this._opacity;
     const isTransparent = alpha < 0.999;
-    for (const mat of [this._skinMat, this._nailMat, this._buttonMat]) {
+    for (const mat of [this._skinMat, ...this._riggedSkinMats, this._nailMat, this._buttonMat]) {
       if (mat.transparent !== isTransparent) {
         mat.transparent = isTransparent;
         mat.needsUpdate = true;
@@ -730,8 +947,13 @@ export class Hands {
         loader.loadAsync(`${base}left.glb`),
         loader.loadAsync(`${base}right.glb`),
       ]);
-      const L = new RiggedHand('L', left, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
-      const R = new RiggedHand('R', right, { skin: this._skinMat, forearm: this._forearmMat, button: this._buttonMat });
+      const skinL = createHandSkinMaterial();
+      skinL.mrtNode = null;
+      const skinR = createHandSkinMaterial();
+      skinR.mrtNode = null;
+      this._riggedSkinMats = [skinL, skinR];
+      const L = new RiggedHand('L', left, { skin: skinL, forearm: this._forearmMat, button: this._buttonMat });
+      const R = new RiggedHand('R', right, { skin: skinR, forearm: this._forearmMat, button: this._buttonMat });
 
       for (const hand of [this.L, this.R]) this.scene.remove(hand.root);
       this.L = L;
@@ -802,6 +1024,8 @@ export class Hands {
     this._opacityInput = null;
     this._opacityVal = null;
     this._skinMat.dispose();
+    for (const mat of this._riggedSkinMats) mat.dispose();
+    this._riggedSkinMats = [];
     this._nailMat.dispose();
     this._forearmMat.dispose();
     this._forearmAlphaMap.dispose();
