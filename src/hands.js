@@ -18,7 +18,11 @@ import { createHandSkinMaterial } from './handmaterial.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
-import { travelLead, easeInOut, blendPose } from './motion.js';
+import {
+  travelLead, easeInOut, blendPose, PRESS_EASE_S,
+  sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
+  isFingerSustaining, isChordSustaining, transitionProgress,
+} from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
@@ -372,10 +376,10 @@ class RiggedHand {
     this.rollQuat = new THREE.Quaternion();
     this._yawQuat = new THREE.Quaternion();
     this._pitchQuat = new THREE.Quaternion();
+    this._prevPos = new THREE.Vector3();
     this._offset = new THREE.Vector3();
-    this._target = new THREE.Vector3();
-    this._acc = new THREE.Vector3();
     this._tiltEuler = new THREE.Euler();
+    this._idleHover = 0;
     this.roll = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
@@ -440,6 +444,12 @@ class RiggedHand {
       let blackCount = 0;
       for (const e of entries) if (isBlack(e.midi)) blackCount++;
       c.wristPitch = blackKeyWristPitch(entries.length ? blackCount / entries.length : 0);
+      // Pre-compute chord velocity & black-key profile for key-dip tracking.
+      const chordNotes = Object.values(c.fingers);
+      const velSum = chordNotes.reduce((acc, n) => acc + (Number.isFinite(n.velocity) ? n.velocity : 0.8), 0);
+      c.avgVelocity = chordNotes.length ? velSum / chordNotes.length : 0.8;
+      c.allBlack = chordNotes.length > 0 && chordNotes.every((n) => isBlack(n.midi));
+      c.pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
     }
 
     if (this.chords.length) {
@@ -458,23 +468,24 @@ class RiggedHand {
     return travelLead(c.wrist.distanceTo(prev.wrist), c.time - prev.time);
   }
 
-  // Pick the chord the hand is playing or moving to. A chord becomes current
-  // only when its own travel window opens, so the previous pose holds until
-  // the movement can start.
+  // Pick the chord the hand is playing or moving to. Hold the current chord
+  // while any of its fingers are still sustaining so held tips stay anchored
+  // on their keys in world space.
   _advance(t) {
     while (this.idx + 1 < this.chords.length
+      && !isChordSustaining(this.chords[this.idx], t)
       && this.chords[this.idx + 1].time - t <= this._lead(this.idx + 1)) this.idx++;
   }
 
   // Where the pose is along the travel: the chord it left, the chord it is
-  // reaching for, and how far it has got. A seek and a playthrough both sample
-  // this, so the hand looks the same whether the clock ran or jumped.
+  // reaching for, and how far it has got. Gated on `from` sustain so travel
+  // begins smoothly at release (`s = 0`) and lands phase-locked (`s = 1`).
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
     if (!from) return { from: to, to, s: 1 };
     const lead = this._lead(this.idx);
-    const s = lead > 0 ? Math.min(1, Math.max(0, (t - (to.time - lead)) / lead)) : 1;
+    const s = transitionProgress(from, to, lead, t);
     return { from, to, s };
   }
 
@@ -484,9 +495,15 @@ class RiggedHand {
     const c = this.chords[this.idx];
     if (!c) return;
     const tr = this._transition(t);
-    // Land on the path the frame loop would have driven, so a seek into the
-    // middle of a shift shows a hand in transit rather than one that jumped.
-    this.pos.lerpVectors(tr.from.wrist, tr.to.wrist, easeInOut(tr.s));
+    const active = t >= c.time - 0.04 && t <= c.end + 0.1;
+    // Land on the exact path the frame loop drives so a seek matches playback.
+    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
+    this._idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    this.pos.set(sx, sy + yOff, sz);
+    this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
     for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
     this._pose(tr);
@@ -502,28 +519,35 @@ class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
 
-    // The wrist arcs over the keys while the pose travels, and settles as the
-    // fingers land: sin(pi s) is zero at both ends of the window, so the strike
-    // still meets the key. The arc grows with the distance travelled, because a
-    // leap lifts the whole hand and a neighbouring key does not.
-    const travelled = c.wrist.distanceTo(tr.from.wrist);
-    const lift = Math.sin(Math.PI * tr.s) * Math.min(1.0, travelled * 0.18);
-    // The press dip matches the fingertip pad, so a struck tip meets the key
-    // surface instead of punching through it.
-    this._target.set(c.wrist.x, c.wrist.y + lift + (active ? -TIP_PAD : 0.1), c.wrist.z);
+    // Sample the wrist deterministically in song time so wrist arrival stays
+    // phase-locked with finger spread and palm roll at every playback speed.
+    this._prevPos.copy(this.pos);
+    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s);
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
 
-    const w = 14;
-    this._acc.set(
-      (this._target.x - this.pos.x) * w * w - this.vel.x * 2 * w,
-      (this._target.y - this.pos.y) * w * w - this.vel.y * 2 * w,
-      (this._target.z - this.pos.z) * w * w - this.vel.z * 2 * w,
-    );
-    this.vel.addScaledVector(this._acc, dt);
-    this.pos.addScaledVector(this.vel, dt);
+    // Smoothly ease idle hover between distant phrases without any single-frame
+    // Y step at travel start, while keeping the `s = 1` strike endpoint exact.
+    const hoverTarget = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    if (hoverTarget === 0 && active && tr.s >= 1) {
+      this._idleHover = 0;
+    } else {
+      const hoverRate = dt > 0 ? Math.min(1, dt / PRESS_EASE_S) : 1;
+      this._idleHover += (hoverTarget - this._idleHover) * hoverRate;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip) + this._idleHover;
+    this.pos.set(wx, wy + yOff, wz);
+
+    // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
+    if (dt > 1e-4) {
+      this.vel.subVectors(this.pos, this._prevPos).divideScalar(dt);
+    } else {
+      this.vel.set(0, 0, 0);
+    }
 
     // Pronation, shoulder-anchored yaw, and black-key pitch ride the travel
     // window in `_pose()`. Extra velocity-driven tilt stays off during contact.
-    const travelling = active ? 0 : 1;
+    const travelling = active || tr.s <= 0 || tr.s >= 1 ? 0 : 1;
     this._tiltEuler.set(
       0,
       THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * travelling,
@@ -531,19 +555,31 @@ class RiggedHand {
     );
     this.tilt.setFromEuler(this._tiltEuler);
 
-    this._curl(t, dt, c, active);
+    this._curl(t, dt, tr, active);
     this._pose(tr);
     this._place();
   }
 
-  _curl(t, dt, c, active) {
+  _curl(t, dt, tr, active) {
+    const c = tr.to;
+    const prev = tr.from !== tr.to ? tr.from : null;
     for (const finger of [1, 2, 3, 4, 5]) {
       const note = c.fingers[finger];
-      const striking = active && note && t >= note.time - 0.03;
+      const sustainingCurrent = isFingerSustaining(c, finger, t);
+      const striking = active && note && t >= note.time - 0.03
+        && (sustainingCurrent || t <= note.time + 0.06);
+      const sustainingPrev = !striking && prev && isFingerSustaining(prev, finger, t);
       const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
       const solved = c.strikeCurls && c.strikeCurls[finger];
-      const target = striking ? (solved || rest.map((v, i) => v + STRIKE_CURL[finger][i])) : rest;
-      const rate = Math.min(1, dt * (striking ? 26 : 12));
+      let target = rest;
+      if (striking) {
+        const scale = velocityStrikeScale(note.velocity);
+        const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
+        target = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
+      } else if (sustainingPrev) {
+        target = (prev.strikeCurls && prev.strikeCurls[finger]) || rest;
+      }
+      const rate = Math.min(1, dt * (striking ? 26 : sustainingPrev ? 20 : 12));
       this.curls[finger] = this.curls[finger].map((v, i) => v + (target[i] - v) * rate);
     }
   }
