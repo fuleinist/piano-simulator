@@ -10,6 +10,7 @@ import { MidiBus } from './midibus.js';
 import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
+import { KEYBOARD_SHADOW_FRUSTUM } from './handmaterialpolicy.js';
 
 // Camera presets. "top" is the default: a true 90° overhead view, with the
 // camera directly above its target, so the keys read at their real width and
@@ -209,12 +210,17 @@ export class Scene {
     const key = new THREE.DirectionalLight(0xfff0da, 2.4);
     key.position.set(20, 44, 26);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(KEYBOARD_SHADOW_FRUSTUM.mapSize, KEYBOARD_SHADOW_FRUSTUM.mapSize);
     const c = key.shadow.camera;
-    c.left = -85; c.right = 85; c.top = 85; c.bottom = -85; c.near = 1; c.far = 260;
-    key.shadow.bias = -0.0004;
-    key.shadow.normalBias = 0.02;
-    key.shadow.radius = 4;
+    c.left = KEYBOARD_SHADOW_FRUSTUM.left;
+    c.right = KEYBOARD_SHADOW_FRUSTUM.right;
+    c.top = KEYBOARD_SHADOW_FRUSTUM.top;
+    c.bottom = KEYBOARD_SHADOW_FRUSTUM.bottom;
+    c.near = KEYBOARD_SHADOW_FRUSTUM.near;
+    c.far = KEYBOARD_SHADOW_FRUSTUM.far;
+    key.shadow.bias = KEYBOARD_SHADOW_FRUSTUM.bias;
+    key.shadow.normalBias = KEYBOARD_SHADOW_FRUSTUM.normalBias;
+    key.shadow.radius = KEYBOARD_SHADOW_FRUSTUM.radius;
     this.scene.add(key);
 
     const rim = new THREE.DirectionalLight(0x5f7dff, 0.6);
