@@ -180,3 +180,13 @@ test('NoteSchedule notifies sink.pedal on soft-pedal transitions and resets on d
     { name: 'soft', down: false, time: 1 },
   ]);
 });
+
+test('player.js passes explicit urls to Tone.Sampler so Tone.js never remaps options as pitches', async () => {
+  const fs = await import('node:fs');
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  const calls = [...playerSrc.matchAll(/new Tone\.Sampler\(\{([\s\S]*?)\}\)/g)];
+  assert.ok(calls.length > 0, 'expected at least one Tone.Sampler construction in src/player.js');
+  for (const match of calls) {
+    assert.match(match[1], /\burls\s*:/, 'Tone.Sampler options must include an explicit urls property');
+  }
+});

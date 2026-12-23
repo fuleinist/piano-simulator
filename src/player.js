@@ -104,27 +104,34 @@ export class Player {
     // Three register-aware samplers (bass, mid, undamped treble) share one
     // preloaded sample bank so only 30 MP3s are fetched while each register
     // keeps its own release time and pianist-perspective stereo position.
+    // Construct each `Tone.Sampler` inside `onload` with an explicit `urls`
+    // map so Tone.js never remaps `{ release, volume }` as a SamplesMap.
     this.zones = new Map();
     for (const zone of REGISTER_ZONES) {
       const panner = new Tone.Panner(zone.pan).connect(this.toneFilter);
-      const sampler = new Tone.Sampler({
-        release: zone.release,
-        volume: MASTERING_CHAIN.samplerVolumeDb,
-      }).connect(panner);
-      this.zones.set(zone.id, { zone, sampler, panner });
+      this.zones.set(zone.id, { zone, sampler: null, panner });
     }
-    this.sampler = this.zones.get('mid').sampler;
+    this.sampler = null;
 
     this._sharedBuffers = new Tone.ToneAudioBuffers({
       urls,
       baseUrl: '/samples/piano/',
       onload: () => {
-        for (const note of Object.keys(urls)) {
-          const buf = this._sharedBuffers.get(note);
-          for (const { sampler } of this.zones.values()) sampler.add(note, buf);
+        const loaded = {};
+        for (const note of Object.keys(urls)) loaded[note] = this._sharedBuffers.get(note);
+        for (const entry of this.zones.values()) {
+          entry.sampler = new Tone.Sampler({
+            urls: loaded,
+            release: entry.zone.release,
+            volume: MASTERING_CHAIN.samplerVolumeDb,
+          }).connect(entry.panner);
         }
+        this.sampler = this.zones.get('mid').sampler;
         this.ready = true;
         this._emit();
+      },
+      onerror: (err) => {
+        console.error('Failed to load piano samples:', err);
       },
     });
   }
@@ -141,7 +148,6 @@ export class Player {
 
       // Parallel studio aux send: dry signal stays crisp while a pre-delayed
       // stereo hall convolution tail blends in behind it.
-      this.toneFilter.connect(this.hpf);
       this.reverbReturn = new Tone.Gain(REVERB_CONFIG.wet).connect(this.hpf);
       this.verb = new Tone.Convolver({
         url: new Tone.ToneAudioBuffer(audioBuf),
@@ -149,6 +155,7 @@ export class Player {
       }).connect(this.reverbReturn);
       this.reverbPreDelay = new Tone.Delay(REVERB_CONFIG.preDelay).connect(this.verb);
       this.toneFilter.connect(this.reverbPreDelay);
+      this.toneFilter.connect(this.hpf);
     } catch {
       this.verb = new Tone.Freeverb({
         roomSize: 0.55,
@@ -310,12 +317,14 @@ export class Player {
 
   _attack(midi, time, velocity) {
     if (!this.ready) return;
-    this._samplerFor(midi).triggerAttack(noteName(midi), this.clock.clockFor(time), velocity);
+    const sampler = this._samplerFor(midi);
+    if (sampler) sampler.triggerAttack(noteName(midi), this.clock.clockFor(time), velocity);
   }
 
   _release(midi, time) {
     if (!this.ready) return;
-    this._samplerFor(midi).triggerRelease(noteName(midi), this.clock.clockFor(time));
+    const sampler = this._samplerFor(midi);
+    if (sampler) sampler.triggerRelease(noteName(midi), this.clock.clockFor(time));
   }
 
   _pedal(name, down, time) {
@@ -336,7 +345,9 @@ export class Player {
     if (this.toneFilter) this._syncToneFilterNow(false);
     if (!this.ready) return;
     const now = Tone.getContext().currentTime;
-    for (const { sampler } of this.zones.values()) sampler.releaseAll(now);
+    for (const { sampler } of this.zones.values()) {
+      if (sampler) sampler.releaseAll(now);
+    }
   }
 
   /** Press the keys that the frame now reaches. The sound is already scheduled. */
