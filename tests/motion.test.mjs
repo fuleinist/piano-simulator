@@ -8,21 +8,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
+import * as THREE from 'three';
+import * as MidiNS from '@tonejs/midi';
 import {
   TRAVEL_BASE_S, TRAVEL_PER_KEY_S, MAX_LEAD_S, GAP_SHARE,
   KEY_PRESS_ANGLE, MAX_TRAVEL_ARC,
+  ANCHOR_ERROR_FULL, ANCHOR_ERROR_MAX,
   travelLead, easeInOut, blendPose,
   wristArcHeight, sampleWristPosition, keyDipDepth, wristPressOffset,
   velocityStrikeScale, isFingerSustaining, isChordSustaining,
-  chordSustainEnd, transitionProgress, solveFingerAnchor,
+  chordSustainEnd, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from '../src/motion.js';
+import { assignFingering } from '../src/fingering.js';
 import {
   REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
 } from '../src/handrig.js';
 import { keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
 // The ramp export only exists after the issue #109 fix, so importing it here
 // makes this regression test fail outright against the old hard-release code.
-import { sustainingAnchorWeight } from '../src/hands.js';
+import { RiggedHand, sustainingAnchorWeight } from '../src/hands.js';
 
 const FINGERS = [1, 2, 3, 4, 5];
 
@@ -534,4 +538,134 @@ test('60 fps sustaining-tip anchor regression on hand-right rig: bounded wrist s
   // world step per 60 fps frame across the release must stay bounded.
   assert.ok(sawRampWeight, 'sustaining anchor weight ramps fractionally across the release instead of hard-dropping');
   assert.ok(maxReleaseStep < 1.2, `max fingertip step per 60 fps frame across the release stays bounded (${maxReleaseStep.toFixed(3)} u)`);
+});
+
+test('anchorReachWeight holds full weight below ANCHOR_ERROR_FULL and fades smoothly to 0 at ANCHOR_ERROR_MAX', () => {
+  assert.equal(anchorReachWeight(0), 1);
+  assert.equal(anchorReachWeight(ANCHOR_ERROR_FULL), 1);
+  assert.equal(anchorReachWeight(ANCHOR_ERROR_MAX), 0);
+  assert.equal(anchorReachWeight(15.05), 0);
+  assert.equal(anchorReachWeight(NaN), 0);
+  assert.equal(anchorReachWeight(Infinity), 0);
+
+  const mid = (ANCHOR_ERROR_FULL + ANCHOR_ERROR_MAX) / 2;
+  assert.ok(Math.abs(anchorReachWeight(mid) - 0.5) < 1e-12, 'smoothstep midpoint is 0.5');
+
+  let prev = 1;
+  for (let i = 1; i <= 20; i++) {
+    const err = ANCHOR_ERROR_FULL + (ANCHOR_ERROR_MAX - ANCHOR_ERROR_FULL) * (i / 20);
+    const w = anchorReachWeight(err);
+    assert.ok(w <= prev + 1e-12, `monotonically non-increasing at err=${err.toFixed(3)}`);
+    prev = w;
+  }
+});
+
+test('issue #110: RiggedHand keeps anchored tip-to-anchor gap < 0.3 u and skips unreachable long-travel pins (Moonlight 318.38 s)', () => {
+  const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const bonesByName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    bonesByName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = bonesByName.get(j.name);
+    if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+    else root.add(b);
+  }
+
+  const buf = fs.readFileSync(new URL('../public/midi/mond_1.mid', import.meta.url));
+  const midi = new Midi(buf);
+  const raw = [];
+  midi.tracks.forEach((track, ti) => {
+    if (track.channel === 9) return;
+    for (const n of track.notes) {
+      if (n.midi < 21 || n.midi > 108) continue;
+      raw.push({
+        midi: n.midi,
+        time: n.time,
+        duration: n.duration,
+        end: n.time + n.duration,
+        velocity: n.velocity,
+        track: ti,
+      });
+    }
+  });
+  raw.sort((a, b) => a.time - b.time || a.midi - b.midi);
+  const notes = assignFingering(raw);
+
+  const hand = new RiggedHand('R', { scene: root });
+  hand.load(notes, 'R');
+
+  const tipBones = {
+    1: 'thumb-tip',
+    2: 'index-finger-tip',
+    3: 'middle-finger-tip',
+    4: 'ring-finger-tip',
+    5: 'pinky-finger-tip',
+  };
+  const v = new THREE.Vector3();
+  const dt = 1 / 60;
+
+  // 1. Long wrist travel window around t = 318.38 s (where the thumb's old
+  // anchor previously produced a > 15 u gap while still reported as active).
+  hand.seek(317.5);
+  let maxLongTravelGap = 0;
+  let anchoredAt31838 = false;
+  let prevWrist = null;
+  let prevTips = null;
+  let isolatedSnaps = 0;
+  for (let t = 317.5; t <= 319.5; t += dt) {
+    hand.update(t, dt);
+    const tr = hand._transition(t);
+    const curWrist = hand.pos.clone();
+    const curTips = {};
+    for (const f of FINGERS) {
+      hand.bones[tipBones[f]].getWorldPosition(v);
+      curTips[f] = v.clone();
+      const anchor = hand._sustainedAnchor(tr, f, t);
+      if (anchor) {
+        const gap = Math.hypot(v.x - anchor[0], v.y - anchor[1], v.z - anchor[2]);
+        if (gap > maxLongTravelGap) maxLongTravelGap = gap;
+        if (f === 1 && t >= 318.35 && t <= 318.42) anchoredAt31838 = true;
+      }
+    }
+    if (prevWrist && prevTips && curWrist.distanceTo(prevWrist) < 0.6) {
+      for (const f of FINGERS) {
+        if (curTips[f].distanceTo(prevTips[f]) > 1.5) isolatedSnaps++;
+      }
+    }
+    prevWrist = curWrist;
+    prevTips = curTips;
+  }
+  assert.equal(anchoredAt31838, false, 'unreachable thumb anchor at 318.38 s is skipped');
+  assert.ok(maxLongTravelGap < ANCHOR_ERROR_MAX, `anchored tip-to-anchor gap stays under ${ANCHOR_ERROR_MAX} u (measured ${maxLongTravelGap.toFixed(4)} u)`);
+  assert.equal(isolatedSnaps, 0, 'no isolated > 1.5 u fingertip snaps across the 318.38 s transition');
+
+  // 2. Reachable hold window (Moonlight RH chord 57..60, 23.20..24.00 s):
+  // pinky remains actively anchored with tight tip-to-anchor tracking.
+  hand.seek(22.8);
+  let chord57AnchoredFrames = 0;
+  let chord57MaxGap = 0;
+  for (let t = 22.8; t <= 24.2; t += dt) {
+    hand.update(t, dt);
+    const tr = hand._transition(t);
+    for (const f of FINGERS) {
+      const anchor = hand._sustainedAnchor(tr, f, t);
+      if (!anchor) continue;
+      hand.bones[tipBones[f]].getWorldPosition(v);
+      const gap = Math.hypot(v.x - anchor[0], v.y - anchor[1], v.z - anchor[2]);
+      assert.ok(gap < ANCHOR_ERROR_MAX, `anchored gap at t=${t.toFixed(3)} f=${f} stays under ${ANCHOR_ERROR_MAX} u (got ${gap.toFixed(4)} u)`);
+      if (f === 5 && t >= 23.20 && t <= 24.00) {
+        chord57AnchoredFrames++;
+        if (gap > chord57MaxGap) chord57MaxGap = gap;
+      }
+    }
+  }
+  assert.ok(chord57AnchoredFrames >= 30, `chord 57 pinky remains actively anchored (${chord57AnchoredFrames} frames)`);
+  assert.ok(chord57MaxGap < 0.15, `chord 57 pinky tip-to-anchor gap stays < 0.15 u (measured ${chord57MaxGap.toFixed(4)} u)`);
 });

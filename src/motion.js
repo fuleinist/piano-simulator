@@ -322,3 +322,25 @@ export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTa
   }
   return { curls, abduction, error: Math.sqrt(bestErr) };
 }
+
+/**
+ * Residual distance thresholds (scene units) for `solveFingerAnchor`.
+ * Below `ANCHOR_ERROR_FULL` the pin keeps full weight; between full and
+ * `ANCHOR_ERROR_MAX` it fades smoothly to 0; at or above `ANCHOR_ERROR_MAX`
+ * the key is out of reach and the pin is skipped so the finger follows the wrist.
+ */
+export const ANCHOR_ERROR_FULL = 0.12;
+export const ANCHOR_ERROR_MAX = 0.30;
+
+/**
+ * Reachability weight in `[0, 1]` for a sustaining fingertip anchor given the
+ * Euclidean residual returned by `solveFingerAnchor`.
+ */
+export function anchorReachWeight(error, fullError = ANCHOR_ERROR_FULL, maxError = ANCHOR_ERROR_MAX) {
+  if (!Number.isFinite(error) || error >= maxError) return 0;
+  if (error <= fullError) return 1;
+  const span = maxError - fullError;
+  if (!(span > 0)) return 0;
+  const u = (maxError - error) / span;
+  return u * u * (3 - 2 * u);
+}
