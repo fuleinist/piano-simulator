@@ -1,0 +1,254 @@
+// Audio DSP policy and procedural impulse-response synthesis. Pure module:
+// zero Tone.js, Three.js, or DOM imports so Node tests can verify velocity
+// curves, register-aware release times, stereo panning, soft-pedal tone
+// cutoffs, and stereo concert-hall IR generation without a browser.
+
+export const MIDI_MIN = 21; // A0
+export const MIDI_MAX = 108; // C8
+
+// Acoustic grand pianos have no dampers on the top ~19 keys (F#6–C8, MIDI 90+).
+export const UNDAMPED_MIDI = 90;
+
+/**
+ * Mastering bus configuration placed between the piano samplers and the
+ * master volume `Tone.Gain` (which remains connected to `Tone.Destination`
+ * so `#volume` and `Recorder` keep working unchanged).
+ */
+export const MASTERING_CHAIN = Object.freeze({
+  masterGain: 0.9,
+  samplerVolumeDb: -5,
+  hpfHz: 28, // clears sub-audible rumble below A0 (27.5 Hz)
+  eq: Object.freeze({
+    low: 1.5,
+    mid: -1.5,
+    high: 1.0,
+    lowFrequency: 200,
+    highFrequency: 4000,
+  }),
+  compressor: Object.freeze({
+    threshold: -18,
+    ratio: 2.5,
+    attack: 0.015,
+    release: 0.18,
+    knee: 12,
+  }),
+  limiterDb: -1,
+});
+
+/**
+ * Procedural stereo concert-hall convolution reverb parameters.
+ * Zero external audio assets: `generateHallIRSamples` synthesizes a smooth,
+ * frequency-damped stereo impulse response once at startup.
+ */
+export const REVERB_CONFIG = Object.freeze({
+  duration: 2.1,
+  preDelay: 0.022,
+  decay: 2.8,
+  wet: 0.22,
+  dampingHz: 4800,
+  earlyReflectionMs: Object.freeze([11, 17, 23, 31, 43, 53]),
+  seed: 0x5049414e,
+});
+
+/**
+ * Low-pass tone filter driven by CC67 (una corda / soft pedal).
+ * Soft-pedal presses shift the felt hammer onto fewer strings, darkening
+ * high harmonics in addition to reducing attack level.
+ */
+export const TONE_FILTER = Object.freeze({
+  openHz: 16000,
+  softHz: 3600,
+  rampSeconds: 0.035,
+});
+
+/**
+ * Non-linear hammer velocity mapping. Lowering the floor from 0.30 to 0.08
+ * and applying a convex exponent lets pianissimo passages whisper while
+ * preserving full fortissimo impact (mapVelocity(1) === 1).
+ */
+export const VELOCITY_CURVE = Object.freeze({
+  floor: 0.08,
+  exponent: 1.55,
+  melodyLift: 0.05,
+  softScale: 0.6,
+});
+
+/**
+ * Three acoustic register zones sharing one preloaded sample bank.
+ * Gives bass strings slightly slower felt damping, mid keys crisp damping,
+ * and top treble keys (MIDI 90–108) natural undamped ring-out, while placing
+ * bass slightly left and treble slightly right from the pianist's bench.
+ */
+export const REGISTER_ZONES = Object.freeze([
+  Object.freeze({ id: 'bass', minMidi: MIDI_MIN, maxMidi: 52, release: 0.52, pan: -0.28 }),
+  Object.freeze({ id: 'mid', minMidi: 53, maxMidi: UNDAMPED_MIDI - 1, release: 0.34, pan: 0 }),
+  Object.freeze({ id: 'treble', minMidi: UNDAMPED_MIDI, maxMidi: MIDI_MAX, release: 1.65, pan: 0.28 }),
+]);
+
+function clamp(value, lo, hi) {
+  if (!Number.isFinite(value)) return lo;
+  return Math.min(hi, Math.max(lo, value));
+}
+
+/**
+ * Map a normalized MIDI note velocity [0..1] through an acoustic piano dynamic
+ * curve, applying optional melody voicing lift and una corda soft-pedal scaling.
+ *
+ * Guarantees exact endpoints:
+ *   mapVelocity(1) === 1
+ *   mapVelocity(1, { soft: true }) === 0.6
+ *
+ * @param {number} rawVelocity MIDI velocity in [0, 1]
+ * @param {{ soft?: boolean, melody?: boolean }} [options]
+ * @returns {number} mapped trigger velocity in [0, 1]
+ */
+export function mapVelocity(rawVelocity, { soft = false, melody = false } = {}) {
+  const v = clamp(rawVelocity, 0, 1);
+  let level = VELOCITY_CURVE.floor + (1 - VELOCITY_CURVE.floor) * (v ** VELOCITY_CURVE.exponent);
+  if (melody && v > 0) level = Math.min(1, level + VELOCITY_CURVE.melodyLift);
+  if (soft) level *= VELOCITY_CURVE.softScale;
+  return clamp(level, 0, 1);
+}
+
+/**
+ * Return the acoustic register zone for a MIDI note number.
+ * Out-of-range pitches clamp to the bass or treble zone.
+ */
+export function zoneForMidi(midi) {
+  const m = Number.isFinite(midi) ? midi : 60;
+  for (const zone of REGISTER_ZONES) {
+    if (m <= zone.maxMidi) return zone;
+  }
+  return REGISTER_ZONES[REGISTER_ZONES.length - 1];
+}
+
+/**
+ * Continuous register-aware release time in seconds for a MIDI pitch:
+ * - Bass (A0) damps slightly slower (~0.55 s) due to heavier string mass
+ * - Mid register (C4–F6) damps crisply (~0.32 s)
+ * - Treble (F#6–C8, MIDI >= 90) has no dampers on a grand piano (~1.65 s)
+ */
+export function releaseTimeForMidi(midi) {
+  const m = clamp(midi, MIDI_MIN, MIDI_MAX);
+  if (m >= UNDAMPED_MIDI) return 1.65;
+  const bassRatio = clamp((60 - m) / (60 - MIDI_MIN), 0, 1);
+  return 0.32 + 0.23 * bassRatio;
+}
+
+/**
+ * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
+ * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
+ */
+export function panForMidi(midi, width = 0.32) {
+  const w = clamp(width, 0, 1);
+  const norm = (clamp(midi, MIDI_MIN, MIDI_MAX) - MIDI_MIN) / (MIDI_MAX - MIDI_MIN);
+  return (norm * 2 - 1) * w;
+}
+
+/**
+ * Target low-pass filter cutoff (Hz) for the una corda soft pedal state.
+ */
+export function toneCutoffHz({ soft = false } = {}) {
+  return soft ? TONE_FILTER.softHz : TONE_FILTER.openHz;
+}
+
+/** Deterministic PRNG (Mulberry32) so synthesized IR buffers are reproducible. */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Synthesize a deterministic stereo concert-hall impulse response as two
+ * Float32Arrays (left and right). Combines asymmetric early reflections with
+ * a decorrelated, air-damped exponential diffuse tail so the reverb sounds
+ * warm and spatial without shipping external WAV/MP3 IR files.
+ *
+ * @param {{
+ *   sampleRate?: number,
+ *   duration?: number,
+ *   decay?: number,
+ *   dampingHz?: number,
+ *   seed?: number,
+ * }} [options]
+ * @returns {{ left: Float32Array, right: Float32Array, length: number, sampleRate: number }}
+ */
+export function generateHallIRSamples({
+  sampleRate = 44100,
+  duration = REVERB_CONFIG.duration,
+  decay = REVERB_CONFIG.decay,
+  dampingHz = REVERB_CONFIG.dampingHz,
+  seed = REVERB_CONFIG.seed,
+} = {}) {
+  const sr = clamp(Math.round(sampleRate), 8000, 192000);
+  const dur = clamp(duration, 0.2, 6.0);
+  const dec = clamp(decay, 0.5, 10.0);
+  const damp = clamp(dampingHz, 500, sr * 0.45);
+  const length = Math.max(1, Math.round(sr * dur));
+
+  const left = new Float32Array(length);
+  const right = new Float32Array(length);
+  const rand = mulberry32(seed);
+
+  // Asymmetric early reflections establish room geometry and stereo width.
+  REVERB_CONFIG.earlyReflectionMs.forEach((ms, idx) => {
+    const baseSample = Math.round((ms / 1000) * sr);
+    const amp = 0.42 * (0.78 ** idx);
+    const sign = idx % 2 === 0 ? 1 : -1;
+    const offset = Math.round(0.0022 * sr);
+    if (baseSample < length) {
+      if (idx % 2 === 0) {
+        left[baseSample] += amp;
+        if (baseSample + offset < length) right[baseSample + offset] += amp * 0.65 * sign;
+      } else {
+        right[baseSample] += amp;
+        if (baseSample + offset < length) left[baseSample + offset] += amp * 0.65 * sign;
+      }
+    }
+  });
+
+  // Decorrelated stereo diffuse tail with progressive high-frequency air damping.
+  const fadeSamples = Math.max(1, Math.round(0.004 * sr));
+  let lpL = 0;
+  let lpR = 0;
+  for (let i = 0; i < length; i++) {
+    const progress = i / length;
+    const attack = i < fadeSamples ? i / fadeSamples : 1;
+    // Exponential envelope reaches ~-60 dB by the end of `duration`.
+    const env = attack * Math.exp(-dec * 2.3 * progress);
+    const whiteL = rand() * 2 - 1;
+    const whiteR = rand() * 2 - 1;
+
+    // Cutoff smoothly darkens from `dampingHz` toward 1200 Hz over the tail.
+    const cutoff = damp * (1 - 0.68 * progress);
+    const alpha = Math.min(0.99, (2 * Math.PI * cutoff) / (sr + 2 * Math.PI * cutoff));
+    lpL += alpha * (whiteL - lpL);
+    lpR += alpha * (whiteR - lpR);
+
+    left[i] += lpL * env * 0.55;
+    right[i] += lpR * env * 0.55;
+  }
+
+  // Peak-normalize to 0.85 so convolution gain stays predictable and clip-free.
+  let peak = 0;
+  for (let i = 0; i < length; i++) {
+    const aL = Math.abs(left[i]);
+    const aR = Math.abs(right[i]);
+    if (aL > peak) peak = aL;
+    if (aR > peak) peak = aR;
+  }
+  if (peak > 1e-6) {
+    const scale = 0.85 / peak;
+    for (let i = 0; i < length; i++) {
+      left[i] *= scale;
+      right[i] *= scale;
+    }
+  }
+
+  return { left, right, length, sampleRate: sr };
+}
