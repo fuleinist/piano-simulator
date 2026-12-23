@@ -20,8 +20,9 @@ import {
 } from './handrig.js';
 import {
   travelLead, easeInOut, blendPose, PRESS_EASE_S,
+  ANCHOR_ERROR_MAX,
   sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
-  isFingerSustaining, transitionProgress, solveFingerAnchor,
+  isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
@@ -442,6 +443,13 @@ export class RiggedHand {
     this._extraQuat = new THREE.Quaternion();
     this._invExtraQuat = new THREE.Quaternion();
     this._anchorRel = new THREE.Vector3();
+    this._anchorTarget = [0, 0, 0];
+    this._activeAnchors = { 1: null, 2: null, 3: null, 4: null, 5: null };
+    this._anchorWeight = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    this._lastPinnedCurls = { 1: null, 2: null, 3: null, 4: null, 5: null };
+    this._lastPinnedAbd = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    this._lastAnchorChord = null;
+    this._lastAnchorTime = NaN;
     this._prevPos = new THREE.Vector3();
     this._offset = new THREE.Vector3();
     this._tiltEuler = new THREE.Euler();
@@ -678,8 +686,13 @@ export class RiggedHand {
     this.pos.set(sx, sy + yOff, sz);
     this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
-    for (const finger of [1, 2, 3, 4, 5]) this.curls[finger] = REST_CURLS[finger].slice();
-    this._pose(tr, t);
+    for (const finger of [1, 2, 3, 4, 5]) {
+      this.curls[finger] = REST_CURLS[finger].slice();
+      this._anchorWeight[finger] = 0;
+      this._lastPinnedCurls[finger] = null;
+      this._lastPinnedAbd[finger] = 0;
+    }
+    this._pose(tr, t, 0);
     this._place();
   }
 
@@ -718,9 +731,12 @@ export class RiggedHand {
       this.vel.set(0, 0, 0);
     }
 
+    this._curl(t, dt, tr, active);
+    this._pose(tr, t, dt);
+
     // Pronation, shoulder-anchored yaw, and black-key pitch ride the travel
     // window in `_pose()`. Extra velocity-driven tilt stays off during contact
-    // or while any finger is sustaining a key.
+    // or while any finger is actively anchored on a sustaining key.
     const hasSustained = this._hasAnySustained(tr, t);
     const travelling = active || hasSustained || tr.s <= 0 || tr.s >= 1 ? 0 : 1;
     this._tiltEuler.set(
@@ -730,12 +746,10 @@ export class RiggedHand {
     );
     this.tilt.setFromEuler(this._tiltEuler);
 
-    this._curl(t, dt, tr, active);
-    this._pose(tr, t);
     this._place();
   }
 
-  _sustainedAnchor(tr, finger, t) {
+  _rawSustainedAnchor(tr, finger, t) {
     const c = tr.to;
     const prev = tr.from !== tr.to ? tr.from : null;
     const note = c.fingers[finger];
@@ -754,9 +768,31 @@ export class RiggedHand {
     return null;
   }
 
+  _sustainedAnchor(tr, finger, t) {
+    if (tr?.to === this._lastAnchorChord && t === this._lastAnchorTime) {
+      return this._activeAnchors[finger] || null;
+    }
+    const anchor = this._rawSustainedAnchor(tr, finger, t);
+    if (!anchor || sustainingAnchorWeight(tr, finger, t) <= 0) return null;
+    this._anchorRel
+      .set(anchor[0] - this.pos.x, anchor[1] - this.pos.y, anchor[2] - this.pos.z)
+      .applyQuaternion(this._invExtraQuat);
+    this._anchorTarget[0] = this._anchorRel.x;
+    this._anchorTarget[1] = this._anchorRel.y;
+    this._anchorTarget[2] = this._anchorRel.z;
+    const solved = solveFingerAnchor(
+      this.rig,
+      finger,
+      this.curls[finger],
+      this.abduction[finger],
+      this._anchorTarget,
+    );
+    return anchorReachWeight(solved.error) > 0 ? anchor : null;
+  }
+
   _hasAnySustained(tr, t) {
     for (const finger of [1, 2, 3, 4, 5]) {
-      if (this._sustainedAnchor(tr, finger, t)) return true;
+      if (this._rawSustainedAnchor(tr, finger, t)) return true;
     }
     return false;
   }
@@ -792,7 +828,7 @@ export class RiggedHand {
     }
   }
 
-  _pose(tr, t = tr.to.time) {
+  _pose(tr, t = tr.to.time, dt = 0) {
     const eased = easeInOut(tr.s);
     // The spread and the palm roll travel with the hand. The press stays with
     // the note: `_curl` animates each strike off its own onset, so a finger
@@ -820,38 +856,92 @@ export class RiggedHand {
     this._extraQuat.copy(this._yawQuat).multiply(this._pitchQuat).multiply(this.rollQuat);
     this._invExtraQuat.copy(this._extraQuat).invert();
 
+    this._lastAnchorChord = tr.to;
+    this._lastAnchorTime = t;
     for (const finger of [1, 2, 3, 4, 5]) {
       // Every finger takes its place from the ordered solve, so idle fingers
       // fan out with the playing ones instead of staying put and colliding.
       let curls = this.curls[finger];
       let abduction = pose.abduction[finger];
+      this._activeAnchors[finger] = null;
 
-      // Pin any sustaining fingertip to its held world-space key anchor while
-      // the wrist travels or other fingers strike.
-      const anchor = this._sustainedAnchor(tr, finger, t);
-      if (anchor) {
+      // Pin any reachable sustaining fingertip to its held world-space key
+      // anchor while the wrist travels or other fingers strike.
+      const anchor = this._rawSustainedAnchor(tr, finger, t);
+      const timeWeight = anchor ? sustainingAnchorWeight(tr, finger, t) : 0;
+      let targetWeight = 0;
+      let pinnedCurls = null;
+      let pinnedAbd = 0;
+
+      if (anchor && timeWeight > 0) {
         this._anchorRel
           .set(anchor[0] - this.pos.x, anchor[1] - this.pos.y, anchor[2] - this.pos.z)
           .applyQuaternion(this._invExtraQuat);
+        this._anchorTarget[0] = this._anchorRel.x;
+        this._anchorTarget[1] = this._anchorRel.y;
+        this._anchorTarget[2] = this._anchorRel.z;
         const solved = solveFingerAnchor(
           this.rig,
           finger,
           curls,
           abduction,
-          [this._anchorRel.x, this._anchorRel.y, this._anchorRel.z],
+          this._anchorTarget,
         );
-        // Issue #109: ramp the pin out over the final ANCHOR_FADE_S of the
-        // held note, blending the solved pin toward the strike pose so the
-        // tip leaves the key across several frames instead of snapping up in
-        // the one frame the anchor disappears.
-        const weight = sustainingAnchorWeight(tr, finger, t);
-        if (weight >= 1) {
-          curls = solved.curls;
-          abduction = solved.abduction;
-        } else {
-          curls = solved.curls.map((v, i) => curls[i] + (v - curls[i]) * weight);
-          abduction += (solved.abduction - abduction) * weight;
+        // Issue #110: fade and skip the pin when the IK residual exceeds
+        // ANCHOR_ERROR_MAX so long wrist travel does not pin a finger to an
+        // unreachable key. Combines with Issue #109's release-end fade.
+        const reachWeight = anchorReachWeight(solved.error);
+        targetWeight = timeWeight * reachWeight;
+        if (targetWeight > 0) {
+          pinnedCurls = solved.curls;
+          pinnedAbd = solved.abduction;
+          this._lastPinnedCurls[finger] = solved.curls;
+          this._lastPinnedAbd[finger] = solved.abduction;
         }
+      }
+
+      // Slew-limit anchor weight changes in both directions over ANCHOR_FADE_S
+      // so a fast wrist shift crossing ANCHOR_ERROR_MAX neither snaps out nor
+      // snaps in during a single frame.
+      const prevW = this._anchorWeight[finger];
+      let weight = targetWeight;
+      if (dt > 0) {
+        const maxDelta = dt / ANCHOR_FADE_S;
+        if (targetWeight < prevW) {
+          weight = Math.max(targetWeight, prevW - maxDelta);
+        } else if (targetWeight > prevW) {
+          weight = Math.min(targetWeight, prevW + maxDelta);
+        }
+      }
+      this._anchorWeight[finger] = weight;
+
+      if (weight > 0) {
+        const refCurls = pinnedCurls || this._lastPinnedCurls[finger];
+        const refAbd = pinnedCurls ? pinnedAbd : this._lastPinnedAbd[finger];
+        if (refCurls) {
+          if (weight >= 1) {
+            curls = refCurls;
+            abduction = refAbd;
+          } else {
+            curls = refCurls.map((v, i) => curls[i] + (v - curls[i]) * weight);
+            abduction += (refAbd - abduction) * weight;
+          }
+          if (anchor && targetWeight > 0) {
+            if (weight >= 1) {
+              this._activeAnchors[finger] = anchor;
+            } else {
+              const tip = fingerTip(this.rig, finger, curls, abduction, 0);
+              const gap = Math.hypot(
+                tip[0] - this._anchorTarget[0],
+                tip[1] - this._anchorTarget[1],
+                tip[2] - this._anchorTarget[2],
+              );
+              if (gap < ANCHOR_ERROR_MAX) this._activeAnchors[finger] = anchor;
+            }
+          }
+        }
+      } else {
+        this._lastPinnedCurls[finger] = null;
       }
 
       this.abduction[finger] = abduction;
