@@ -110,8 +110,11 @@ export const WHITE_KEY_LEVER = 5.4;
 export const BLACK_KEY_LEVER = 3.4;
 
 /** Maximum vertical travel arc height (scene units) and growth per white key travelled. */
-export const MAX_TRAVEL_ARC = 0.55;
-export const TRAVEL_ARC_PER_KEY = 0.06;
+export const MAX_TRAVEL_ARC = 0.95;
+export const TRAVEL_ARC_PER_KEY = 0.16;
+
+/** Natural angular frequency (rad/s) for the critically-damped wrist spring. */
+export const WRIST_SPRING_OMEGA = 15;
 
 /** Time constant (seconds) for easing idle hover when resting between distant phrases. */
 export const PRESS_EASE_S = 0.055;
@@ -124,8 +127,27 @@ function smoothstep(edge0, edge1, x) {
 }
 
 /**
+ * Exact analytical step for a critically-damped spring along one axis:
+ * solves x'' + 2*w*x' + w^2*(x - target) = 0 over `dt`. Unconditionally
+ * stable for any `dt >= 0`, preserving natural wrist momentum and carry-through
+ * across consecutive chords with zero overshoot.
+ */
+export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_OMEGA) {
+  if (!(dt > 0) || !Number.isFinite(dt)) return [pos, vel];
+  const w = Number.isFinite(omega) && omega > 0 ? omega : WRIST_SPRING_OMEGA;
+  const d = pos - target;
+  const decay = Math.exp(-w * dt);
+  const c = vel + w * d;
+  return [
+    target + (d + c * dt) * decay,
+    (vel - w * c * dt) * decay,
+  ];
+}
+
+/**
  * Parabolic-like vertical lift arc over the keys during a hand shift.
- * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched.
+ * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched,
+ * while keeping a breathing floor on brisk passages so hands never glide flat.
  */
 export function wristArcHeight(distanceKeys, s, leadSeconds = null) {
   const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 0));
@@ -133,7 +155,7 @@ export function wristArcHeight(distanceKeys, s, leadSeconds = null) {
   const dist = Number.isFinite(distanceKeys) ? Math.max(0, distanceKeys) : 0;
   const timeScale = leadSeconds == null
     ? 1
-    : smoothstep(0.08, 0.22, Number.isFinite(leadSeconds) ? leadSeconds : 0);
+    : 0.45 + 0.55 * smoothstep(0.05, 0.18, Number.isFinite(leadSeconds) ? leadSeconds : 0);
   return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY) * timeScale;
 }
 

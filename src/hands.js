@@ -19,9 +19,10 @@ import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
 } from './handrig.js';
 import {
-  travelLead, easeInOut, blendPose, PRESS_EASE_S,
-  ANCHOR_ERROR_MAX,
-  sampleWristPosition, keyDipDepth, wristPressOffset, velocityStrikeScale,
+  travelLead, easeInOut, blendPose,
+  ANCHOR_ERROR_MAX, WRIST_SPRING_OMEGA,
+  wristArcHeight, sampleWristPosition, stepCriticallyDamped,
+  keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from './motion.js';
 import {
@@ -433,6 +434,8 @@ export class RiggedHand {
 
     this.rig = buildRig({ source: `hand-${side}`, joints });
     this.calibration = quatFromMatrix(this.rig.rotation);
+    this._invCalibration = this.calibration.clone().invert();
+    this._sceneTilt = new THREE.Quaternion();
     this.wristModel = new THREE.Vector3()
       .fromArray(this.rig.worldPos.get('wrist'))
       .multiplyScalar(SCALE);
@@ -450,10 +453,11 @@ export class RiggedHand {
     this._lastPinnedAbd = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     this._lastAnchorChord = null;
     this._lastAnchorTime = NaN;
-    this._prevPos = new THREE.Vector3();
+    this._target = new THREE.Vector3();
     this._offset = new THREE.Vector3();
     this._tiltEuler = new THREE.Euler();
-    this._idleHover = 0;
+    this._tiltY = 0;
+    this._tiltZ = 0;
     this.roll = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
@@ -681,11 +685,13 @@ export class RiggedHand {
     const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
     const fromDip = tr.from.pressDip ?? TIP_PAD;
     const toDip = tr.to.pressDip ?? TIP_PAD;
-    this._idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
+    const idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover;
     this.pos.set(sx, sy + yOff, sz);
-    this._prevPos.copy(this.pos);
     this.vel.set(0, 0, 0);
+    this._tiltY = 0;
+    this._tiltZ = 0;
+    this.tilt.identity();
     for (const finger of [1, 2, 3, 4, 5]) {
       this.curls[finger] = REST_CURLS[finger].slice();
       this._anchorWeight[finger] = 0;
@@ -705,47 +711,40 @@ export class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
 
-    // Sample the wrist deterministically in song time so wrist arrival stays
-    // phase-locked with finger spread and palm roll at every playback speed.
-    this._prevPos.copy(this.pos);
-    const [wx, wy, wz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
-    const fromDip = tr.from.pressDip ?? TIP_PAD;
-    const toDip = tr.to.pressDip ?? TIP_PAD;
+    // Drive the wrist with an exact critically-damped physical spring toward
+    // the chord target + arched travel lift so consecutive notes flow with
+    // natural momentum and carry-through instead of stopping dead at each chord.
+    const travelled = c.wrist.distanceTo(tr.from.wrist);
+    const lift = wristArcHeight(travelled, tr.s, tr.lead);
+    const pressDip = c.pressDip ?? TIP_PAD;
+    const targetY = c.wrist.y + lift + (active ? -pressDip : 0.12);
+    this._target.set(c.wrist.x, targetY, c.wrist.z);
 
-    // Smoothly ease idle hover between distant phrases without any single-frame
-    // Y step at travel start, while keeping the `s = 1` strike endpoint exact.
-    const hoverTarget = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
-    if (hoverTarget === 0 && active && tr.s >= 1) {
-      this._idleHover = 0;
+    if (dt > 0) {
+      const [nx, vx] = stepCriticallyDamped(this.pos.x, this.vel.x, this._target.x, dt, WRIST_SPRING_OMEGA);
+      const [ny, vy] = stepCriticallyDamped(this.pos.y, this.vel.y, this._target.y, dt, WRIST_SPRING_OMEGA);
+      const [nz, vz] = stepCriticallyDamped(this.pos.z, this.vel.z, this._target.z, dt, WRIST_SPRING_OMEGA);
+      this.pos.set(nx, ny, nz);
+      this.vel.set(vx, vy, vz);
     } else {
-      const hoverRate = dt > 0 ? Math.min(1, dt / PRESS_EASE_S) : 1;
-      this._idleHover += (hoverTarget - this._idleHover) * hoverRate;
-    }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHover;
-    this.pos.set(wx, wy + yOff, wz);
-
-    // Derive instantaneous lateral velocity for non-contact travel tilt without spring lag.
-    if (dt > 1e-4) {
-      this.vel.subVectors(this.pos, this._prevPos).divideScalar(dt);
-    } else {
+      this.pos.copy(this._target);
       this.vel.set(0, 0, 0);
     }
 
-    this._curl(t, dt, tr, active);
-    this._pose(tr, t, dt);
-
-    // Pronation, shoulder-anchored yaw, and black-key pitch ride the travel
-    // window in `_pose()`. Extra velocity-driven tilt stays off during contact
-    // or while any finger is actively anchored on a sustaining key.
-    const hasSustained = this._hasAnySustained(tr, t);
-    const travelling = active || hasSustained || tr.s <= 0 || tr.s >= 1 ? 0 : 1;
-    this._tiltEuler.set(
-      0,
-      THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * travelling,
-      THREE.MathUtils.clamp(-this.vel.x * 0.02, -0.18, 0.18) * this.side * travelling,
-    );
+    // Smoothly bank the wrist off physical spring velocity during travel and
+    // ease gently during strikes (no binary snaps at chord boundaries).
+    // Computed before `_pose()` so sustaining-tip IK accounts for `this.tilt` exactly.
+    const tiltScale = active ? 0.35 : 1.0;
+    const targetTiltY = THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * tiltScale;
+    const targetTiltZ = THREE.MathUtils.clamp(-this.vel.x * 0.02, -0.18, 0.18) * this.side * tiltScale;
+    const tiltRate = dt > 0 ? Math.min(1, dt * 12) : 1;
+    this._tiltY += (targetTiltY - this._tiltY) * tiltRate;
+    this._tiltZ += (targetTiltZ - this._tiltZ) * tiltRate;
+    this._tiltEuler.set(0, this._tiltY, this._tiltZ);
     this.tilt.setFromEuler(this._tiltEuler);
 
+    this._curl(t, dt, tr, active);
+    this._pose(tr, t, dt);
     this._place();
   }
 
@@ -788,13 +787,6 @@ export class RiggedHand {
       this._anchorTarget,
     );
     return anchorReachWeight(solved.error) > 0 ? anchor : null;
-  }
-
-  _hasAnySustained(tr, t) {
-    for (const finger of [1, 2, 3, 4, 5]) {
-      if (this._rawSustainedAnchor(tr, finger, t)) return true;
-    }
-    return false;
   }
 
   _curl(t, dt, tr, active) {
@@ -853,7 +845,12 @@ export class RiggedHand {
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, (this.roll || 0) * this.rig.rollSign);
     this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
     this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
-    this._extraQuat.copy(this._yawQuat).multiply(this._pitchQuat).multiply(this.rollQuat);
+    this._sceneTilt.copy(this.calibration).multiply(this.tilt).multiply(this._invCalibration);
+    this._extraQuat
+      .copy(this._yawQuat)
+      .multiply(this._pitchQuat)
+      .multiply(this.rollQuat)
+      .multiply(this._sceneTilt);
     this._invExtraQuat.copy(this._extraQuat).invert();
 
     this._lastAnchorChord = tr.to;

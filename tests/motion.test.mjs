@@ -12,10 +12,11 @@ import * as THREE from 'three';
 import * as MidiNS from '@tonejs/midi';
 import {
   TRAVEL_BASE_S, TRAVEL_PER_KEY_S, MAX_LEAD_S, GAP_SHARE,
-  KEY_PRESS_ANGLE, MAX_TRAVEL_ARC,
+  KEY_PRESS_ANGLE, MAX_TRAVEL_ARC, WRIST_SPRING_OMEGA,
   ANCHOR_ERROR_FULL, ANCHOR_ERROR_MAX,
   travelLead, easeInOut, blendPose,
-  wristArcHeight, sampleWristPosition, keyDipDepth, wristPressOffset,
+  wristArcHeight, sampleWristPosition, stepCriticallyDamped,
+  keyDipDepth, wristPressOffset,
   velocityStrikeScale, isFingerSustaining, isChordSustaining,
   chordSustainEnd, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from '../src/motion.js';
@@ -668,4 +669,90 @@ test('issue #110: RiggedHand keeps anchored tip-to-anchor gap < 0.3 u and skips 
   }
   assert.ok(chord57AnchoredFrames >= 30, `chord 57 pinky remains actively anchored (${chord57AnchoredFrames} frames)`);
   assert.ok(chord57MaxGap < 0.15, `chord 57 pinky tip-to-anchor gap stays < 0.15 u (measured ${chord57MaxGap.toFixed(4)} u)`);
+});
+
+test('stepCriticallyDamped converges monotonically without overshoot and stays stable on large dt', () => {
+  let pos = 0;
+  let vel = 0;
+  const target = 10;
+  const dt = 1 / 60;
+  let prev = pos;
+  for (let i = 0; i < 60; i++) {
+    [pos, vel] = stepCriticallyDamped(pos, vel, target, dt, WRIST_SPRING_OMEGA);
+    assert.ok(pos >= prev - 1e-12, `monotonic advance on frame ${i}`);
+    assert.ok(pos <= target + 1e-9, `never overshoots target (${pos})`);
+    prev = pos;
+  }
+  assert.ok(Math.abs(pos - target) < 0.02, `settles close to target within 1 s (pos=${pos.toFixed(4)})`);
+
+  // Tab-switch / frame-hitch stability: large dt=2.0 s must not diverge or overshoot.
+  const [bigPos, bigVel] = stepCriticallyDamped(0, 0, 10, 2.0, WRIST_SPRING_OMEGA);
+  assert.ok(Number.isFinite(bigPos) && Number.isFinite(bigVel));
+  assert.ok(bigPos > 9.9 && bigPos <= 10 + 1e-9, `large dt lands cleanly without blowup (${bigPos})`);
+
+  // Brisk passages keep a breathing vertical wrist arc instead of gliding dead-flat.
+  const briskArc = wristArcHeight(4, 0.5, 0.06);
+  assert.ok(briskArc > 0.25 && briskArc <= MAX_TRAVEL_ARC, `brisk arc stays visible (${briskArc.toFixed(3)} u)`);
+  assert.equal(wristArcHeight(4, 0, 0.06), 0);
+  assert.equal(wristArcHeight(4, 1, 0.06), 0);
+});
+
+test('organic wrist spring carries momentum across consecutive chords with smooth banking tilt', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const bonesByName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    bonesByName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = bonesByName.get(j.name);
+    if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+    else root.add(b);
+  }
+
+  // Ascending leaps across two octaves (brisk 0.20 s spacing, wrist shifts every chord).
+  const runNotes = [60, 67, 72, 79, 84, 91].map((midi, i) => ({
+    midi,
+    time: i * 0.20,
+    duration: 0.16,
+    end: i * 0.20 + 0.16,
+    velocity: 0.8,
+    hand: 'R',
+    finger: 2,
+  }));
+
+  const hand = new RiggedHand('R', { scene: root });
+  hand.load(runNotes, 'R');
+  hand.seek(0);
+
+  const dt = 1 / 60;
+  let maxTiltStep = 0;
+  let maxTiltMag = 0;
+  let prevTiltY = hand._tiltY;
+  let prevTiltZ = hand._tiltZ;
+  let minMidRunSpeed = Infinity;
+
+  for (let t = 0; t <= 1.05; t += dt) {
+    hand.update(t, dt);
+    const tiltStep = Math.hypot(hand._tiltY - prevTiltY, hand._tiltZ - prevTiltZ);
+    if (tiltStep > maxTiltStep) maxTiltStep = tiltStep;
+    maxTiltMag = Math.max(maxTiltMag, Math.hypot(hand._tiltY, hand._tiltZ));
+    prevTiltY = hand._tiltY;
+    prevTiltZ = hand._tiltZ;
+
+    // During the middle of the ascending run, wrist velocity stays continuous
+    // (never stops dead at every chord boundary).
+    if (t >= 0.20 && t <= 0.90) {
+      const speed = Math.abs(hand.vel.x);
+      if (speed < minMidRunSpeed) minMidRunSpeed = speed;
+    }
+  }
+
+  assert.ok(minMidRunSpeed > 1.0, `wrist maintains continuous lateral flow across ascending run (min |vx|=${minMidRunSpeed.toFixed(2)} u/s)`);
+  assert.ok(maxTiltMag > 0.04, `wrist banks visibly during lateral travel (max tilt=${maxTiltMag.toFixed(3)} rad)`);
+  assert.ok(maxTiltStep < 0.06, `wrist banking changes smoothly without binary snaps (max step=${maxTiltStep.toFixed(4)} rad/frame)`);
 });
