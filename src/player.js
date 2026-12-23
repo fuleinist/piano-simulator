@@ -7,13 +7,22 @@ import { barTimes } from './score.js';
 import { MusicClock } from './clock.js';
 import { NoteSchedule } from './schedule.js';
 import { clampSpeed } from './speed.js';
+import {
+  MASTERING_CHAIN,
+  REVERB_CONFIG,
+  TONE_FILTER,
+  REGISTER_ZONES,
+  zoneForMidi,
+  toneCutoffHz,
+  generateHallIRSamples,
+} from './audiopolicy.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
 
 const SAMPLE_NOTES = [
-  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3', 'Ds3', 'Fs3',
-  'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5', 'A5', 'C6', 'Ds6', 'Fs6',
-  'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
+  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3',
+  'Ds3', 'Fs3', 'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5',
+  'A5', 'C6', 'Ds6', 'Fs6', 'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
 ];
 
 export const HAND_COLOR = { L: 0x2f9dff, R: 0xffab2e };
@@ -44,15 +53,16 @@ export class Player {
     this.sink = {
       attack: (midi, time, velocity) => this._attack(midi, time, velocity),
       release: (midi, time) => this._release(midi, time),
+      pedal: (name, down, time) => this._pedal(name, down, time),
     };
     this.active = new Map(); // midi -> releaseTime of the key, for the view
     this.pedalSpans = { damper: [], sostenuto: [], soft: [] };
     this.pedalState = new PedalState();
     this.ready = false;
+    this.title = '';
+    this.barlines = [];
+    this.scoreMeta = null;
     this.onState = null;
-    // Fired once when the piece reaches its end. A new load or a seek does not
-    // fire it; pressing play again from the end does not either, because the
-    // transport restarts from zero.
     this.onEnd = null;
     // Fired once after a piece is ready, so a view can take the notes.
     this.onLoad = null;
@@ -69,15 +79,91 @@ export class Player {
   _buildAudio() {
     const urls = {};
     for (const n of SAMPLE_NOTES) urls[n.replace('s', '#')] = `${n}.mp3`;
-    this.gain = new Tone.Gain(0.9).toDestination();
-    this.verb = new Tone.Freeverb({ roomSize: 0.62, dampening: 3200, wet: 0.16 }).connect(this.gain);
-    this.sampler = new Tone.Sampler({
-      urls, baseUrl: '/samples/piano/', release: 1.4, volume: -4,
-      onload: () => { this.ready = true; this._emit(); },
-    }).connect(this.verb);
+
+    // Master output stays `this.gain` connected to `Tone.Destination` so the
+    // `#volume` slider and `Recorder` audio tap keep working unchanged.
+    this.gain = new Tone.Gain(MASTERING_CHAIN.masterGain).toDestination();
+    this.limiter = new Tone.Limiter(MASTERING_CHAIN.limiterDb).connect(this.gain);
+    this.compressor = new Tone.Compressor({ ...MASTERING_CHAIN.compressor }).connect(this.limiter);
+    this.eq = new Tone.EQ3({ ...MASTERING_CHAIN.eq }).connect(this.compressor);
+    this.hpf = new Tone.Filter({
+      type: 'highpass',
+      frequency: MASTERING_CHAIN.hpfHz,
+      rolloff: -12,
+    }).connect(this.eq);
+
+    // CC67 (una corda / soft pedal) tone-darkening filter sits before the
+    // dry/wet reverb split so softened attacks enter the hall darkened as well.
+    this.toneFilter = new Tone.Filter({
+      type: 'lowpass',
+      frequency: TONE_FILTER.openHz,
+      Q: 0.7,
+    });
+    this._buildReverb();
+
+    // Three register-aware samplers (bass, mid, undamped treble) share one
+    // preloaded sample bank so only 30 MP3s are fetched while each register
+    // keeps its own release time and pianist-perspective stereo position.
+    this.zones = new Map();
+    for (const zone of REGISTER_ZONES) {
+      const panner = new Tone.Panner(zone.pan).connect(this.toneFilter);
+      const sampler = new Tone.Sampler({
+        release: zone.release,
+        volume: MASTERING_CHAIN.samplerVolumeDb,
+      }).connect(panner);
+      this.zones.set(zone.id, { zone, sampler, panner });
+    }
+    this.sampler = this.zones.get('mid').sampler;
+
+    this._sharedBuffers = new Tone.ToneAudioBuffers({
+      urls,
+      baseUrl: '/samples/piano/',
+      onload: () => {
+        for (const note of Object.keys(urls)) {
+          const buf = this._sharedBuffers.get(note);
+          for (const { sampler } of this.zones.values()) sampler.add(note, buf);
+        }
+        this.ready = true;
+        this._emit();
+      },
+    });
   }
 
-  async loadBuffer(buffer, title = 'Custom MIDI') {
+  _buildReverb() {
+    try {
+      const ctx = Tone.getContext();
+      const rawCtx = ctx.rawContext || ctx;
+      const sampleRate = rawCtx.sampleRate || 44100;
+      const ir = generateHallIRSamples({ sampleRate });
+      const audioBuf = rawCtx.createBuffer(2, ir.length, ir.sampleRate);
+      audioBuf.getChannelData(0).set(ir.left);
+      audioBuf.getChannelData(1).set(ir.right);
+
+      // Parallel studio aux send: dry signal stays crisp while a pre-delayed
+      // stereo hall convolution tail blends in behind it.
+      this.toneFilter.connect(this.hpf);
+      this.reverbReturn = new Tone.Gain(REVERB_CONFIG.wet).connect(this.hpf);
+      this.verb = new Tone.Convolver({
+        url: new Tone.ToneAudioBuffer(audioBuf),
+        normalize: true,
+      }).connect(this.reverbReturn);
+      this.reverbPreDelay = new Tone.Delay(REVERB_CONFIG.preDelay).connect(this.verb);
+      this.toneFilter.connect(this.reverbPreDelay);
+    } catch {
+      this.verb = new Tone.Freeverb({
+        roomSize: 0.55,
+        dampening: 3800,
+        wet: REVERB_CONFIG.wet,
+      }).connect(this.hpf);
+      this.toneFilter.connect(this.verb);
+    }
+  }
+
+  _samplerFor(midi) {
+    return this.zones.get(zoneForMidi(midi).id).sampler;
+  }
+
+  loadBuffer(buffer, title = 'Custom MIDI') {
     const midi = new Midi(buffer);
     const raw = [];
     midi.tracks.forEach((track, ti) => {
@@ -85,24 +171,24 @@ export class Player {
       for (const n of track.notes) {
         if (n.midi < MIDI_MIN || n.midi > MIDI_MAX) continue;
         raw.push({
-          midi: n.midi, time: n.time, duration: n.duration, velocity: n.velocity,
-          track: ti, trackName: track.name,
+          midi: n.midi,
+          time: n.time,
+          duration: Math.max(0.05, n.duration),
+          velocity: n.velocity,
+          track: ti,
+          trackName: track.name || '',
         });
       }
     });
     raw.sort((a, b) => a.time - b.time || a.midi - b.midi);
     const assigned = markMelody(assignFingering(raw));
     this.notes = assigned;
-    this.duration = Math.max(midi.duration, ...assigned.map((n) => n.time + n.duration), 1);
+    this.duration = assigned.reduce((m, n) => Math.max(m, n.time + n.duration), 0) + 1.5;
     const events = collectPedals(midi.tracks);
     this.pedalSpans = pedalSpans(events, this.duration);
     this.pedalState = new PedalState(events);
-    this.pedalsUsed = PEDAL_ORDER.filter((name) => this.pedalSpans[name].length);
-    // Bar lines come from the file's own time signatures and tempo map, so the
-    // sheet marks the bars that the score marks.
+    this.pedalsUsed = PEDAL_ORDER.filter((k) => this.pedalSpans[k].length > 0);
     this.barlines = barTimes(midi.header, { duration: this.duration });
-    // The sheet needs the tempo and the time signatures to name a note value
-    // and to place a rest, so the file header travels with the notes.
     this.scoreMeta = {
       ppq: midi.header.ppq || 480,
       tempos: midi.header.tempos || [],
@@ -123,18 +209,13 @@ export class Player {
     return this.loadBuffer(await file.arrayBuffer(), file.name.replace(/\.midi?$/i, ''));
   }
 
-  async loadSong(song) {
-    const res = await fetch(`/midi/${song.file}`);
-    if (!res.ok) throw new Error(`Cannot load ${song.file}`);
-    return this.loadBuffer(await res.arrayBuffer(), `${song.title} — ${song.composer}`);
-  }
-
   play() {
     if (!this.notes.length) return;
     if (this.time >= this.duration - 0.05) this.seek(0);
     Tone.start();
     this.playing = true;
     this.clock.play();
+    this._syncToneFilterNow(this.pedalState.down.soft);
     this._emit();
     this.pump();
   }
@@ -158,6 +239,7 @@ export class Player {
     this._seen = this.time;
     this._key = lowerBound(this.notes, this.time);
     this.pedalState.reset(this.time);
+    this._syncToneFilterNow(this.pedalState.down.soft);
     this.hands.seek(this.time);
     this._emit();
   }
@@ -228,18 +310,33 @@ export class Player {
 
   _attack(midi, time, velocity) {
     if (!this.ready) return;
-    this.sampler.triggerAttack(noteName(midi), this.clock.clockFor(time), velocity);
+    this._samplerFor(midi).triggerAttack(noteName(midi), this.clock.clockFor(time), velocity);
   }
 
   _release(midi, time) {
     if (!this.ready) return;
-    this.sampler.triggerRelease(noteName(midi), this.clock.clockFor(time));
+    this._samplerFor(midi).triggerRelease(noteName(midi), this.clock.clockFor(time));
+  }
+
+  _pedal(name, down, time) {
+    if (name !== 'soft' || !this.toneFilter) return;
+    const at = Math.max(Tone.getContext().currentTime, this.clock.clockFor(time));
+    this.toneFilter.frequency.rampTo(toneCutoffHz({ soft: down }), TONE_FILTER.rampSeconds, at);
+  }
+
+  _syncToneFilterNow(soft) {
+    if (!this.toneFilter) return;
+    const now = Tone.getContext().currentTime;
+    this.toneFilter.frequency.cancelScheduledValues(now);
+    this.toneFilter.frequency.setValueAtTime(toneCutoffHz({ soft }), now);
   }
 
   /** Stop every tone at once, as a pause or a seek does. */
   _stopTones() {
+    if (this.toneFilter) this._syncToneFilterNow(false);
     if (!this.ready) return;
-    this.sampler.releaseAll(Tone.getContext().currentTime);
+    const now = Tone.getContext().currentTime;
+    for (const { sampler } of this.zones.values()) sampler.releaseAll(now);
   }
 
   /** Press the keys that the frame now reaches. The sound is already scheduled. */
@@ -260,9 +357,15 @@ export class Player {
   _emit() { if (this.onState) this.onState(this); }
 }
 
-function THREE_clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+function THREE_clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+
 function lowerBound(notes, t) {
-  let lo = 0, hi = notes.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (notes[mid].time < t) lo = mid + 1; else hi = mid; }
+  let lo = 0;
+  let hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].time < t) lo = mid + 1;
+    else hi = mid;
+  }
   return lo;
 }

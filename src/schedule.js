@@ -9,6 +9,7 @@
 // the frame loop does.
 
 import { PedalState } from './pedals.js';
+import { mapVelocity } from './audiopolicy.js';
 
 // A pitch struck twice at one instant is one strike, and the window keeps a
 // repeated attack from cutting the tone before it.
@@ -29,6 +30,7 @@ export class NoteSchedule {
     this.voices = new Map(); // midi -> the music time this tone ends
     this.pedals = new PedalState(this.events);
     this.pedals.reset(time, []);
+    this._softDown = this.pedals.down.soft;
   }
 
   /** The number of tones the schedule still holds. */
@@ -58,8 +60,13 @@ export class NoteSchedule {
    * schedule when the piece ends.
    */
   drain(time, sink) {
-    for (const midi of this.voices.keys()) sink.release(midi, Math.max(time, this.cursor));
+    const end = Math.max(time, this.cursor);
+    for (const midi of this.voices.keys()) sink.release(midi, end);
     this.voices.clear();
+    if (this._softDown) {
+      this._softDown = false;
+      if (sink.pedal) sink.pedal('soft', false, end);
+    }
   }
 
   /**
@@ -86,6 +93,10 @@ export class NoteSchedule {
     // must reach a tone that starts with it, and the sostenuto must see the
     // tones that still sound.
     this.pedals.advance(at, this.voices.keys());
+    if (this.pedals.down.soft !== this._softDown) {
+      this._softDown = this.pedals.down.soft;
+      if (sink.pedal) sink.pedal('soft', this._softDown, at);
+    }
     for (const [midi, end] of [...this.voices]) {
       if (end > at || this.pedals.holds(midi)) continue;
       sink.release(midi, at);
@@ -93,7 +104,10 @@ export class NoteSchedule {
     }
     while (this.pointer < this.notes.length && this.notes[this.pointer].time <= at + SAME) {
       const note = this.notes[this.pointer++];
-      const velocity = Math.min(1, (0.3 + note.velocity * 0.7) * this.pedals.velocityScale());
+      const velocity = mapVelocity(note.velocity, {
+        soft: this.pedals.down.soft,
+        melody: Boolean(note.melody),
+      });
       // A repeated strike on one key stops the tone before it at the same time.
       if (this.voices.has(note.midi)) sink.release(note.midi, at);
       sink.attack(note.midi, at, velocity);
