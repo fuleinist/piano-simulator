@@ -20,9 +20,9 @@ import {
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
 
 const SAMPLE_NOTES = [
-  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3',
-  'Ds3', 'Fs3', 'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5',
-  'A5', 'C6', 'Ds6', 'Fs6', 'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
+  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3', 'Ds3', 'Fs3',
+  'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5', 'A5', 'C6', 'Ds6', 'Fs6',
+  'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
 ];
 
 export const HAND_COLOR = { L: 0x2f9dff, R: 0xffab2e };
@@ -63,6 +63,9 @@ export class Player {
     this.barlines = [];
     this.scoreMeta = null;
     this.onState = null;
+    // Fired once when the piece reaches its end. A new load or a seek does not
+    // fire it; pressing play again from the end does not either, because the
+    // transport restarts from zero.
     this.onEnd = null;
     // Fired once after a piece is ready, so a view can take the notes.
     this.onLoad = null;
@@ -170,7 +173,7 @@ export class Player {
     return this.zones.get(zoneForMidi(midi).id).sampler;
   }
 
-  loadBuffer(buffer, title = 'Custom MIDI') {
+  async loadBuffer(buffer, title = 'Custom MIDI') {
     const midi = new Midi(buffer);
     const raw = [];
     midi.tracks.forEach((track, ti) => {
@@ -178,24 +181,24 @@ export class Player {
       for (const n of track.notes) {
         if (n.midi < MIDI_MIN || n.midi > MIDI_MAX) continue;
         raw.push({
-          midi: n.midi,
-          time: n.time,
-          duration: Math.max(0.05, n.duration),
-          velocity: n.velocity,
-          track: ti,
-          trackName: track.name || '',
+          midi: n.midi, time: n.time, duration: n.duration, velocity: n.velocity,
+          track: ti, trackName: track.name,
         });
       }
     });
     raw.sort((a, b) => a.time - b.time || a.midi - b.midi);
     const assigned = markMelody(assignFingering(raw));
     this.notes = assigned;
-    this.duration = assigned.reduce((m, n) => Math.max(m, n.time + n.duration), 0) + 1.5;
+    this.duration = Math.max(midi.duration, ...assigned.map((n) => n.time + n.duration), 1);
     const events = collectPedals(midi.tracks);
     this.pedalSpans = pedalSpans(events, this.duration);
     this.pedalState = new PedalState(events);
-    this.pedalsUsed = PEDAL_ORDER.filter((k) => this.pedalSpans[k].length > 0);
+    this.pedalsUsed = PEDAL_ORDER.filter((name) => this.pedalSpans[name].length);
+    // Bar lines come from the file's own time signatures and tempo map, so the
+    // sheet marks the bars that the score marks.
     this.barlines = barTimes(midi.header, { duration: this.duration });
+    // The sheet needs the tempo and the time signatures to name a note value
+    // and to place a rest, so the file header travels with the notes.
     this.scoreMeta = {
       ppq: midi.header.ppq || 480,
       tempos: midi.header.tempos || [],
@@ -214,6 +217,12 @@ export class Player {
 
   async loadFile(file) {
     return this.loadBuffer(await file.arrayBuffer(), file.name.replace(/\.midi?$/i, ''));
+  }
+
+  async loadSong(song) {
+    const res = await fetch(`/midi/${song.file}`);
+    if (!res.ok) throw new Error(`Cannot load ${song.file}`);
+    return this.loadBuffer(await res.arrayBuffer(), `${song.title} — ${song.composer}`);
   }
 
   play() {
@@ -368,15 +377,10 @@ export class Player {
   _emit() { if (this.onState) this.onState(this); }
 }
 
-function THREE_clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+function THREE_clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
 
 function lowerBound(notes, t) {
-  let lo = 0;
-  let hi = notes.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (notes[mid].time < t) lo = mid + 1;
-    else hi = mid;
-  }
+  let lo = 0, hi = notes.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (notes[mid].time < t) lo = mid + 1; else hi = mid; }
   return lo;
 }
