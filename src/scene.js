@@ -197,7 +197,18 @@ export class Scene {
         mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * 0.32;
       }
     });
+    // Add one soft warm overhead light strip so flat glossy piano lids pick up
+    // a natural studio gradient reflection without causing glare on the music desk.
+    const stripGeo = new THREE.PlaneGeometry(6.5, 1.5);
+    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.06, 0.84) });
+    const stripMesh = new THREE.Mesh(stripGeo, stripMat);
+    stripMesh.position.set(2.2, 5.2, -1.2);
+    stripMesh.rotation.x = Math.PI / 2;
+    envScene.add(stripMesh);
+
     this.scene.environment = pmrem.fromScene(envScene, 0.16).texture;
+    stripGeo.dispose();
+    stripMat.dispose();
     this.scene.environmentIntensity = 0.55;
     envScene.dispose();
     pmrem.dispose();
@@ -231,7 +242,13 @@ export class Scene {
     warm.position.set(0, 12, 10);
     this.scene.add(warm);
 
-    this._stageLights = { hemi, key, rim, warm };
+    // Localized ~2800K warm treble accent pooling across the top lid, exposed upright
+    // hammers, and upper register with natural falloff toward the cooler bass side.
+    const treble = new THREE.PointLight(0xffc88a, 38, 65, 1.8);
+    treble.position.set(22, 28, 4);
+    this.scene.add(treble);
+
+    this._stageLights = { hemi, key, rim, warm, treble };
   }
 
   _floor() {

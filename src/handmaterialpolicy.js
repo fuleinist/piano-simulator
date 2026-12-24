@@ -26,8 +26,8 @@ export const SKIN_PALETTE = Object.freeze({
 export const KEYBOARD_SHADOW_FRUSTUM = Object.freeze({
   left: -46,
   right: 46,
-  top: 24,
-  bottom: -24,
+  top: 28,
+  bottom: -22,
   near: 1,
   far: 150,
   mapSize: 2048,

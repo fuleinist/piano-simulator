@@ -365,6 +365,7 @@ export function buildUprightBody(materials) {
   const trebleGeo = track(new THREE.CylinderGeometry(0.036, 0.036, 1, 5));
   const trebleMesh = new THREE.InstancedMesh(trebleGeo, materials.steelString, d.trebleStringCount);
   trebleMesh.name = 'upright:trebleStrings';
+  trebleMesh.receiveShadow = true;
   for (let i = 0; i < d.trebleStringCount; i++) {
     const u = i / (d.trebleStringCount - 1);
     const xTop = THREE.MathUtils.lerp(-13.8, 26.8, u);
@@ -387,6 +388,7 @@ export function buildUprightBody(materials) {
   const bassGeo = track(new THREE.CylinderGeometry(0.065, 0.065, 1, 5));
   const bassMesh = new THREE.InstancedMesh(bassGeo, materials.copperString, d.bassStringCount);
   bassMesh.name = 'upright:bassStrings';
+  bassMesh.receiveShadow = true;
   for (let i = 0; i < d.bassStringCount; i++) {
     const u = i / (d.bassStringCount - 1);
     const xTop = THREE.MathUtils.lerp(-27.2, -13.6, u);

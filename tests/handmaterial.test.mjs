@@ -16,6 +16,7 @@ test('keyboard shadow frustum achieves high texel density for fingertip contact 
   assert.ok(KEYBOARD_SHADOW_FRUSTUM.right - KEYBOARD_SHADOW_FRUSTUM.left >= 80, 'spans full 88-key keyboard with margin');
   assert.ok(texelsPerKeyX >= 20, `expected >= 20 texels/key in X, got ${texelsPerKeyX}`);
   assert.ok(texelsPerKeyZ >= 40, `expected >= 40 texels/key in Z, got ${texelsPerKeyZ}`);
+  assert.ok(KEYBOARD_SHADOW_FRUSTUM.top >= 26, 'extends +Y coverage for upright hammer bank');
   assert.ok(KEYBOARD_SHADOW_FRUSTUM.radius > 0 && KEYBOARD_SHADOW_FRUSTUM.radius <= 4);
 });
 

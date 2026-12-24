@@ -281,7 +281,7 @@ export function buildSkyAssets(pmrem, backdrops) {
 /** Recolour the stage lights, fog, sky background and PMREM environment for a backdrop. */
 export function applyStageAtmosphere({ scene, lights, backgrounds, environments, offBg, skyBg, homeEnvironment, id, spec }) {
   if (lights) {
-    const { hemi, key, rim, warm } = lights;
+    const { hemi, key, rim, warm, treble } = lights;
     key.color.setHex(spec.key.color);
     key.intensity = spec.key.intensity;
     key.position.set(...spec.key.pos);
@@ -293,6 +293,11 @@ export function applyStageAtmosphere({ scene, lights, backgrounds, environments,
     if (spec.rim.pos) rim.position.set(...spec.rim.pos);
     warm.color.setHex(spec.warm.color);
     warm.intensity = spec.warm.intensity;
+    if (treble && spec.treble) {
+      treble.color.setHex(spec.treble.color);
+      treble.intensity = spec.treble.intensity;
+      if (spec.treble.pos) treble.position.set(...spec.treble.pos);
+    }
   }
   if (!scene) return;
   scene.environmentIntensity = spec.environmentIntensity;
