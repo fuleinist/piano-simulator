@@ -937,10 +937,9 @@ test('Phase 3 procedural TSL piano materials update live uniforms, preserve key 
   assert.equal(u.uBodyColor.value.getHex(), 0x224466);
   assert.equal(u.uWoodGrain.value, 0);
 
-  // Hammer felt uses warm wool felt albedo with physical sheen and TSL height/depth AO.
-  assert.equal(mats.hammerFelt.color.getHex(), 0xe2dacb);
-  assert.ok(mats.hammerFelt.sheen >= 0.4, 'hammerFelt enables physical wool sheen');
-  assert.ok(mats.hammerFelt.sheenRoughness >= 0.7, 'hammerFelt sheenRoughness is soft');
+  // Hammer material preserves #131 warm wooden albedo + grain map with TSL height/depth AO.
+  assert.equal(mats.hammerFelt.color.getHex(), 0x8b5a2b);
+  assert.ok(mats.hammerFelt.map !== null && mats.hammerFelt.bumpMap !== null, 'hammerFelt keeps wood grain textures');
   assert.ok(mats.hammerFelt.colorNode && mats.hammerFelt.roughnessNode);
 
   // Keys keep colorNode unset so per-key press highlight (mat.color lerp + mat.emissive) stays intact.

@@ -1,9 +1,22 @@
-// Procedural PBR materials and CanvasTexture generators for the 3D piano.
-// Uses standard Three.js MeshPhysicalMaterial / MeshStandardMaterial (no
-// custom GLSL shaders, zero external assets) so it compiles cleanly on both
-// WebGPURenderer and WebGL 2 fallback and runs headlessly in Node tests.
+// Procedural PBR and WebGPU/TSL materials and CanvasTexture generators for the 3D piano.
+// Key visible surfaces (case body, hammer felt, recessed interior wood/spruce, and keys)
+// use MeshPhysicalNodeMaterial with procedural TSL shading and a clean try/catch fallback
+// to MeshPhysicalMaterial so every surface compiles on both WebGPURenderer and WebGL 2
+// and runs headlessly in Node tests.
 
 import * as THREE from 'three';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import {
+  clamp,
+  color,
+  float,
+  mix,
+  positionLocal,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+} from 'three/tsl';
 import {
   CUSTOM_FINISH_SPEC, PIANO_FINISH_BY_ID, DEFAULT_PIANO_FINISH, clampOpacity,
 } from '../pianopolicy.js';
@@ -151,7 +164,215 @@ function createFeltBumpTexture() {
 }
 
 /**
- * Create the procedural PBR material kit shared across the piano keys and case.
+ * Create the procedural TSL piano case body material with live-updatable uniforms
+ * for wood-grain banding and micro-roughness variation (`±0.04`).
+ * Falls back cleanly to `MeshPhysicalMaterial` when NodeMaterial is unavailable.
+ */
+function createBodyMaterial(initial, flatWhiteTex, flatBumpTex) {
+  const baseParams = {
+    color: new THREE.Color(initial.hex),
+    map: flatWhiteTex,
+    bumpMap: flatBumpTex,
+    bumpScale: 0,
+    roughness: initial.roughness,
+    metalness: initial.metalness,
+    clearcoat: initial.clearcoat,
+    clearcoatRoughness: initial.clearcoatRoughness,
+  };
+
+  try {
+    const mat = new MeshPhysicalNodeMaterial(baseParams);
+    const uBodyColor = uniform(new THREE.Color(initial.hex));
+    const uWoodGrain = uniform(initial.woodGrain || 0);
+    const uBaseRoughness = uniform(initial.roughness);
+
+    // Seamless 3D wood-grain banding and fine pore micro-roughness in local space.
+    const p = positionLocal;
+    const warp = sin(p.z.mul(0.24).add(p.y.mul(0.18))).mul(0.65)
+      .add(sin(p.x.mul(0.11).sub(p.z.mul(0.19))).mul(0.35));
+    const rings = sin(p.x.mul(1.35).add(p.y.mul(0.45)).add(warp.mul(2.1))).mul(0.5).add(0.5);
+    const fineFiber = sin(p.x.mul(5.8).add(p.z.mul(2.4)).add(warp.mul(3.6))).mul(0.5).add(0.5);
+    const grainTone = mix(
+      float(1.0),
+      float(0.84).add(rings.mul(0.18)).add(fineFiber.sub(0.5).mul(0.08)),
+      uWoodGrain,
+    );
+    const microRoughOffset = rings.sub(0.5).mul(0.05).add(fineFiber.sub(0.5).mul(0.03)).mul(uWoodGrain);
+
+    mat.colorNode = uBodyColor.mul(grainTone);
+    mat.roughnessNode = clamp(uBaseRoughness.add(microRoughOffset), float(0.06), float(0.85));
+    mat.userData._tslUniforms = { uBodyColor, uWoodGrain, uBaseRoughness };
+    mat.mrtNode = null;
+    return mat;
+  } catch {
+    const fallback = new THREE.MeshPhysicalMaterial(baseParams);
+    fallback.mrtNode = null;
+    return fallback;
+  }
+}
+
+/**
+ * Create the warm wooden hammer material (from #131) upgraded to TSL with procedural
+ * wood-grain fiber, crown highlights, and inter-hammer recess AO.
+ */
+function createHammerFeltMaterial(woodTex, woodBumpTex) {
+  const baseParams = {
+    color: 0x8b5a2b,
+    map: woodTex,
+    bumpMap: woodBumpTex,
+    bumpScale: 0.012,
+    roughness: 0.56,
+    metalness: 0.02,
+    sheen: 0.25,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xc89a64),
+  };
+
+  try {
+    const mat = new MeshPhysicalNodeMaterial(baseParams);
+    const p = positionLocal;
+
+    // Hammer crown sits higher along +Y in local sculpted hammer space while
+    // side walls (larger |x|) face neighbouring hammers in the tight 88-hammer row.
+    const heightAo = smoothstep(float(-0.4), float(2.2), p.y).mul(0.24).add(0.76);
+    const sideRecess = float(1.0).sub(smoothstep(float(0.12), float(0.32), p.x.abs()).mul(0.20));
+    const grain = sin(p.y.mul(14.0).add(sin(p.x.mul(9.0)).mul(0.8)).add(p.z.mul(6.0))).mul(0.5).add(0.5);
+    const crownTint = mix(color(0x744720), color(0xa06c38), smoothstep(float(0.4), float(2.4), p.y));
+
+    mat.colorNode = crownTint.mul(heightAo).mul(sideRecess).mul(grain.mul(0.12).add(0.94));
+    mat.roughnessNode = clamp(float(0.56).add(grain.sub(0.5).mul(0.08)), float(0.46), float(0.68));
+    mat.mrtNode = null;
+    return mat;
+  } catch {
+    const fallback = new THREE.MeshPhysicalMaterial(baseParams);
+    fallback.mrtNode = null;
+    return fallback;
+  }
+}
+
+/**
+ * Create the interior dark-wood material (hammer rail, recessed panels, action rods)
+ * with subtle TSL cavity depth darkening in the recessed upright bay and under-lid area.
+ */
+function createDarkWoodMaterial(woodTex) {
+  const baseParams = {
+    color: 0x1b1411,
+    map: woodTex,
+    roughness: 0.44,
+    metalness: 0.03,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.35,
+  };
+
+  try {
+    const mat = new MeshPhysicalNodeMaterial(baseParams);
+    const wp = positionWorld;
+    const lp = positionLocal;
+
+    // Gentle vertical and depth cavity AO deeper inside the cabinet (-Z) and under upper overhangs.
+    const depthAo = smoothstep(float(-22.0), float(-6.0), wp.z).mul(0.24).add(0.76);
+    const overhangAo = float(1.0).sub(smoothstep(float(14.5), float(19.5), wp.y).mul(0.18));
+    const grain = sin(lp.x.mul(1.8).add(lp.y.mul(0.7))).mul(0.5).add(0.5);
+
+    mat.colorNode = color(0x1f1713).mul(depthAo).mul(overhangAo).mul(grain.mul(0.14).add(0.92));
+    mat.roughnessNode = clamp(float(0.44).add(grain.sub(0.5).mul(0.06)), float(0.32), float(0.62));
+    mat.mrtNode = null;
+    return mat;
+  } catch {
+    const fallback = new THREE.MeshPhysicalMaterial(baseParams);
+    fallback.mrtNode = null;
+    return fallback;
+  }
+}
+
+/**
+ * Create the Sitka spruce soundboard material with procedural grain and interior
+ * cavity AO so recessed soundboard corners fall softly into shadow under the lid/bay.
+ */
+function createSpruceMaterial(spruceTex) {
+  const baseParams = {
+    color: 0xffffff,
+    map: spruceTex,
+    roughness: 0.46,
+    metalness: 0.02,
+    clearcoat: 0.26,
+    clearcoatRoughness: 0.32,
+  };
+
+  try {
+    const mat = new MeshPhysicalNodeMaterial(baseParams);
+    const wp = positionWorld;
+    const lp = positionLocal;
+
+    const grain = sin(lp.x.mul(4.2).add(sin(lp.y.mul(0.45)).mul(0.8))).mul(0.5).add(0.5);
+    const band = sin(lp.x.mul(1.1).add(lp.y.mul(0.25))).mul(0.5).add(0.5);
+    const grainTone = float(0.86).add(grain.mul(0.10)).add(band.mul(0.06));
+    // Soft cavity vignette near bay top overhang and deep rear walls.
+    const topAo = float(1.0).sub(smoothstep(float(14.0), float(19.2), wp.y).mul(0.22));
+    const sideAo = float(1.0).sub(smoothstep(float(20.0), float(30.0), wp.x.abs()).mul(0.14));
+
+    mat.colorNode = color(0xdfbe84).mul(grainTone).mul(topAo).mul(sideAo);
+    mat.roughnessNode = clamp(float(0.46).add(grain.sub(0.5).mul(0.06)), float(0.36), float(0.60));
+    mat.mrtNode = null;
+    return mat;
+  } catch {
+    const fallback = new THREE.MeshPhysicalMaterial(baseParams);
+    fallback.mrtNode = null;
+    return fallback;
+  }
+}
+
+/**
+ * Create white and black key base materials using MeshPhysicalNodeMaterial.
+ * Leaves `colorNode` and `emissiveNode` unset so per-key `mat.color` lerp and
+ * `mat.emissive` highlights in `src/piano.js` + `src/keylight.js` stay 100% intact.
+ */
+function createKeyBaseMaterials() {
+  const whiteParams = {
+    color: 0xf6f2e7,
+    roughness: 0.22,
+    metalness: 0.0,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.14,
+  };
+  const blackParams = {
+    color: 0x16161a,
+    roughness: 0.31,
+    metalness: 0.04,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.42,
+  };
+
+  let whiteKeyBase;
+  try {
+    whiteKeyBase = new MeshPhysicalNodeMaterial(whiteParams);
+    const wp = positionLocal;
+    const polish = sin(wp.x.mul(7.0).add(wp.z.mul(2.8))).mul(0.5).add(0.5);
+    whiteKeyBase.roughnessNode = clamp(float(0.22).add(polish.sub(0.5).mul(0.04)), float(0.16), float(0.30));
+    whiteKeyBase.mrtNode = null;
+  } catch {
+    whiteKeyBase = new THREE.MeshPhysicalMaterial(whiteParams);
+    whiteKeyBase.mrtNode = null;
+  }
+
+  let blackKeyBase;
+  try {
+    blackKeyBase = new MeshPhysicalNodeMaterial(blackParams);
+    const bp = positionLocal;
+    const satin = sin(bp.x.mul(11.0).add(bp.z.mul(5.5))).mul(0.5).add(0.5);
+    // Satin ebony micro-roughness in [0.28, 0.34] so beveled chamfers catch soft specular highlights.
+    blackKeyBase.roughnessNode = clamp(float(0.31).add(satin.sub(0.5).mul(0.06)), float(0.28), float(0.34));
+    blackKeyBase.mrtNode = null;
+  } catch {
+    blackKeyBase = new THREE.MeshPhysicalMaterial(blackParams);
+    blackKeyBase.mrtNode = null;
+  }
+
+  return { whiteKeyBase, blackKeyBase };
+}
+
+/**
+ * Create the procedural PBR/TSL material kit shared across the piano keys and case.
  * Every material keeps `mrtNode = null` so selective MRT bloom never halos the piano.
  */
 export function createPianoMaterials() {
@@ -172,16 +393,7 @@ export function createPianoMaterials() {
 
   // Always attach non-null map & bumpMap (1x1 neutral for lacquer vs procedural
   // grain for wood) so switching finishes never toggles shader defines or stalls playback.
-  const body = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(initial.hex),
-    map: flatWhiteTex,
-    bumpMap: flatBumpTex,
-    bumpScale: 0,
-    roughness: initial.roughness,
-    metalness: initial.metalness,
-    clearcoat: initial.clearcoat,
-    clearcoatRoughness: initial.clearcoatRoughness,
-  });
+  const body = createBodyMaterial(initial, flatWhiteTex, flatBumpTex);
 
   const nameboard = new THREE.MeshPhysicalMaterial({
     color: 0x0e1016,
@@ -197,14 +409,7 @@ export function createPianoMaterials() {
     metalness: 0.0,
   });
 
-  const darkWood = new THREE.MeshPhysicalMaterial({
-    color: 0x1b1411,
-    map: woodTex,
-    roughness: 0.44,
-    metalness: 0.03,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.35,
-  });
+  const darkWood = createDarkWoodMaterial(woodTex);
 
   const felt = new THREE.MeshStandardMaterial({
     color: 0x7d0d1a,
@@ -214,14 +419,7 @@ export function createPianoMaterials() {
     metalness: 0.0,
   });
 
-  const spruce = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: spruceTex,
-    roughness: 0.46,
-    metalness: 0.02,
-    clearcoat: 0.26,
-    clearcoatRoughness: 0.32,
-  });
+  const spruce = createSpruceMaterial(spruceTex);
 
   const harp = new THREE.MeshPhysicalMaterial({
     color: 0xc5a04f,
@@ -253,30 +451,8 @@ export function createPianoMaterials() {
     metalness: 0.86,
   });
 
-  const hammerFelt = new THREE.MeshStandardMaterial({
-    color: 0x8b5a2b,
-    map: woodTex,
-    bumpMap: woodBumpTex,
-    bumpScale: 0.012,
-    roughness: 0.56,
-    metalness: 0.02,
-  });
-
-  const whiteKeyBase = new THREE.MeshPhysicalMaterial({
-    color: 0xf6f2e7,
-    roughness: 0.24,
-    metalness: 0.0,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.18,
-  });
-
-  const blackKeyBase = new THREE.MeshPhysicalMaterial({
-    color: 0x16161a,
-    roughness: 0.42,
-    metalness: 0.04,
-    clearcoat: 0.18,
-    clearcoatRoughness: 0.46,
-  });
+  const hammerFelt = createHammerFeltMaterial(woodTex, woodBumpTex);
+  const { whiteKeyBase, blackKeyBase } = createKeyBaseMaterials();
 
   const allMaterials = [
     body, nameboard, keybedDark, darkWood, felt, spruce, harp,
@@ -316,7 +492,8 @@ export function createPianoMaterials() {
 export function applyBodyFinish(materials, finishSpec, colorHex) {
   const spec = finishSpec || CUSTOM_FINISH_SPEC;
   const mat = materials.body;
-  mat.color.set(colorHex || spec.hex);
+  const resolvedHex = colorHex || spec.hex;
+  mat.color.set(resolvedHex);
   mat.roughness = spec.roughness;
   mat.metalness = spec.metalness;
   mat.clearcoat = spec.clearcoat;
@@ -325,6 +502,13 @@ export function applyBodyFinish(materials, finishSpec, colorHex) {
   mat.map = grain > 0 ? materials._textures.woodTex : materials._textures.flatWhiteTex;
   mat.bumpMap = grain > 0 ? materials._textures.woodBumpTex : materials._textures.flatBumpTex;
   mat.bumpScale = 0.018 * grain;
+
+  const uniforms = mat.userData && mat.userData._tslUniforms;
+  if (uniforms) {
+    uniforms.uBodyColor.value.set(resolvedHex);
+    uniforms.uWoodGrain.value = grain;
+    uniforms.uBaseRoughness.value = spec.roughness;
+  }
 }
 
 /**
