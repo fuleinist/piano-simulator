@@ -29,8 +29,15 @@ import {
   roomPresetFor,
   roomForBackdrop,
   normaliseAudioSettings,
+  DEFAULT_ACOUSTIC_DETAIL,
+  DEFAULT_HUMANIZE,
+  RESONANCE_CONFIG,
   toneCutoffHz,
+  resonanceGainForDamper,
   generateHallIRSamples,
+  generateResonanceIRSamples,
+  generatePedalNoiseSamples,
+  generateKeyReleaseSamples,
 } from '../src/audiopolicy.js';
 import { NoteSchedule } from '../src/schedule.js';
 
@@ -264,11 +271,21 @@ test('Voice and Room presets, backdrop mapping, and settings normalisation stay 
     voice: DEFAULT_VOICE,
     room: DEFAULT_ROOM,
     matchBackdrop: false,
+    acousticDetail: DEFAULT_ACOUSTIC_DETAIL,
+    humanize: DEFAULT_HUMANIZE,
   });
-  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', matchBackdrop: 1 }), {
+  assert.deepEqual(normaliseAudioSettings({
+    voice: 'upright',
+    room: 'cathedral',
+    matchBackdrop: 1,
+    acousticDetail: false,
+    humanize: 'expressive',
+  }), {
     voice: 'upright',
     room: 'cathedral',
     matchBackdrop: true,
+    acousticDetail: false,
+    humanize: 'expressive',
   });
 });
 
@@ -293,4 +310,44 @@ test('NoteSchedule forwards continuous damper depth transitions to sink.pedal an
   assert.equal(pedalEventsOut[0].depth, 0.45);
   assert.equal(pedalEventsOut[1].depth, 0.9);
   assert.equal(pedalEventsOut[2].depth, 0);
+});
+
+test('sympathetic resonance gain scales smoothly with damper depth and IR is deterministic', () => {
+  const rest = resonanceGainForDamper(0);
+  const half = resonanceGainForDamper(0.5);
+  const full = resonanceGainForDamper(1);
+  assert.equal(rest, RESONANCE_CONFIG.dryGain);
+  assert.equal(full, RESONANCE_CONFIG.sustainGain);
+  assert.ok(half > rest && half < full);
+
+  const irA = generateResonanceIRSamples({ sampleRate: 16000, duration: 1.0 });
+  const irB = generateResonanceIRSamples({ sampleRate: 16000, duration: 1.0 });
+  assert.deepEqual(irA.left, irB.left);
+  assert.deepEqual(irA.right, irB.right);
+  assert.equal(irA.length, 16000);
+
+  let peak = 0;
+  for (let i = 0; i < irA.length; i++) {
+    assert.ok(Number.isFinite(irA.left[i]) && Number.isFinite(irA.right[i]));
+    peak = Math.max(peak, Math.abs(irA.left[i]), Math.abs(irA.right[i]));
+  }
+  assert.ok(peak > 0.5 && peak <= 0.8);
+});
+
+test('procedural pedal and key-release mechanical noise buffers are deterministic and bounded', () => {
+  const downA = generatePedalNoiseSamples({ sampleRate: 16000, down: true });
+  const downB = generatePedalNoiseSamples({ sampleRate: 16000, down: true });
+  const up = generatePedalNoiseSamples({ sampleRate: 16000, down: false });
+  const rel = generateKeyReleaseSamples({ sampleRate: 16000 });
+
+  assert.deepEqual(downA.samples, downB.samples);
+  assert.ok(downA.length > 0 && up.length > 0 && rel.length > 0);
+  for (const buf of [downA.samples, up.samples, rel.samples]) {
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      assert.ok(Number.isFinite(buf[i]));
+      peak = Math.max(peak, Math.abs(buf[i]));
+    }
+    assert.ok(peak > 0.3 && peak <= 0.75);
+  }
 });

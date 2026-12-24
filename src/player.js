@@ -9,18 +9,32 @@ import { NoteSchedule } from './schedule.js';
 import { clampSpeed } from './speed.js';
 import { SamplerBank } from './samplerbank.js';
 import {
+  UNDAMPED_MIDI,
+  HALF_PEDAL_LOW,
   MASTERING_CHAIN,
   REVERB_CONFIG,
   TONE_FILTER,
+  RESONANCE_CONFIG,
+  ACOUSTIC_DETAIL_CONFIG,
   AUDIO_STORAGE_KEY,
   DEFAULT_VOICE,
   DEFAULT_ROOM,
+  DEFAULT_ACOUSTIC_DETAIL,
   normaliseAudioSettings,
   voicePresetFor,
   roomPresetFor,
   toneCutoffHz,
+  resonanceGainForDamper,
   generateHallIRSamples,
+  generateResonanceIRSamples,
+  generatePedalNoiseSamples,
+  generateKeyReleaseSamples,
 } from './audiopolicy.js';
+import {
+  DEFAULT_HUMANIZE,
+  normaliseHumanizeMode,
+  humanizeNotes,
+} from './humanizepolicy.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
 
@@ -46,6 +60,11 @@ export class Player {
     this.loop = false;
     this.voice = DEFAULT_VOICE;
     this.room = DEFAULT_ROOM;
+    this.acousticDetail = DEFAULT_ACOUSTIC_DETAIL;
+    this.humanize = DEFAULT_HUMANIZE;
+    this._rawNotes = [];
+    this._pedalEvents = [];
+    this._lastDamperDown = false;
     // The audio clock owns the time of the piece. A frame that arrives late, or
     // not at all, cannot slow it: the next reading takes the elapsed time from
     // the clock that the browser runs for the sound.
@@ -102,6 +121,8 @@ export class Player {
       Q: 0.7,
     });
     this._buildReverb();
+    this._buildResonanceBus();
+    this._buildAcousticDetails();
 
     // Progressive multi-velocity sampler bank (3 register zones x 4 velocity
     // timbre layers) sharing Tier-0 instant core buffers.
@@ -165,6 +186,109 @@ export class Player {
       }).connect(this.hpf);
       this.toneFilter.connect(this.verb);
     }
+  }
+
+  _buildResonanceBus() {
+    try {
+      const ctx = Tone.getContext();
+      const rawCtx = ctx.rawContext || ctx;
+      const sampleRate = rawCtx.sampleRate || 44100;
+      const ir = generateResonanceIRSamples({ sampleRate });
+      const audioBuf = rawCtx.createBuffer(2, ir.length, ir.sampleRate);
+      audioBuf.getChannelData(0).set(ir.left);
+      audioBuf.getChannelData(1).set(ir.right);
+      const toneBuf = new Tone.ToneAudioBuffer(audioBuf);
+
+      this.resonanceReturn = new Tone.Gain(resonanceGainForDamper(0)).connect(this.hpf);
+      this.resonanceConv = new Tone.Convolver({
+        url: toneBuf,
+        normalize: true,
+      }).connect(this.resonanceReturn);
+      this.resonanceBandpass = new Tone.Filter({
+        type: 'bandpass',
+        frequency: RESONANCE_CONFIG.centerHz,
+        Q: RESONANCE_CONFIG.Q,
+      }).connect(this.resonanceConv);
+      this.toneFilter.connect(this.resonanceBandpass);
+    } catch {
+      this.resonanceReturn = null;
+      this.resonanceConv = null;
+      this.resonanceBandpass = null;
+    }
+  }
+
+  _buildAcousticDetails() {
+    try {
+      const ctx = Tone.getContext();
+      const rawCtx = ctx.rawContext || ctx;
+      const sampleRate = rawCtx.sampleRate || 44100;
+      this.detailGain = new Tone.Gain(
+        this.acousticDetail ? ACOUSTIC_DETAIL_CONFIG.masterGain : 0,
+      ).connect(this.hpf);
+
+      const makeMono = (data) => {
+        const buf = rawCtx.createBuffer(1, data.length, data.sampleRate);
+        buf.getChannelData(0).set(data.samples);
+        return buf;
+      };
+      this._pedalDownBuf = makeMono(generatePedalNoiseSamples({ sampleRate, down: true }));
+      this._pedalUpBuf = makeMono(generatePedalNoiseSamples({ sampleRate, down: false }));
+      this._keyReleaseBuf = makeMono(generateKeyReleaseSamples({ sampleRate }));
+    } catch {
+      this.detailGain = null;
+      this._pedalDownBuf = null;
+      this._pedalUpBuf = null;
+      this._keyReleaseBuf = null;
+    }
+  }
+
+  _playDetailBuffer(audioBuf, at, gainScale) {
+    if (!this.acousticDetail || !audioBuf || !this.detailGain) return;
+    try {
+      const ctx = Tone.getContext();
+      const rawCtx = ctx.rawContext || ctx;
+      const dest = this.detailGain.input || this.detailGain;
+      if (!rawCtx?.createBufferSource || !dest) return;
+      const src = rawCtx.createBufferSource();
+      src.buffer = audioBuf;
+      const g = rawCtx.createGain();
+      g.gain.value = gainScale;
+      src.connect(g);
+      g.connect(dest);
+      src.start(Math.max(rawCtx.currentTime, at));
+    } catch { /* ignore audio scheduling edge cases */ }
+  }
+
+  /** Toggle procedural mechanical micro-details (pedal & damper felt noise). */
+  setAcousticDetail(enabled) {
+    this.acousticDetail = Boolean(enabled);
+    if (this.detailGain) {
+      const target = this.acousticDetail ? ACOUSTIC_DETAIL_CONFIG.masterGain : 0;
+      const now = Tone.getContext().currentTime;
+      if (this.detailGain.gain?.rampTo) this.detailGain.gain.rampTo(target, 0.04, now);
+      else this.detailGain.gain.value = target;
+    }
+    return this.acousticDetail;
+  }
+
+  /** Switch non-destructive MIDI playback humanization mode ('off' | 'subtle' | 'expressive'). */
+  setHumanize(mode) {
+    const next = normaliseHumanizeMode(mode);
+    const changed = next !== this.humanize;
+    this.humanize = next;
+    if (changed && this._rawNotes.length) {
+      const time = this.time;
+      this.schedule = new NoteSchedule(
+        humanizeNotes(this._rawNotes, { mode: this.humanize }),
+        this._pedalEvents,
+      );
+      this.schedule.reset(time);
+      if (this.playing) {
+        this._stopTones();
+        this.pump();
+      }
+    }
+    return this.humanize;
   }
 
   /** Switch piano voice preset smoothly in real time without clicks. */
@@ -235,6 +359,8 @@ export class Player {
     return {
       voice: this.voice,
       room: this.room,
+      acousticDetail: this.acousticDetail,
+      humanize: this.humanize,
       hydratedLayers: this.samplerBank ? [...this.samplerBank.hydratedLayers] : [],
     };
   }
@@ -272,7 +398,13 @@ export class Player {
       keySignatures: midi.header.keySignatures || [],
     };
     this.title = title;
-    this.schedule = new NoteSchedule(assigned, events);
+    this._rawNotes = assigned;
+    this._pedalEvents = events;
+    this._lastDamperDown = false;
+    this.schedule = new NoteSchedule(
+      humanizeNotes(assigned, { mode: this.humanize }),
+      events,
+    );
     this.bars.load(assigned, this.pedalSpans);
     this.hands.load(assigned);
     this.seek(0);
@@ -298,7 +430,9 @@ export class Player {
     this.playing = true;
     this.clock.play();
     this._syncToneFilterNow(this.pedalState.down.soft);
-    if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    const damperDepth = this.pedalState.damperDepth();
+    if (this.samplerBank) this.samplerBank.setDamperDepth(damperDepth);
+    this._syncResonanceNow(damperDepth);
     this._emit();
     this.pump();
   }
@@ -323,7 +457,9 @@ export class Player {
     this._key = lowerBound(this.notes, this.time);
     this.pedalState.reset(this.time);
     this._syncToneFilterNow(this.pedalState.down.soft);
-    if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    const damperDepth = this.pedalState.damperDepth();
+    if (this.samplerBank) this.samplerBank.setDamperDepth(damperDepth);
+    this._syncResonanceNow(damperDepth);
     this.hands.seek(this.time);
     this._emit();
   }
@@ -399,12 +535,16 @@ export class Player {
 
   _release(midi, time) {
     if (!this.ready || !this.samplerBank) return;
-    this.samplerBank.triggerRelease(midi, this.clock.clockFor(time));
+    const at = this.clock.clockFor(time);
+    this.samplerBank.triggerRelease(midi, at);
+    if (this.acousticDetail && midi < UNDAMPED_MIDI && this.pedalState.damperDepth() < HALF_PEDAL_LOW) {
+      this._playDetailBuffer(this._keyReleaseBuf, at, ACOUSTIC_DETAIL_CONFIG.keyReleaseGain);
+    }
   }
 
   _pedal(name, down, time, depth = down ? 1 : 0) {
+    const at = Math.max(Tone.getContext().currentTime, this.clock.clockFor(time));
     if (name === 'soft' && this.toneFilter) {
-      const at = Math.max(Tone.getContext().currentTime, this.clock.clockFor(time));
       this.toneFilter.frequency.rampTo(
         toneCutoffHz({ soft: down, voice: this.voice }),
         TONE_FILTER.rampSeconds,
@@ -412,8 +552,39 @@ export class Player {
       );
       return;
     }
-    if (name === 'damper' && this.samplerBank) {
-      this.samplerBank.setDamperDepth(depth);
+    if (name === 'damper') {
+      if (this.samplerBank) this.samplerBank.setDamperDepth(depth);
+      if (this.resonanceReturn?.gain?.rampTo) {
+        this.resonanceReturn.gain.rampTo(
+          resonanceGainForDamper(depth),
+          RESONANCE_CONFIG.rampSeconds,
+          at,
+        );
+      } else if (this.resonanceReturn?.gain) {
+        this.resonanceReturn.gain.value = resonanceGainForDamper(depth);
+      }
+      if (down !== this._lastDamperDown) {
+        this._lastDamperDown = down;
+        if (this.acousticDetail) {
+          this._playDetailBuffer(
+            down ? this._pedalDownBuf : this._pedalUpBuf,
+            at,
+            down ? ACOUSTIC_DETAIL_CONFIG.pedalDownGain : ACOUSTIC_DETAIL_CONFIG.pedalUpGain,
+          );
+        }
+      }
+    }
+  }
+
+  _syncResonanceNow(depth) {
+    if (!this.resonanceReturn?.gain) return;
+    const now = Tone.getContext().currentTime;
+    const gain = resonanceGainForDamper(depth);
+    if (this.resonanceReturn.gain.cancelScheduledValues) {
+      this.resonanceReturn.gain.cancelScheduledValues(now);
+      this.resonanceReturn.gain.setValueAtTime(gain, now);
+    } else {
+      this.resonanceReturn.gain.value = gain;
     }
   }
 
@@ -427,6 +598,8 @@ export class Player {
   /** Stop every tone at once, as a pause or a seek does. */
   _stopTones() {
     if (this.toneFilter) this._syncToneFilterNow(false);
+    this._syncResonanceNow(0);
+    this._lastDamperDown = false;
     if (!this.ready || !this.samplerBank) return;
     this.samplerBank.setDamperDepth(0);
     this.samplerBank.releaseAll(Tone.getContext().currentTime);
