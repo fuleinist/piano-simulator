@@ -876,3 +876,62 @@ test('all piano PBR materials compile cleanly to WGSL for both Grand and Upright
   }
   piano.dispose();
 });
+
+test('Phase 3 procedural TSL piano materials update live uniforms, preserve key highlights, and enable upright string shadows', () => {
+  const piano = new Piano(new THREE.Scene(), { model: 'upright', finish: 'walnut' });
+  const mats = piano._materials;
+
+  // Key visible materials use MeshPhysicalNodeMaterial with mrtNode = null.
+  for (const key of ['body', 'hammerFelt', 'darkWood', 'spruce', 'whiteKeyBase', 'blackKeyBase']) {
+    const mat = mats[key];
+    assert.equal(mat.isMeshPhysicalNodeMaterial, true, `${key} should be a MeshPhysicalNodeMaterial`);
+    assert.equal(mat.mrtNode, null, `${key} keeps mrtNode = null`);
+  }
+
+  // Body TSL uniforms update in place on setFinish / setBodyColor without recreating material.
+  const bodyRef = mats.body;
+  const u = bodyRef.userData._tslUniforms;
+  assert.ok(u && u.uBodyColor && u.uWoodGrain && u.uBaseRoughness, 'body exposes live TSL uniforms');
+  assert.ok(u.uWoodGrain.value > 0.5, 'walnut enables procedural TSL wood grain');
+  assert.equal(u.uBaseRoughness.value, PIANO_FINISH_BY_ID.walnut.roughness);
+
+  piano.setFinish('oak');
+  assert.equal(mats.body, bodyRef);
+  assert.equal(u.uWoodGrain.value, PIANO_FINISH_BY_ID.oak.woodGrain);
+  assert.equal(mats.body.clearcoat, 0.25);
+
+  piano.setFinish('ebony');
+  assert.equal(u.uWoodGrain.value, 0);
+  assert.equal(mats.body.clearcoat, 1.0);
+
+  piano.setBodyColor('#224466');
+  assert.equal(u.uBodyColor.value.getHex(), 0x224466);
+  assert.equal(u.uWoodGrain.value, 0);
+
+  // Hammer felt uses warm wool felt albedo with physical sheen and TSL height/depth AO.
+  assert.equal(mats.hammerFelt.color.getHex(), 0xe2dacb);
+  assert.ok(mats.hammerFelt.sheen >= 0.4, 'hammerFelt enables physical wool sheen');
+  assert.ok(mats.hammerFelt.sheenRoughness >= 0.7, 'hammerFelt sheenRoughness is soft');
+  assert.ok(mats.hammerFelt.colorNode && mats.hammerFelt.roughnessNode);
+
+  // Keys keep colorNode unset so per-key press highlight (mat.color lerp + mat.emissive) stays intact.
+  assert.equal(mats.whiteKeyBase.clearcoat, 0.35);
+  assert.equal(mats.whiteKeyBase.colorNode, null);
+  assert.ok(mats.whiteKeyBase.roughnessNode);
+  assert.ok(mats.blackKeyBase.roughness >= 0.28 && mats.blackKeyBase.roughness <= 0.34);
+  assert.equal(mats.blackKeyBase.colorNode, null);
+  assert.ok(mats.blackKeyBase.roughnessNode);
+
+  // Upright hammers, rail, top lid, and strings have shadow flags enabled.
+  const byName = new Map();
+  piano.group.traverse((obj) => { if (obj.name) byName.set(obj.name, obj); });
+  assert.equal(byName.get('upright:hammers').castShadow, true);
+  assert.equal(byName.get('upright:hammers').receiveShadow, true);
+  assert.equal(byName.get('upright:hammerRail').castShadow, true);
+  assert.equal(byName.get('upright:hammerRail').receiveShadow, true);
+  assert.equal(byName.get('upright:topLid').castShadow, true);
+  assert.equal(byName.get('upright:trebleStrings').receiveShadow, true);
+  assert.equal(byName.get('upright:bassStrings').receiveShadow, true);
+
+  piano.dispose();
+});

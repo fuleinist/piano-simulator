@@ -568,3 +568,13 @@ test('Backdrop._renderWorld raises camera.far for worlds declaring renderFar and
     backdrop.dispose();
   }
 });
+
+test('every backdrop defines a localized warm treble accent light for warm-right / cool-left shading', () => {
+  for (const id of BACKDROP_ORDER) {
+    const spec = BACKDROPS[id];
+    assert.ok(spec.treble, `${id} defines treble accent light`);
+    assert.equal(typeof spec.treble.color, 'number', `${id} treble color is hex integer`);
+    assert.ok(spec.treble.intensity > 0, `${id} treble intensity is positive`);
+    assert.ok(Array.isArray(spec.treble.pos) && spec.treble.pos[0] > 0, `${id} treble sits on upper/right side`);
+  }
+});
