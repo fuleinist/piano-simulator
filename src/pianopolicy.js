@@ -173,8 +173,8 @@ export function cyclePianoModel(id) {
  * The Concert Grand matches Yamaha C3X-class proportions (~1490 mm wide,
  * ~1860 mm deep, ~1010 mm closed height, ~1830 mm open-lid height) and the
  * Studio Upright matches Yamaha U1-class proportions (~1530 mm wide, ~620 mm
- * deep, ~1235 mm tall) with an open upper action bay exposing its internal
- * hammers, rest rail, harp struts, and strings.
+ * deep, ~1235 mm tall). Note bars render as a foreground overlay above both
+ * bodies in all five camera presets.
  */
 export const PIANO_DIMS = Object.freeze({
   floorY: PLATE_Y, // -31.0 u (~728.5 mm below key tops at y = 0)
@@ -258,8 +258,7 @@ export const PIANO_DIMS = Object.freeze({
     hammerCount: 88,
   }),
 
-  // Studio Upright proportions (Yamaha U1-class: ~1530 W x 620 D x 1234 H mm)
-  // with an open upper action bay exposing internal hammers, rest rail, harp, and strings.
+  // Studio Upright proportions (Yamaha U1-class: ~1530 W x 620 D x 1234 H mm).
   upright: Object.freeze({
     cabinetHalfW: BOARD_W / 2 + 5.7, // 31.7 (63.4 u body; 65.1 u = 1530 mm with lid overhang)
     cabinetFrontZ: KEY_BACK_Z - 1.4, // -4.6 (lower case front recessed under keybed)
@@ -279,22 +278,6 @@ export const PIANO_DIMS = Object.freeze({
     pedalZ: KEY_BACK_Z - 1.5, // -4.7
     pedalY: -28.6, // ~56 mm above floorY = -31.0
     pedalSpacing: 2.65, // ~62 mm centre-to-centre
-    // Exposed upper action bay interior coordinates.
-    openFront: true,
-    bayBottomY: 6.4,
-    bayTopY: 18.2,
-    soundboardZ: -19.6,
-    harpZ: -18.2,
-    trebleStringZ: -15.8,
-    bassStringZ: -14.8,
-    hammerPivotY: 10.6,
-    hammerPivotZ: -10.8,
-    hammerRailY: 11.9,
-    hammerRailZ: -9.8,
-    trebleStringCount: 56,
-    bassStringCount: 24,
-    tuningPinCount: 120,
-    hammerCount: 88,
   }),
 
   // Live pedal animation constants.
@@ -315,9 +298,9 @@ export const PIANO_BUDGETS = Object.freeze({
     minBodyTriangles: 1500,
   }),
   upright: Object.freeze({
-    maxBodyDrawCalls: 36,
-    maxTotalDrawCalls: 142,
-    maxTriangles: 36000,
-    minBodyTriangles: 1500,
+    maxBodyDrawCalls: 30,
+    maxTotalDrawCalls: 135,
+    maxTriangles: 25000,
+    minBodyTriangles: 800,
   }),
 });

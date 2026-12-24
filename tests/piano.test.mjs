@@ -148,7 +148,6 @@ test('pure geometry proportions align with src/layout.js and realistic piano dim
     `upright depth=${uprightD} u matches ~620 mm`);
   assert.ok(u.upperFrontZ < KEY_BACK_Z, 'upright upper cabinet stays behind key backs');
   assert.ok(u.musicDeskFrontZ < KEY_BACK_Z, 'upright music desk stays behind key backs');
-  assert.equal(u.openFront, true, 'upright exposes its internal hammer action by default');
 });
 
 test('white key lip and tapered black key preserve exact layout.js contact planes', () => {
@@ -378,6 +377,8 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
         `grand open lid max.z=${lidBox.max.z.toFixed(2)} sits cleanly behind raised music desk`);
       assert.ok(lidBox.max.z < PIANO_DIMS.feltZ, 'grand open lid clears crimson backrail felt and keys');
 
+      // Verify the open lid keeps the S-curved grand silhouette and rises toward the treble tip:
+      // bass tail extends far into -Z, while treble side stops much closer to the keyboard and lifts high.
       const pos = lid.geometry.attributes.position;
       let bassMinZ = Infinity;
       let trebleMinZ = Infinity;
@@ -397,6 +398,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(trebleMaxY >= 44.0 && trebleMaxY <= PIANO_DIMS.grand.lidMaxY,
         `grand lid treble tip y=${trebleMaxY.toFixed(2)} must be raised to realistic open height`);
 
+      // Verify prop stick connects treble rim to raised lid underside.
       assert.ok(propBox.min.x > 12 && propBox.max.x > 24,
         `grand prop stick x=[${propBox.min.x.toFixed(2)}, ${propBox.max.x.toFixed(2)}] must sit on treble side`);
       assert.ok(propBox.min.y <= rimBox.max.y + 0.1 && propBox.min.y >= PIANO_DIMS.grand.soundboardY,
@@ -405,6 +407,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
         `grand prop stick top y=${propBox.max.y.toFixed(2)} must reach raised lid underside`);
       assert.ok(propBox.max.z < KEY_BACK_Z, `grand prop stick stays behind keys (max.z=${propBox.max.z.toFixed(2)})`);
 
+      // Verify raised arched music desk & ledge stay centred and clear keys, nameboard labels, and lid.
       const deskW = deskBox.max.x - deskBox.min.x;
       const deskH = deskBox.max.y - deskBox.min.y;
       assert.ok(Math.abs((deskBox.min.x + deskBox.max.x) / 2) < 0.05, 'grand music desk is centred');
@@ -428,33 +431,21 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(totalH >= 51.0 && totalH <= 54.5, `upright height=${totalH.toFixed(2)} u matches ~1210-1250 mm`);
 
       const upperCab = byName.get('upright:upperCabinet');
+      const upperPanels = byName.get('upright:upperFrontPanels');
       const upperSides = byName.get('upright:upperSidePanels');
       const moldings = byName.get('upright:frontMoldings');
       const topLid = byName.get('upright:topLid');
       const lidHinges = byName.get('upright:lidHinges');
       const musicDesk = byName.get('upright:musicDesk');
       const cheekStrips = byName.get('upright:cheekStrips');
-      assert.ok(upperCab, 'upright must include hollow framed upper cabinet');
-      assert.equal(byName.has('upright:upperFrontPanels'), false, 'open-front upright exposes internal hammers without opaque front panels');
+      assert.ok(upperCab, 'upright must include upper cabinet');
+      assert.ok(upperPanels && upperPanels.count === 3, 'upright must include 3 upper recessed front panels');
       assert.ok(upperSides && upperSides.count === 2, 'upright must include upper side panels');
-      assert.ok(moldings && moldings.count >= 12, 'upright front moldings must frame lower panels and open upper bay');
+      assert.ok(moldings && moldings.count >= 12, 'upright front moldings must frame both lower and upper panels');
       assert.ok(topLid, 'upright must include beveled top lid');
       assert.ok(lidHinges && lidHinges.count >= 3, 'upright must include brass lid hinges');
       assert.ok(musicDesk, 'upright must include studio music desk ledge');
       assert.ok(cheekStrips, 'upright must include open fallboard and cheek transition strips');
-
-      // Exposed internal upright action & strings must be present and visible.
-      for (const part of [
-        'upright:soundboard', 'upright:soundboardRibs', 'upright:harpFrame',
-        'upright:wrestplank', 'upright:harpStruts', 'upright:trebleStrings',
-        'upright:bassStrings', 'upright:tuningPins', 'upright:hammers',
-        'upright:hammerRail', 'upright:actionRods',
-      ]) {
-        const obj = byName.get(part);
-        assert.ok(obj, `upright interior missing ${part}`);
-        assert.equal(obj.visible, true, `upright interior ${part} must stay visible`);
-      }
-      assert.equal(byName.get('upright:hammers').count, 88, 'upright must have 88 animated hammers');
 
       // Lower architectural parts and hardware remain intact.
       for (const part of [
@@ -469,7 +460,6 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const lidBox = meshWorldBox(topLid);
       const deskBox = meshWorldBox(musicDesk);
       const stripBox = meshWorldBox(cheekStrips);
-      const uHammersBox = meshWorldBox(byName.get('upright:hammers'));
       assert.ok(upperBox.max.y >= 18.5 && upperBox.max.y <= 22.0,
         `upright upper cabinet top y=${upperBox.max.y.toFixed(2)} must reach realistic U1 studio height`);
       assert.ok(lidBox.max.y > upperBox.max.y + 1.0, 'upright top lid sits cleanly above upper cabinet');
@@ -479,8 +469,6 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(lidBox.max.z < KEY_BACK_Z, 'upright top lid stays behind keys');
       assert.ok(deskBox.max.z < KEY_BACK_Z, 'upright music desk stays behind keys');
       assert.ok(stripBox.max.z < KEY_BACK_Z, 'upright cheek strips stay behind keys');
-      assert.ok(uHammersBox.min.y >= PIANO_DIMS.upright.bayBottomY && uHammersBox.max.y <= PIANO_DIMS.upright.bayTopY,
-        `upright hammers y=[${uHammersBox.min.y.toFixed(2)}, ${uHammersBox.max.y.toFixed(2)}] must sit inside open action bay`);
     }
 
     // Verify no camera preset's effective live camera sits inside the piano bounding box.
@@ -491,7 +479,9 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
         `live camera preset "${presetName}" [${live.pos.map((n) => n.toFixed(1))}] must stay outside ${model} body`);
     }
 
-    // Live projection guard (including VIEW_LIFT and followX).
+    // Live projection guard (including VIEW_LIFT and followX): front, side, and perform
+    // must frame all 8 corners of the full instrument Box3 inside NDC [-0.90, 0.90] at
+    // 16:9 and [-0.94, 0.94] at 4:3, both at followX = 0 and at +/-FOLLOW_LIMIT.
     const keysBox = new THREE.Box3(
       new THREE.Vector3(-26, -0.6, -3.4),
       new THREE.Vector3(26, 0.6, 4.2),
@@ -523,6 +513,8 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       }
     }
 
+    // Top view (live lifted camera): safe clearance above open grand lid (>= 12 u)
+    // while keeping keys readable (>= 1.10 NDC span at 16:9).
     const topLive = presetView('top', 16 / 9, 0);
     assert.ok(topLive.pos[1] - totalBox.max.y >= 12,
       `top preset y=${topLive.pos[1]} must sit >= 12 u above ${model} max.y=${totalBox.max.y.toFixed(2)}`);
@@ -531,6 +523,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
     assert.ok(topKeysSpan >= 1.10,
       `top keys NDC x span=${topKeysSpan.toFixed(3)} must stay >= 1.10 (half-width >= 0.55) at 16:9`);
 
+    // Front & perform live keyboard readability (>= 0.62 NDC x span at 16:9, >= 0.80 at 4:3).
     for (const presetName of ['front', 'perform']) {
       const k16 = projectBoxNDC(keysBox, presetView(presetName, 16 / 9, 0), 16 / 9);
       const k4 = projectBoxNDC(keysBox, presetView(presetName, 4 / 3, 0), 4 / 3);
@@ -565,6 +558,7 @@ test('note bars and pedal bars render as a foreground overlay above both piano b
   assert.equal(bars.pedalMesh.material.depthWrite, false, 'pedal bars must disable depthWrite');
   assert.ok(bars.pedalMesh.renderOrder >= BAR_RENDER_ORDER);
 
+  // Landing strip and pedal rail guides also overlay the piano body beneath the bars.
   const guides = [...bars.group.children, ...bars.pedalGroup.children]
     .filter((obj) => obj !== bars.mesh && obj !== bars.pedalMesh && obj.isMesh);
   assert.ok(guides.length >= 2, 'landing strip and pedal rail guides exist');
@@ -649,12 +643,14 @@ test('Piano.setOpacity updates body and key materials, persists across model/fin
   assert.equal(piano.keys.get(60).mat.transparent, true);
   assert.equal(piano.keys.get(60).mat.opacity, 0.45);
 
+  // Switching piano body model and finish keeps the user's opacity intact.
   piano.setModel('upright');
   piano.setFinish('walnut');
   assert.equal(piano.getOpacity(), 0.45);
   assert.equal(piano._materials.body.opacity, 0.45);
   assert.equal(piano._materials.body.transparent, true);
 
+  // Below the shadow threshold, piano meshes stop casting dark opaque shadows.
   piano.setOpacity(0.15);
   let anyShadow = false;
   piano.group.traverse((obj) => {
@@ -662,6 +658,7 @@ test('Piano.setOpacity updates body and key materials, persists across model/fin
   });
   assert.equal(anyShadow, false, 'translucent piano below 25% opacity should not cast solid shadows');
 
+  // 0% hides the piano group cleanly; raising back to 100% restores opaque state and shadows.
   assert.equal(piano.setOpacity(0), 0);
   assert.equal(piano.group.visible, false);
 
@@ -698,6 +695,7 @@ test('Hands.setOpacity updates hand materials, shadow casting, and visibility in
   assert.equal(hands._nailMat.opacity, 0.35);
   assert.equal(hands.L.root.visible, true);
 
+  // Low opacity disables shadows; 0% hides both hand roots cleanly.
   hands.setOpacity(0.1);
   let handShadow = false;
   hands.L.root.traverse((o) => { if (o.isMesh && o.castShadow) handShadow = true; });
@@ -707,6 +705,7 @@ test('Hands.setOpacity updates hand materials, shadow casting, and visibility in
   assert.equal(hands.L.root.visible, false);
   assert.equal(hands.R.root.visible, false);
 
+  // When hands are toggled off, raising opacity must still respect setVisible(false).
   hands.setVisible(false);
   hands.setOpacity(0.8);
   assert.equal(hands.L.root.visible, false);
@@ -722,7 +721,7 @@ test('Hands.setOpacity updates hand materials, shadow casting, and visibility in
   hands.dispose();
 });
 
-test('hammer kinematics throw, rebound, check, and animate hammers on both Grand and Upright', () => {
+test('hammer kinematics throw, rebound, check, and animate grand:hammers on key press', () => {
   const bank = createHammerBank();
   triggerHammer(bank, 39, 0.9);
   let rebounded = false;
@@ -741,20 +740,15 @@ test('hammer kinematics throw, rebound, check, and animate hammers on both Grand
   assert.ok(unaCordaOffset('upright', 1).restRatio > 0);
 
   const piano = new Piano(new THREE.Scene());
-  for (const model of PIANO_MODELS) {
-    piano.setModel(model);
-    const mesh = piano._body.hammers.mesh;
-    const idx = 60 - MIDI_MIN;
-    const before = new THREE.Matrix4();
-    const after = new THREE.Matrix4();
-    mesh.getMatrixAt(idx, before);
-    piano.press(60, '#ffab2e', 0.9);
-    piano.update(0.015);
-    mesh.getMatrixAt(idx, after);
-    assert.notDeepEqual(after.elements, before.elements, `pressing C4 must swing ${model} hammer instance`);
-    piano.release(60);
-    for (let i = 0; i < 60; i++) piano.update(1 / 60);
-  }
+  const mesh = piano._body.hammers.mesh;
+  const idx = 60 - MIDI_MIN;
+  const before = new THREE.Matrix4();
+  const after = new THREE.Matrix4();
+  mesh.getMatrixAt(idx, before);
+  piano.press(60, '#ffab2e', 0.9);
+  piano.update(0.015);
+  mesh.getMatrixAt(idx, after);
+  assert.notDeepEqual(after.elements, before.elements, 'pressing C4 must swing grand hammer instance');
   piano.dispose();
 });
 
@@ -778,6 +772,7 @@ test('press/release, onPress callback, and live 3-pedal animation work across mo
   assert.equal(gp.sostenuto.rotation.x, 0, 'grand sostenuto pedal stays up');
   assert.ok(gp.damper.rotation.x > 0.18, 'grand damper pedal depresses');
 
+  // Switching to upright carries current pedal depression immediately.
   piano.setModel('upright');
   const up = piano._body.pedals;
   assert.ok(up.unaCorda.rotation.x > 0.18, 'upright unaCorda matches current pedal state');
@@ -786,6 +781,7 @@ test('press/release, onPress callback, and live 3-pedal animation work across mo
   piano.release(60);
   piano.setPedals({ unaCorda: false, sostenuto: true, damper: false });
 
+  // Verify zero hot-path helper allocations in update() and setPedals().
   const counts = { assign: 0, values: 0, keys: 0, entries: 0, from: 0, map: 0, filter: 0, slice: 0 };
   const orig = {
     assign: Object.assign, values: Object.values, keys: Object.keys, entries: Object.entries,
@@ -830,6 +826,7 @@ test('dispose() frees resources, empties group, and is safe to call twice', () =
   assert.equal(piano.keys.size, 0);
   assert.equal(scene.children.includes(piano.group), false);
 
+  // Double dispose and post-dispose calls must not throw.
   assert.doesNotThrow(() => piano.dispose());
   assert.doesNotThrow(() => piano.update(1 / 60));
   assert.doesNotThrow(() => piano.setModel('upright'));

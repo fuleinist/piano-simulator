@@ -1,38 +1,17 @@
 // Studio Upright Piano 3D body builder (Yamaha U1-class proportions).
 // Procedural geometry only (no external assets, no custom GLSL shaders).
-// Features an open-front upper acoustic bay exposing the Sitka spruce
-// soundboard, gilded cast-iron harp and section struts, vertical steel treble
-// strings, diagonally overstrung copper bass strings, tuning pins, wooden
-// hammer rest rail, lower action sticker rods, and 88 live-animated sculpted
-// hammers alongside the lower framed cabinet, open fallboard, overhanging
-// beveled top lid, tapered console legs, and 3 recessed brass pedals.
+// Builds a full-height studio upright piano silhouette with lower and upper
+// vertical framed cabinets, subtle recessed front and side panels, crisp
+// molding rails and stiles, open fallboard panel and music desk ledge behind
+// the keys, sculpted S-curved side cheek arms, beveled overhanging top lid
+// with brass hinges, tapered square-chamfered front console legs resting on
+// horizontal side toe-block runners with brass casters, and a centered
+// recessed 3-pedal brass escutcheon.
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { MIDI_MIN, MIDI_MAX, keyX } from '../layout.js';
 import { PIANO_DIMS } from '../pianopolicy.js';
 import { createLoftedColumnGeometry, createPedalBladeGeometry } from './grand.js';
-import { HAMMER_PHYSICS } from './hammerpolicy.js';
-import { createSculptedHammerGeometry } from './hammers.js';
-
-/** Normalize geometries to non-indexed with position/normal/uv before merging. */
-function mergeParts(parts) {
-  const prepped = parts.map((g) => {
-    const out = g.index ? g.toNonIndexed() : g.clone();
-    if (!out.attributes.normal) out.computeVertexNormals();
-    if (!out.attributes.uv) {
-      const count = out.attributes.position.count;
-      out.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(count * 2), 2));
-    }
-    g.dispose();
-    return out;
-  });
-  const merged = mergeGeometries(prepped, false);
-  for (const g of prepped) g.dispose();
-  merged.computeBoundingBox();
-  return merged;
-}
 
 /**
  * L-profile studio upright music desk ledge with a raised front retainer lip.
@@ -109,46 +88,8 @@ function createUprightCheekGeometry(cheekW, bottomY, topY, frontZ, backZ) {
 }
 
 /**
- * Hollow framed upper vertical cabinet shell preserving the exact U1-class
- * outer bounding box while opening the front acoustic bay so the internal
- * hammers, rest rail, harp struts, and strings remain clearly visible.
- */
-function createOpenUpperCabinetGeometry(cabW, upperBottomY, cabinetTopY, upperFrontZ, cabinetBackZ, bayBottomY, bayTopY) {
-  const upperH = cabinetTopY - upperBottomY;
-  const upperMidY = upperBottomY + upperH / 2;
-  const upperDepth = upperFrontZ - cabinetBackZ;
-  const upperMidZ = (upperFrontZ + cabinetBackZ) / 2;
-  const wallT = 2.4;
-  const backT = 1.9;
-  const headerH = Math.max(1.2, cabinetTopY - bayTopY);
-  const sillH = Math.max(1.4, bayBottomY - upperBottomY);
-
-  // Rear structural back wall.
-  const backWall = new RoundedBoxGeometry(cabW, upperH, backT, 1, 0.10);
-  backWall.translate(0, upperMidY, cabinetBackZ + backT / 2);
-
-  // Left & right structural side walls.
-  const leftWall = new RoundedBoxGeometry(wallT, upperH, upperDepth, 1, 0.10);
-  leftWall.translate(-cabW / 2 + wallT / 2, upperMidY, upperMidZ);
-
-  const rightWall = new RoundedBoxGeometry(wallT, upperH, upperDepth, 1, 0.10);
-  rightWall.translate(cabW / 2 - wallT / 2, upperMidY, upperMidZ);
-
-  // Top header rail directly beneath the overhanging top lid.
-  const topRail = new RoundedBoxGeometry(cabW - wallT * 2 + 0.2, headerH, upperDepth, 1, 0.10);
-  topRail.translate(0, cabinetTopY - headerH / 2, upperMidZ);
-
-  // Lower action sill framing the bottom of the open bay above the fallboard.
-  const bottomSill = new RoundedBoxGeometry(cabW - wallT * 2 + 0.2, sillH, upperDepth, 1, 0.10);
-  bottomSill.translate(0, upperBottomY + sillH / 2, upperMidZ);
-
-  return mergeParts([backWall, leftWall, rightWall, topRail, bottomSill]);
-}
-
-/**
- * Build the Studio Upright Piano body group, returning `{ group, geometries, pedals, hammers }`.
+ * Build the Studio Upright Piano body group, returning `{ group, geometries, pedals }`.
  * `pedals` exposes `{ unaCorda, sostenuto, damper }` pivot groups for live animation.
- * `hammers` exposes the instanced 88-hammer bank for live escapement animation.
  */
 export function buildUprightBody(materials) {
   const d = PIANO_DIMS.upright;
@@ -157,11 +98,6 @@ export function buildUprightBody(materials) {
   group.name = 'piano:upright';
   const geometries = [];
   const dummy = new THREE.Object3D();
-  const up = new THREE.Vector3(0, 1, 0);
-  const vStart = new THREE.Vector3();
-  const vEnd = new THREE.Vector3();
-  const vDir = new THREE.Vector3();
-  const qRot = new THREE.Quaternion();
 
   const track = (geo) => { geometries.push(geo); return geo; };
 
@@ -185,12 +121,11 @@ export function buildUprightBody(materials) {
   const upperDepth = d.upperFrontZ - d.cabinetBackZ; // 15.5 u
   const upperMidZ = (d.upperFrontZ + d.cabinetBackZ) / 2;
   const upperBottomY = d.lowerTopY - 0.12;
-  const bayH = d.bayTopY - d.bayBottomY;
-  const bayMidY = (d.bayBottomY + d.bayTopY) / 2;
-  const bayInnerW = cabW - 4.8; // 58.6 u clear interior span
+  const upperH = d.cabinetTopY - upperBottomY;
+  const upperMidY = upperBottomY + upperH / 2;
 
   const lowerPanelMidY = -16.2;
-  const upperPanelMidY = 12.6;
+  const upperPanelMidY = 14.0;
 
   // 1. Lower vertical acoustic cabinet carcase.
   const cabinet = addMesh(
@@ -200,14 +135,13 @@ export function buildUprightBody(materials) {
   );
   cabinet.position.set(0, lowerMidY, lowerMidZ);
 
-  // 2. Hollow framed upper vertical cabinet exposing the internal action bay.
-  addMesh(
-    createOpenUpperCabinetGeometry(
-      cabW, upperBottomY, d.cabinetTopY, d.upperFrontZ, d.cabinetBackZ, d.bayBottomY, d.bayTopY,
-    ),
+  // 2. Tall upper vertical cabinet carcase rising behind the keys and fallboard.
+  const upperCabinet = addMesh(
+    new RoundedBoxGeometry(cabW, upperH, upperDepth, 2, 0.16),
     materials.body,
     'upright:upperCabinet',
   );
+  upperCabinet.position.set(0, upperMidY, upperMidZ);
 
   // 3. Lower base plinth resting cleanly above the concealed casters at floorY.
   const plinthH = 1.05;
@@ -246,7 +180,22 @@ export function buildUprightBody(materials) {
   frontPanels.instanceMatrix.needsUpdate = true;
   group.add(frontPanels);
 
-  // 6. Raised front molding rails, stiles, upper cornice & open-bay frame trim (instanced).
+  // 6. Recessed framed upper front panels (3 matching inset panels above fallboard).
+  const upperPanelGeo = track(new RoundedBoxGeometry(17.2, 9.2, 0.24, 1, 0.05));
+  const upperFrontPanels = new THREE.InstancedMesh(upperPanelGeo, materials.darkWood, 3);
+  upperFrontPanels.name = 'upright:upperFrontPanels';
+  upperFrontPanels.receiveShadow = true;
+  for (let i = 0; i < 3; i++) {
+    dummy.position.set((i - 1) * 19.2, upperPanelMidY, d.upperFrontZ + 0.02);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    upperFrontPanels.setMatrixAt(i, dummy.matrix);
+  }
+  upperFrontPanels.instanceMatrix.needsUpdate = true;
+  group.add(upperFrontPanels);
+
+  // 7. Raised front molding rails, stiles & upper cornice framing both boards (instanced).
   const trimGeo = track(new RoundedBoxGeometry(1, 1, 1, 1, 0.05));
   const trimSpecs = [
     // Lower board horizontal rails
@@ -257,15 +206,18 @@ export function buildUprightBody(materials) {
     [-9.6, lowerPanelMidY, d.cabinetFrontZ + 0.16, 1.85, 18.6, 0.36],
     [9.6, lowerPanelMidY, d.cabinetFrontZ + 0.16, 1.85, 18.6, 0.36],
     [28.8, lowerPanelMidY, d.cabinetFrontZ + 0.16, 1.95, 18.6, 0.36],
-    // Open upper bay perimeter frame trim (top, bottom, left, right)
-    [0, d.bayTopY + 0.45, d.upperFrontZ + 0.14, cabW - 1.6, 0.90, 0.36],
-    [0, d.bayBottomY - 0.35, d.upperFrontZ + 0.14, cabW - 1.6, 0.72, 0.36],
-    [-cabW / 2 + 1.2, bayMidY, d.upperFrontZ + 0.14, 1.80, bayH + 0.8, 0.36],
-    [cabW / 2 - 1.2, bayMidY, d.upperFrontZ + 0.14, 1.80, bayH + 0.8, 0.36],
+    // Upper board horizontal rails
+    [0, 19.1, d.upperFrontZ + 0.16, cabW - 2.2, 1.10, 0.36],
+    [0, 8.9, d.upperFrontZ + 0.16, cabW - 2.2, 1.10, 0.36],
+    // Upper board vertical stiles aligned with lower stiles
+    [-28.8, upperPanelMidY, d.upperFrontZ + 0.16, 1.95, 11.3, 0.36],
+    [-9.6, upperPanelMidY, d.upperFrontZ + 0.16, 1.85, 11.3, 0.36],
+    [9.6, upperPanelMidY, d.upperFrontZ + 0.16, 1.85, 11.3, 0.36],
+    [28.8, upperPanelMidY, d.upperFrontZ + 0.16, 1.95, 11.3, 0.36],
     // Upper cornice frieze molding directly under the top lid overhang
     [0, d.cabinetTopY - 0.32, d.upperFrontZ + 0.22, cabW + 0.4, 0.65, 0.46],
     // Horizontal lock-rail divider above the fallboard/music-desk zone
-    [0, 6.25, d.upperFrontZ + 0.28, cabW - 1.2, 0.56, 0.56],
+    [0, 8.15, d.upperFrontZ + 0.32, cabW - 1.2, 0.60, 0.62],
   ];
   const frontTrims = new THREE.InstancedMesh(trimGeo, materials.body, trimSpecs.length);
   frontTrims.name = 'upright:frontMoldings';
@@ -281,222 +233,6 @@ export function buildUprightBody(materials) {
   }
   frontTrims.instanceMatrix.needsUpdate = true;
   group.add(frontTrims);
-
-  // --- Exposed Internal Acoustic & Hammer Action Bay ------------------------
-
-  // 7. Vertical Sitka spruce soundboard backing the open upper bay.
-  const soundboard = addMesh(
-    new THREE.BoxGeometry(bayInnerW, bayH + 0.6, 0.42),
-    materials.spruce,
-    'upright:soundboard',
-    { cast: false, receive: true },
-  );
-  soundboard.position.set(0, bayMidY, d.soundboardZ);
-
-  // 7b. Diagonal spruce soundboard ribs (instanced).
-  const ribGeo = track(new THREE.BoxGeometry(0.45, 1.0, 0.28));
-  const ribSpecs = [
-    [-25.5, 7.2, -16.0, 17.6],
-    [-16.5, 7.2, -7.0, 17.6],
-    [-7.5, 7.2, 2.0, 17.6],
-    [1.5, 7.2, 11.0, 17.6],
-    [10.5, 7.2, 20.0, 17.6],
-    [19.5, 7.2, 27.5, 16.4],
-  ];
-  const ribs = new THREE.InstancedMesh(ribGeo, materials.spruce, ribSpecs.length);
-  ribs.name = 'upright:soundboardRibs';
-  ribs.receiveShadow = true;
-  for (let i = 0; i < ribSpecs.length; i++) {
-    const [x0, y0, x1, y1] = ribSpecs[i];
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    dummy.position.set((x0 + x1) / 2, (y0 + y1) / 2, d.soundboardZ + 0.34);
-    dummy.rotation.set(0, 0, -Math.atan2(x1 - x0, y1 - y0));
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    ribs.setMatrixAt(i, dummy.matrix);
-  }
-  ribs.instanceMatrix.needsUpdate = true;
-  group.add(ribs);
-
-  // 7c. Gilded cast-iron vertical harp perimeter frame (merged: 1 draw call).
-  const harpTop = new THREE.BoxGeometry(bayInnerW - 0.8, 1.4, 0.65);
-  harpTop.translate(0, d.bayTopY - 0.7, d.harpZ);
-  const harpBot = new THREE.BoxGeometry(bayInnerW - 0.8, 1.1, 0.65);
-  harpBot.translate(0, d.bayBottomY + 0.55, d.harpZ);
-  const harpLeft = new THREE.BoxGeometry(1.4, bayH, 0.65);
-  harpLeft.translate(-bayInnerW / 2 + 1.1, bayMidY, d.harpZ);
-  const harpRight = new THREE.BoxGeometry(1.4, bayH, 0.65);
-  harpRight.translate(bayInnerW / 2 - 1.1, bayMidY, d.harpZ);
-  addMesh(mergeParts([harpTop, harpBot, harpLeft, harpRight]), materials.harp, 'upright:harpFrame');
-
-  // 7d. Cast-iron wrestplank / pinblock header plate at the top of the open bay.
-  const wrestplank = addMesh(
-    new RoundedBoxGeometry(bayInnerW - 1.6, 2.2, 0.72, 1, 0.08),
-    materials.harp,
-    'upright:wrestplank',
-  );
-  wrestplank.position.set(0, d.bayTopY - 1.35, d.harpZ + 0.38);
-
-  // 7e. Three gilded cast-iron vertical/angled harp section struts dividing
-  // the interior into bass, tenor, and treble bays (instanced).
-  const strutGeo = track(new THREE.BoxGeometry(1.15, 1.0, 0.95));
-  const strutSpecs = [
-    [-11.8, d.bayBottomY + 0.4, -13.2, d.bayTopY - 0.4],
-    [2.4, d.bayBottomY + 0.4, 1.6, d.bayTopY - 0.4],
-    [16.2, d.bayBottomY + 0.4, 15.8, d.bayTopY - 0.4],
-  ];
-  const struts = new THREE.InstancedMesh(strutGeo, materials.harp, strutSpecs.length);
-  struts.name = 'upright:harpStruts';
-  struts.castShadow = true;
-  struts.receiveShadow = true;
-  for (let i = 0; i < strutSpecs.length; i++) {
-    const [x0, y0, x1, y1] = strutSpecs[i];
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    dummy.position.set((x0 + x1) / 2, (y0 + y1) / 2, d.harpZ + 0.75);
-    dummy.rotation.set(0, 0, -Math.atan2(x1 - x0, y1 - y0));
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    struts.setMatrixAt(i, dummy.matrix);
-  }
-  struts.instanceMatrix.needsUpdate = true;
-  group.add(struts);
-
-  // 7f. 56 vertical/slightly fanned steel treble strings (instanced).
-  const trebleGeo = track(new THREE.CylinderGeometry(0.036, 0.036, 1, 5));
-  const trebleMesh = new THREE.InstancedMesh(trebleGeo, materials.steelString, d.trebleStringCount);
-  trebleMesh.name = 'upright:trebleStrings';
-  for (let i = 0; i < d.trebleStringCount; i++) {
-    const u = i / (d.trebleStringCount - 1);
-    const xTop = THREE.MathUtils.lerp(-13.8, 26.8, u);
-    const xBot = xTop + THREE.MathUtils.lerp(-1.2, 0.35, u);
-    vStart.set(xBot, d.bayBottomY + 0.4, d.trebleStringZ);
-    vEnd.set(xTop, d.bayTopY - 0.6, d.trebleStringZ);
-    vDir.subVectors(vEnd, vStart);
-    const len = vDir.length();
-    qRot.setFromUnitVectors(up, vDir.normalize());
-    dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
-    dummy.quaternion.copy(qRot);
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    trebleMesh.setMatrixAt(i, dummy.matrix);
-  }
-  trebleMesh.instanceMatrix.needsUpdate = true;
-  group.add(trebleMesh);
-
-  // 7g. 24 diagonally overstrung copper-wound bass strings crossing the left third (instanced).
-  const bassGeo = track(new THREE.CylinderGeometry(0.065, 0.065, 1, 5));
-  const bassMesh = new THREE.InstancedMesh(bassGeo, materials.copperString, d.bassStringCount);
-  bassMesh.name = 'upright:bassStrings';
-  for (let i = 0; i < d.bassStringCount; i++) {
-    const u = i / (d.bassStringCount - 1);
-    const xTop = THREE.MathUtils.lerp(-27.2, -13.6, u);
-    const xBot = THREE.MathUtils.lerp(-16.5, 1.5, u);
-    vStart.set(xBot, d.bayBottomY + 0.4, d.bassStringZ);
-    vEnd.set(xTop, d.bayTopY - 0.6, d.bassStringZ);
-    vDir.subVectors(vEnd, vStart);
-    const len = vDir.length();
-    qRot.setFromUnitVectors(up, vDir.normalize());
-    dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
-    dummy.quaternion.copy(qRot);
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    bassMesh.setMatrixAt(i, dummy.matrix);
-  }
-  bassMesh.instanceMatrix.needsUpdate = true;
-  group.add(bassMesh);
-
-  // 7h. 120 instanced steel tuning pins in 3 staggered rows along the upper wrestplank.
-  const pinGeo = track(new THREE.CylinderGeometry(0.09, 0.09, 0.72, 6));
-  pinGeo.rotateX(Math.PI / 2);
-  const pins = new THREE.InstancedMesh(pinGeo, materials.steelString, d.tuningPinCount);
-  pins.name = 'upright:tuningPins';
-  for (let i = 0; i < d.tuningPinCount; i++) {
-    const row = i % 3;
-    const col = Math.floor(i / 3);
-    const cols = Math.ceil(d.tuningPinCount / 3);
-    const u = col / (cols - 1);
-    dummy.position.set(
-      THREE.MathUtils.lerp(-26.8, 26.8, u) + row * 0.24,
-      d.bayTopY - 0.75 - row * 0.62,
-      d.harpZ + 0.85,
-    );
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    pins.setMatrixAt(i, dummy.matrix);
-  }
-  pins.instanceMatrix.needsUpdate = true;
-  group.add(pins);
-
-  // 7i. 88 live-animated sculpted upright felt hammers aligned to MIDI_MIN..MIDI_MAX.
-  const hammerGeo = track(createSculptedHammerGeometry('upright'));
-  const hammerMesh = new THREE.InstancedMesh(hammerGeo, materials.hammerFelt, d.hammerCount);
-  hammerMesh.name = 'upright:hammers';
-  hammerMesh.castShadow = true;
-  hammerMesh.receiveShadow = true;
-  hammerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  const baseX = new Float32Array(d.hammerCount);
-  const baseY = new Float32Array(d.hammerCount);
-  const baseZ = new Float32Array(d.hammerCount);
-  let hIdx = 0;
-  for (let m = MIDI_MIN; m <= MIDI_MAX && hIdx < d.hammerCount; m++, hIdx++) {
-    const hx = keyX(m);
-    // Subtle vertical register step mirroring real upright bass-to-treble hammer line.
-    const t = hIdx / (d.hammerCount - 1);
-    const hy = d.hammerPivotY + (1 - t) * 0.55;
-    const hz = d.hammerPivotZ;
-    baseX[hIdx] = hx;
-    baseY[hIdx] = hy;
-    baseZ[hIdx] = hz;
-    dummy.position.set(hx, hy, hz);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    hammerMesh.setMatrixAt(hIdx, dummy.matrix);
-  }
-  hammerMesh.instanceMatrix.needsUpdate = true;
-  group.add(hammerMesh);
-
-  const hammers = {
-    mesh: hammerMesh,
-    baseX,
-    baseY,
-    baseZ,
-    strikeAngle: HAMMER_PHYSICS.uprightStrikeAngle,
-    model: 'upright',
-    count: d.hammerCount,
-  };
-
-  // 7j. Turned wooden horizontal hammer rest rail + brackets across the hammer shanks.
-  const railBar = new THREE.CylinderGeometry(0.24, 0.24, bayInnerW - 1.2, 10);
-  railBar.rotateZ(Math.PI / 2);
-  railBar.translate(0, d.hammerRailY, d.hammerRailZ);
-  const bracketL = new THREE.BoxGeometry(0.55, 1.2, 1.4);
-  bracketL.translate(-22.0, d.hammerRailY - 0.35, d.hammerRailZ - 0.5);
-  const bracketC = new THREE.BoxGeometry(0.55, 1.2, 1.4);
-  bracketC.translate(0, d.hammerRailY - 0.35, d.hammerRailZ - 0.5);
-  const bracketR = new THREE.BoxGeometry(0.55, 1.2, 1.4);
-  bracketR.translate(22.0, d.hammerRailY - 0.35, d.hammerRailZ - 0.5);
-  addMesh(
-    mergeParts([railBar, bracketL, bracketC, bracketR]),
-    materials.darkWood,
-    'upright:hammerRail',
-  );
-
-  // 7k. 88 slim vertical action sticker/wippen rods descending into the lower action bay.
-  const rodGeo = track(new THREE.BoxGeometry(0.11, 3.8, 0.11));
-  const actionRods = new THREE.InstancedMesh(rodGeo, materials.darkWood, d.hammerCount);
-  actionRods.name = 'upright:actionRods';
-  actionRods.receiveShadow = true;
-  for (let i = 0; i < d.hammerCount; i++) {
-    dummy.position.set(baseX[i], d.bayBottomY + 2.1, d.hammerPivotZ + 0.22);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    actionRods.setMatrixAt(i, dummy.matrix);
-  }
-  actionRods.instanceMatrix.needsUpdate = true;
-  group.add(actionRods);
 
   // 8. Recessed lower side panel accents on both end walls (instanced pair).
   const sidePanelGeo = track(new RoundedBoxGeometry(0.22, 19.5, lowerDepth - 3.6, 1, 0.05));
@@ -551,10 +287,10 @@ export function buildUprightBody(materials) {
   const bolsterGeo = track(new RoundedBoxGeometry(1, 1, 1, 2, 0.06));
   const cheekStripSpecs = [
     // Left & right cheek-to-upper-case shoulder transitions
-    [-cheekX, 4.2, d.upperFrontZ + 0.85, PIANO_DIMS.cheekW, 6.8, 1.8],
-    [cheekX, 4.2, d.upperFrontZ + 0.85, PIANO_DIMS.cheekW, 6.8, 1.8],
-    // Compact open upright fallboard below the open hammer bay (strictly behind KEY_BACK_Z)
-    [0, 3.55, d.upperFrontZ + 0.65, PIANO_DIMS.boardW + 6.6, 5.4, 1.35],
+    [-cheekX, 4.8, d.upperFrontZ + 0.85, PIANO_DIMS.cheekW, 8.2, 1.8],
+    [cheekX, 4.8, d.upperFrontZ + 0.85, PIANO_DIMS.cheekW, 8.2, 1.8],
+    // Open upright fallboard / key-cover board behind nameboard (strictly behind KEY_BACK_Z)
+    [0, 4.35, d.upperFrontZ + 0.65, PIANO_DIMS.boardW + 6.6, 7.1, 1.35],
   ];
   const cheekStrips = new THREE.InstancedMesh(bolsterGeo, materials.body, cheekStripSpecs.length);
   cheekStrips.name = 'upright:cheekStrips';
@@ -571,8 +307,7 @@ export function buildUprightBody(materials) {
   cheekStrips.instanceMatrix.needsUpdate = true;
   group.add(cheekStrips);
 
-  // 12. Low-profile studio upright music desk ledge tucked at the lower action sill
-  // so it never obstructs the exposed hammer row from front/perform views.
+  // 12. Studio upright music desk ledge mounted on the open fallboard / upper front (behind KEY_BACK_Z).
   const deskBackZ = d.upperFrontZ + 1.25;
   const deskDepth = d.musicDeskFrontZ - deskBackZ;
   const musicDesk = addMesh(
@@ -580,7 +315,7 @@ export function buildUprightBody(materials) {
     materials.body,
     'upright:musicDesk',
   );
-  musicDesk.position.set(0, d.musicDeskY - 0.55, deskBackZ);
+  musicDesk.position.set(0, d.musicDeskY, deskBackZ);
 
   // 13. Tapered front console legs descending from the keybed onto the toe blocks (instanced pair).
   const toeTopY = floorY + 4.15;
@@ -686,7 +421,7 @@ export function buildUprightBody(materials) {
   );
   escutcheon.position.set(0, d.pedalY, d.cabinetFrontZ + 0.02);
 
-  // 19-21. Three live-animated recessed brass pedals (unaCorda, sostenuto, damper).
+  // 19-21. Three live-animated brass pedals (unaCorda, sostenuto, damper).
   const pedalGeo = track(createPedalBladeGeometry());
   const makePedal = (name, x) => {
     const pivot = new THREE.Group();
@@ -705,5 +440,5 @@ export function buildUprightBody(materials) {
     damper: makePedal('damper', d.pedalSpacing),
   };
 
-  return { group, geometries, pedals, hammers };
+  return { group, geometries, pedals };
 }
