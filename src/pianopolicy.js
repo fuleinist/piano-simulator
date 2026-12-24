@@ -223,7 +223,7 @@ export const PIANO_DIMS = Object.freeze({
     rimTopY: 10.2, // ~968 mm above floor (closed lid top ~1003 mm)
     fallboardTopY: 7.6, // ~179 mm open curved fallboard behind keys
     lidOverhang: 0.25,
-    lidFrontZ: -12.5, // starts behind raised music desk; front flap folds back on lid
+    lidFrontZ: -12.5, // front flap folds back on lid leaving action cavity unobstructed
     lidHingeX: -(BOARD_W / 2 + 5.7), // -31.7 (bass spine hinge axis)
     lidHingeY: 10.35,
     lidThickness: 1.45, // ~34 mm lid thickness
@@ -235,11 +235,6 @@ export const PIANO_DIMS = Object.freeze({
     propBaseZ: -27.0,
     propLidOrigX: 25.8,
     propTopZ: -24.5,
-    musicDeskW: 32.0, // ~752 mm
-    musicDeskH: 10.2, // ~240 mm
-    musicDeskTilt: 0.28, // ~16.0 deg backward tilt
-    musicDeskBaseY: 10.2,
-    musicDeskFrontZ: KEY_BACK_Z - 2.3, // -5.5 (behind keys, felt, and nameboard labels)
     soundboardY: 3.6,
     harpY: 5.8,
     trebleStringY: 6.55,
