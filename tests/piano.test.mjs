@@ -339,12 +339,16 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       for (const part of [
         'grand:soundboard', 'grand:harpFrame', 'grand:wrestplank',
         'grand:harpLighteningPlate', 'grand:harpStruts',
-        'grand:trebleStrings', 'grand:bassStrings', 'grand:tuningPins', 'grand:hammers',
+        'grand:trebleStrings', 'grand:bassStrings', 'grand:tuningPins',
+        'grand:stringFelt', 'grand:agraffes', 'grand:hammers',
       ]) {
         const obj = byName.get(part);
         assert.ok(obj, `grand interior missing ${part}`);
         assert.equal(obj.visible, true, `grand interior ${part} must stay visible`);
       }
+      assert.ok(byName.get('grand:trebleStrings').count >= 150, 'grand treble strings use dense trichord courses');
+      assert.ok(byName.get('grand:bassStrings').count >= 40, 'grand bass strings include bichord copper courses');
+      assert.ok(byName.get('grand:tuningPins').count >= 180, 'grand includes dense staggered tuning & hitch pins');
 
       // Verify bass-spine hinge location and concert-open angle.
       assert.ok(Math.abs(lidPivot.position.x - PIANO_DIMS.grand.rimLeftX) < 0.05,
@@ -442,13 +446,17 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       for (const part of [
         'upright:soundboard', 'upright:soundboardRibs', 'upright:harpFrame',
         'upright:wrestplank', 'upright:harpStruts', 'upright:trebleStrings',
-        'upright:bassStrings', 'upright:tuningPins', 'upright:hammers',
+        'upright:bassStrings', 'upright:tuningPins', 'upright:pressureBar',
+        'upright:stringFelt', 'upright:hammers',
         'upright:hammerRail', 'upright:actionRods',
       ]) {
         const obj = byName.get(part);
         assert.ok(obj, `upright interior missing ${part}`);
         assert.equal(obj.visible, true, `upright interior ${part} must stay visible`);
       }
+      assert.ok(byName.get('upright:trebleStrings').count >= 150, 'upright treble strings use dense trichord courses');
+      assert.ok(byName.get('upright:bassStrings').count >= 40, 'upright bass strings include overstrung bichord courses');
+      assert.ok(byName.get('upright:tuningPins').count >= 160, 'upright includes dense 4-row blued-steel tuning pins');
       assert.equal(byName.get('upright:hammers').count, 88, 'upright must have 88 animated hammers');
 
       // Lower architectural parts and hardware remain intact.
