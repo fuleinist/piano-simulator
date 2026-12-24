@@ -399,17 +399,24 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
         `grand prop stick top y=${propBox.max.y.toFixed(2)} must reach raised lid underside`);
       assert.ok(propBox.max.z < KEY_BACK_Z, `grand prop stick stays behind keys (max.z=${propBox.max.z.toFixed(2)})`);
 
-      // Verify hammers sit directly beneath the speaking strings (behind the wrestplank)
-      // with wooden colour and strike cleanly onto the treble and bass string planes.
+      // Verify hammers touch the speaking strings in their default resting pose
+      // (behind the wrestplank) with light natural wood colour.
       const grandHammers = byName.get('grand:hammers');
       const hammersBox = meshWorldBox(grandHammers);
-      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.bassStringY && hammersBox.max.y > PIANO_DIMS.grand.harpY,
-        `grand hammers rest top y=${hammersBox.max.y.toFixed(2)} must sit directly beneath the string plane`);
+      assert.ok(Math.abs(hammersBox.max.y - PIANO_DIMS.grand.bassStringY) <= 0.05,
+        `grand bass hammers rest top y=${hammersBox.max.y.toFixed(2)} must touch bassStringY=${PIANO_DIMS.grand.bassStringY}`);
+      const c4Mat = new THREE.Matrix4();
+      grandHammers.getMatrixAt(60 - MIDI_MIN, c4Mat);
+      c4Mat.premultiply(grandHammers.matrixWorld);
+      if (!grandHammers.geometry.boundingBox) grandHammers.geometry.computeBoundingBox();
+      const c4RestBox = grandHammers.geometry.boundingBox.clone().applyMatrix4(c4Mat);
+      assert.ok(Math.abs(c4RestBox.max.y - PIANO_DIMS.grand.trebleStringY) <= 0.05,
+        `grand treble C4 hammer rest crown y=${c4RestBox.max.y.toFixed(2)} must touch trebleStringY=${PIANO_DIMS.grand.trebleStringY}`);
       assert.ok(hammersBox.max.z <= -13.4,
         `grand hammers z max=${hammersBox.max.z.toFixed(2)} must sit behind wrestplank under the strings`);
       const hc = grandHammers.material.color;
-      assert.ok(hc.r > hc.g && hc.g > hc.b && grandHammers.material.map !== null,
-        'grand hammers must use a warm wooden material with grain texture');
+      assert.ok(hc.r > 0.65 && hc.g > 0.45 && hc.b > 0.25 && hc.r > hc.g && hc.g > hc.b && grandHammers.material.map !== null,
+        'grand hammers must use a light natural wood material with grain texture');
     } else {
       assert.ok(totalW >= 63.5 && totalW <= 66.5, `upright width=${totalW.toFixed(2)} u matches ~1520-1540 mm`);
       assert.ok(totalD >= 25.0 && totalD <= 28.0, `upright depth=${totalD.toFixed(2)} u matches ~620 mm`);
@@ -472,8 +479,8 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(uHammersBox.min.z > PIANO_DIMS.upright.trebleStringZ && uHammersBox.min.z < -13.5,
         `upright hammers rest crown z=${uHammersBox.min.z.toFixed(2)} must sit snug in front of the strings`);
       const uhc = byName.get('upright:hammers').material.color;
-      assert.ok(uhc.r > uhc.g && uhc.g > uhc.b && byName.get('upright:hammers').material.map !== null,
-        'upright hammers must use a warm wooden material with grain texture');
+      assert.ok(uhc.r > 0.65 && uhc.g > 0.45 && uhc.b > 0.25 && uhc.r > uhc.g && uhc.g > uhc.b && byName.get('upright:hammers').material.map !== null,
+        'upright hammers must use a light natural wood material with grain texture');
     }
 
     // Verify no camera preset's effective live camera sits inside the piano bounding box.
@@ -920,8 +927,8 @@ test('Phase 3 procedural TSL piano materials update live uniforms, preserve key 
   assert.equal(u.uBodyColor.value.getHex(), 0x224466);
   assert.equal(u.uWoodGrain.value, 0);
 
-  // Hammer material preserves #131 warm wooden albedo + grain map with TSL height/depth AO.
-  assert.equal(mats.hammerFelt.color.getHex(), 0x8b5a2b);
+  // Hammer material uses light natural wood albedo + grain map with TSL height/depth AO.
+  assert.equal(mats.hammerFelt.color.getHex(), 0xdcc29a);
   assert.ok(mats.hammerFelt.map !== null && mats.hammerFelt.bumpMap !== null, 'hammerFelt keeps wood grain textures');
   assert.ok(mats.hammerFelt.colorNode && mats.hammerFelt.roughnessNode);
 

@@ -239,7 +239,7 @@ export const PIANO_DIMS = Object.freeze({
     harpY: 5.8,
     trebleStringY: 6.55,
     bassStringY: 6.95,
-    hammerPivotY: 5.40,
+    hammerPivotY: 5.93,
     hammerPivotZ: -13.5,
     legPositions: Object.freeze([
       Object.freeze([-25.5, -5.5]),

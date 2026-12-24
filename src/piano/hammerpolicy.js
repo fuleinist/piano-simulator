@@ -29,7 +29,7 @@ export const HAMMER_PHYSICS = Object.freeze({
   returnSpeed: 14.0,
   settleEps: 1e-3,
   maxDt: 0.05,
-  grandStrikeAngle: 0.42, // rad upward toward horizontal strings
+  grandStrikeAngle: 0.08, // rad subtle upward strike impulse from string-contact rest pose
   uprightStrikeAngle: -0.44, // rad backward (-Z) toward vertical strings
   grandUnaCordaShiftX: 0.14, // lateral hammer shift when CC67 is depressed
   uprightUnaCordaRestRatio: 0.16, // rest-rail forward tilt reducing throw distance
