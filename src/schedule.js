@@ -31,6 +31,7 @@ export class NoteSchedule {
     this.pedals = new PedalState(this.events);
     this.pedals.reset(time, []);
     this._softDown = this.pedals.down.soft;
+    this._damperDepth = this.pedals.damperDepth();
   }
 
   /** The number of tones the schedule still holds. */
@@ -67,6 +68,10 @@ export class NoteSchedule {
       this._softDown = false;
       if (sink.pedal) sink.pedal('soft', false, end);
     }
+    if (this._damperDepth > 0) {
+      this._damperDepth = 0;
+      if (sink.pedal) sink.pedal('damper', false, end, 0);
+    }
   }
 
   /**
@@ -96,6 +101,11 @@ export class NoteSchedule {
     if (this.pedals.down.soft !== this._softDown) {
       this._softDown = this.pedals.down.soft;
       if (sink.pedal) sink.pedal('soft', this._softDown, at);
+    }
+    const damperDepth = this.pedals.damperDepth();
+    if (Math.abs(damperDepth - this._damperDepth) > 1e-4) {
+      this._damperDepth = damperDepth;
+      if (sink.pedal) sink.pedal('damper', this.pedals.down.damper, at, damperDepth);
     }
     for (const [midi, end] of [...this.voices]) {
       if (end > at || this.pedals.holds(midi)) continue;
