@@ -1,13 +1,19 @@
-// Audio DSP policy and procedural impulse-response synthesis. Pure module:
-// zero Tone.js, Three.js, or DOM imports so Node tests can verify velocity
-// curves, register-aware release times, stereo panning, soft-pedal tone
-// cutoffs, and stereo concert-hall IR generation without a browser.
+// Audio DSP policy, presets, velocity-layer routing, half-pedaling math, and
+// procedural impulse-response synthesis. Pure module: zero Tone.js, Three.js,
+// or DOM imports so Node tests can verify every curve, preset, and IR buffer
+// without a browser.
 
 export const MIDI_MIN = 21; // A0
 export const MIDI_MAX = 108; // C8
 
 // Acoustic grand pianos have no dampers on the top ~19 keys (F#6–C8, MIDI 90+).
 export const UNDAMPED_MIDI = 90;
+
+export const AUDIO_STORAGE_KEY = 'piano-simulator:audio';
+
+// Continuous CC64 half-pedaling thresholds (normalized 0..1).
+export const HALF_PEDAL_LOW = 0.25;
+export const HALF_PEDAL_HIGH = 0.75;
 
 /**
  * Mastering bus configuration placed between the piano samplers and the
@@ -36,7 +42,7 @@ export const MASTERING_CHAIN = Object.freeze({
 });
 
 /**
- * Procedural stereo concert-hall convolution reverb parameters.
+ * Procedural stereo concert-hall convolution reverb parameters (default room).
  * Zero external audio assets: `generateHallIRSamples` synthesizes a smooth,
  * frequency-damped stereo impulse response once at startup.
  */
@@ -74,7 +80,7 @@ export const VELOCITY_CURVE = Object.freeze({
 });
 
 /**
- * Three acoustic register zones sharing one preloaded sample bank.
+ * Three acoustic register zones sharing preloaded sample banks.
  * Gives bass strings slightly slower felt damping, mid keys crisp damping,
  * and top treble keys (MIDI 90–108) natural undamped ring-out, while placing
  * bass slightly left and treble slightly right from the pianist's bench.
@@ -84,6 +90,107 @@ export const REGISTER_ZONES = Object.freeze([
   Object.freeze({ id: 'mid', minMidi: 53, maxMidi: UNDAMPED_MIDI - 1, release: 0.34, pan: 0 }),
   Object.freeze({ id: 'treble', minMidi: UNDAMPED_MIDI, maxMidi: MIDI_MAX, release: 1.65, pan: 0.28 }),
 ]);
+
+/**
+ * Four acoustic velocity layers bridging Tier-0 instant core samples and
+ * progressive multi-velocity Salamander Grand layers (`v3`, `v7`, `v11`, `v15`).
+ * Each layer has its own low-pass felt-hammer brightness cutoff so crescendos
+ * produce a genuine warm-felt -> harmonic-bloom timbral transition immediately,
+ * even before optional multi-velocity audio slices finish hydrating.
+ */
+export const VELOCITY_LAYERS = Object.freeze([
+  Object.freeze({ id: 'pp', minVel: 0, maxVel: 0.30, cutoffHz: 2800, salamanderLayer: 'v3' }),
+  Object.freeze({ id: 'mp', minVel: 0.30, maxVel: 0.58, cutoffHz: 5600, salamanderLayer: 'v7' }),
+  Object.freeze({ id: 'mf', minVel: 0.58, maxVel: 0.82, cutoffHz: 10200, salamanderLayer: 'v11' }),
+  Object.freeze({ id: 'ff', minVel: 0.82, maxVel: 1.0, cutoffHz: 16000, salamanderLayer: 'v15' }),
+]);
+
+/** Piano voice presets exposed in the Sound control panel. */
+export const DEFAULT_VOICE = 'grand';
+export const VOICE_ORDER = Object.freeze(['grand', 'upright', 'studio']);
+export const VOICE_PRESETS = Object.freeze({
+  grand: Object.freeze({
+    id: 'grand',
+    panWidth: 1.0,
+    toneOpenHz: TONE_FILTER.openHz,
+    toneSoftHz: TONE_FILTER.softHz,
+    eq: Object.freeze({ low: 1.5, mid: -1.5, high: 1.0 }),
+    compressor: Object.freeze({ threshold: -18, ratio: 2.5 }),
+  }),
+  upright: Object.freeze({
+    id: 'upright',
+    panWidth: 0.55,
+    toneOpenHz: 9400,
+    toneSoftHz: 2600,
+    eq: Object.freeze({ low: 2.4, mid: 0.6, high: -3.0 }),
+    compressor: Object.freeze({ threshold: -20, ratio: 2.0 }),
+  }),
+  studio: Object.freeze({
+    id: 'studio',
+    panWidth: 0.85,
+    toneOpenHz: 12600,
+    toneSoftHz: 3100,
+    eq: Object.freeze({ low: 1.0, mid: -0.5, high: -0.8 }),
+    compressor: Object.freeze({ threshold: -22, ratio: 3.0 }),
+  }),
+});
+
+/** Room acoustic presets exposed in the Sound control panel. */
+export const DEFAULT_ROOM = 'hall';
+export const ROOM_ORDER = Object.freeze(['dry', 'studio', 'hall', 'cathedral']);
+export const ROOM_PRESETS = Object.freeze({
+  dry: Object.freeze({
+    id: 'dry',
+    wet: 0,
+    duration: 0.35,
+    preDelay: 0.006,
+    decay: 4.2,
+    dampingHz: 5600,
+    seed: 0x44525931,
+  }),
+  studio: Object.freeze({
+    id: 'studio',
+    wet: 0.14,
+    duration: 0.9,
+    preDelay: 0.012,
+    decay: 3.4,
+    dampingHz: 5200,
+    seed: 0x53545544,
+  }),
+  hall: Object.freeze({
+    id: 'hall',
+    wet: REVERB_CONFIG.wet,
+    duration: REVERB_CONFIG.duration,
+    preDelay: REVERB_CONFIG.preDelay,
+    decay: REVERB_CONFIG.decay,
+    dampingHz: REVERB_CONFIG.dampingHz,
+    seed: REVERB_CONFIG.seed,
+  }),
+  cathedral: Object.freeze({
+    id: 'cathedral',
+    wet: 0.34,
+    duration: 3.8,
+    preDelay: 0.036,
+    decay: 2.2,
+    dampingHz: 3800,
+    seed: 0x43415448,
+  }),
+});
+
+const BACKDROP_ROOM_MAP = Object.freeze({
+  off: 'studio',
+  video: 'studio',
+  stage: 'hall',
+  forest: 'hall',
+  beach: 'hall',
+  impasto: 'hall',
+  lake: 'cathedral',
+  stars: 'cathedral',
+  ocean: 'cathedral',
+  clouds: 'cathedral',
+  dunes: 'cathedral',
+  blackhole: 'cathedral',
+});
 
 function clamp(value, lo, hi) {
   if (!Number.isFinite(value)) return lo;
@@ -108,6 +215,17 @@ export function mapVelocity(rawVelocity, { soft = false, melody = false } = {}) 
   if (melody && v > 0) level = Math.min(1, level + VELOCITY_CURVE.melodyLift);
   if (soft) level *= VELOCITY_CURVE.softScale;
   return clamp(level, 0, 1);
+}
+
+/**
+ * Select the velocity layer descriptor for a mapped trigger velocity in [0, 1].
+ */
+export function velocityLayerFor(velocity) {
+  const v = clamp(velocity, 0, 1);
+  for (let i = 0; i < VELOCITY_LAYERS.length - 1; i++) {
+    if (v < VELOCITY_LAYERS[i].maxVel) return VELOCITY_LAYERS[i];
+  }
+  return VELOCITY_LAYERS[VELOCITY_LAYERS.length - 1];
 }
 
 /**
@@ -136,6 +254,23 @@ export function releaseTimeForMidi(midi) {
 }
 
 /**
+ * Compute smooth half-pedaling release duration in seconds.
+ * - Below HALF_PEDAL_LOW (0.25): dampers sit firmly on strings -> base release.
+ * - Between 0.25 and 0.75: partial damper contact smoothly stretches release
+ *   up to ~3.2x base release (capped at 2.2 s) for expressive half-pedaling.
+ * - At/above HALF_PEDAL_HIGH (0.75): full sustain release (~2.2 s).
+ */
+export function halfPedalRelease(baseRelease, damperDepth = 0) {
+  const base = clamp(baseRelease, 0.1, 3.0);
+  const depth = clamp(damperDepth, 0, 1);
+  if (depth < HALF_PEDAL_LOW) return base;
+  const norm = clamp((depth - HALF_PEDAL_LOW) / (HALF_PEDAL_HIGH - HALF_PEDAL_LOW), 0, 1);
+  const curved = norm * norm * (3 - 2 * norm); // smoothstep
+  const target = Math.min(2.2, Math.max(base, base * 3.2));
+  return base + (target - base) * curved;
+}
+
+/**
  * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
  * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
  */
@@ -145,11 +280,38 @@ export function panForMidi(midi, width = 0.32) {
   return (norm * 2 - 1) * w;
 }
 
+/** Resolve a piano voice preset by id, falling back to Concert Grand. */
+export function voicePresetFor(id) {
+  return (typeof id === 'string' && VOICE_PRESETS[id]) || VOICE_PRESETS[DEFAULT_VOICE];
+}
+
+/** Resolve a room acoustic preset by id, falling back to Concert Hall. */
+export function roomPresetFor(id) {
+  return (typeof id === 'string' && ROOM_PRESETS[id]) || ROOM_PRESETS[DEFAULT_ROOM];
+}
+
+/** Map a 3D backdrop id to its paired acoustic room preset id. */
+export function roomForBackdrop(backdropId) {
+  return (typeof backdropId === 'string' && BACKDROP_ROOM_MAP[backdropId]) || 'studio';
+}
+
+/** Normalise persisted Sound panel settings safely. */
+export function normaliseAudioSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    voice: voicePresetFor(src.voice).id,
+    room: roomPresetFor(src.room).id,
+    matchBackdrop: Boolean(src.matchBackdrop),
+  };
+}
+
 /**
- * Target low-pass filter cutoff (Hz) for the una corda soft pedal state.
+ * Target low-pass filter cutoff (Hz) for the una corda soft pedal state and
+ * active piano voice preset.
  */
-export function toneCutoffHz({ soft = false } = {}) {
-  return soft ? TONE_FILTER.softHz : TONE_FILTER.openHz;
+export function toneCutoffHz({ soft = false, voice = DEFAULT_VOICE } = {}) {
+  const preset = voicePresetFor(voice);
+  return soft ? preset.toneSoftHz : preset.toneOpenHz;
 }
 
 /** Deterministic PRNG (Mulberry32) so synthesized IR buffers are reproducible. */

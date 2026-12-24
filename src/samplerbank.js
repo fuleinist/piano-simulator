@@ -1,0 +1,217 @@
+// Progressive multi-velocity piano sampler bank.
+//
+// Tier 0 loads the existing 30 Salamander core MP3s immediately so first-note
+// readiness stays fast. Attacks are routed through 4 velocity layers (pp, mp,
+// mf, ff) with felt-hammer brightness filters and 3 register-aware stereo zones
+// (bass, mid, undamped treble). Optional multi-velocity audio slices (v3, v7,
+// v11, v15) can be hydrated progressively in the background and cached via the
+// browser Cache API without blocking playback.
+
+import * as Tone from 'tone';
+import { noteName } from './layout.js';
+import {
+  MASTERING_CHAIN,
+  REGISTER_ZONES,
+  VELOCITY_LAYERS,
+  zoneForMidi,
+  velocityLayerFor,
+  halfPedalRelease,
+} from './audiopolicy.js';
+
+export const SAMPLE_NOTES = Object.freeze([
+  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3', 'Ds3', 'Fs3',
+  'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5', 'A5', 'C6', 'Ds6', 'Fs6',
+  'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
+]);
+
+const CACHE_NAME = 'piano-simulator-samples-v1';
+
+export class SamplerBank {
+  /**
+   * @param {{
+   *   destination: Tone.ToneAudioNode,
+   *   baseUrl?: string,
+   *   onReady?: () => void,
+   *   onError?: (err: unknown) => void,
+   * }} options
+   */
+  constructor({ destination, baseUrl = '/samples/piano/', onReady = null, onError = null }) {
+    this.destination = destination;
+    this.baseUrl = baseUrl;
+    this.onReady = onReady;
+    this.onError = onError;
+    this.ready = false;
+    this.hydratedLayers = new Set();
+
+    // Register panners (bass left, mid center, treble right) feed the shared
+    // toneFilter destination.
+    this.zones = new Map();
+    for (const zone of REGISTER_ZONES) {
+      const panner = new Tone.Panner(zone.pan).connect(this.destination);
+      const layers = new Map();
+      for (const layer of VELOCITY_LAYERS) {
+        const filter = new Tone.Filter({
+          type: 'lowpass',
+          frequency: layer.cutoffHz,
+          Q: 0.65,
+        }).connect(panner);
+        layers.set(layer.id, { layer, filter, sampler: null, customLoaded: false });
+      }
+      this.zones.set(zone.id, { zone, panner, layers, sampler: null });
+    }
+
+    // Track which (zone, layer) currently owns each active MIDI pitch so
+    // releases always land on the exact sampler that triggered the attack.
+    this._activeLayer = new Map();
+    this._coreUrls = {};
+    for (const n of SAMPLE_NOTES) this._coreUrls[n.replace('s', '#')] = `${n}.mp3`;
+
+    this._sharedBuffers = new Tone.ToneAudioBuffers({
+      urls: this._coreUrls,
+      baseUrl: this.baseUrl,
+      onload: () => {
+        const loaded = {};
+        for (const note of Object.keys(this._coreUrls)) {
+          loaded[note] = this._sharedBuffers.get(note);
+        }
+        for (const entry of this.zones.values()) {
+          for (const layerEntry of entry.layers.values()) {
+            layerEntry.sampler = new Tone.Sampler({
+              urls: loaded,
+              release: entry.zone.release,
+              volume: MASTERING_CHAIN.samplerVolumeDb,
+            }).connect(layerEntry.filter);
+          }
+          // Keep `entry.sampler` pointing at the mf layer for backwards compatibility.
+          entry.sampler = entry.layers.get('mf').sampler;
+        }
+        this.ready = true;
+        if (this.onReady) this.onReady(this);
+      },
+      onerror: (err) => {
+        console.error('Failed to load piano samples:', err);
+        if (this.onError) this.onError(err);
+      },
+    });
+  }
+
+  /** Default mid-zone sampler handle for callers inspecting `player.sampler`. */
+  get primarySampler() {
+    return this.zones.get('mid')?.sampler || null;
+  }
+
+  /** Trigger a note attack routed to its register zone and velocity layer. */
+  triggerAttack(midi, time, velocity) {
+    if (!this.ready) return;
+    const zone = zoneForMidi(midi);
+    const layer = velocityLayerFor(velocity);
+    const layerEntry = this.zones.get(zone.id)?.layers.get(layer.id);
+    if (!layerEntry?.sampler) return;
+    this._activeLayer.set(midi, layerEntry);
+    layerEntry.sampler.triggerAttack(noteName(midi), time, velocity);
+  }
+
+  /** Release a sounding note on the exact velocity layer that triggered it. */
+  triggerRelease(midi, time) {
+    if (!this.ready) return;
+    const active = this._activeLayer.get(midi);
+    this._activeLayer.delete(midi);
+    if (active?.sampler) {
+      active.sampler.triggerRelease(noteName(midi), time);
+      return;
+    }
+    const zone = zoneForMidi(midi);
+    const entry = this.zones.get(zone.id);
+    if (!entry) return;
+    for (const layerEntry of entry.layers.values()) {
+      if (layerEntry.sampler) layerEntry.sampler.triggerRelease(noteName(midi), time);
+    }
+  }
+
+  /** Release every voice across all register zones and velocity layers. */
+  releaseAll(time) {
+    this._activeLayer.clear();
+    if (!this.ready) return;
+    for (const entry of this.zones.values()) {
+      for (const layerEntry of entry.layers.values()) {
+        if (layerEntry.sampler) layerEntry.sampler.releaseAll(time);
+      }
+    }
+  }
+
+  /** Scale stereo pan width smoothly when switching Voice presets. */
+  setPanWidth(scale, rampSeconds = 0.04) {
+    const now = Tone.getContext().currentTime;
+    for (const entry of this.zones.values()) {
+      const target = entry.zone.pan * scale;
+      if (entry.panner?.pan?.rampTo) entry.panner.pan.rampTo(target, rampSeconds, now);
+    }
+  }
+
+  /**
+   * Adjust damped register (bass & mid) release duration for continuous
+   * half-pedaling (`0..1`). Undamped treble keeps its natural ring-out.
+   */
+  setDamperDepth(depth) {
+    if (!this.ready) return;
+    for (const entry of this.zones.values()) {
+      if (entry.zone.id === 'treble') continue;
+      const rel = halfPedalRelease(entry.zone.release, depth);
+      for (const layerEntry of entry.layers.values()) {
+        if (layerEntry.sampler) layerEntry.sampler.release = rel;
+      }
+    }
+  }
+
+  /**
+   * Progressively hydrate optional multi-velocity Salamander layers described
+   * by a manifest `{ layers: { pp: { baseUrl, ext }, ... } }`, caching fetched
+   * assets in the browser Cache API when available.
+   */
+  async hydrateLayers(manifest) {
+    if (!manifest || typeof manifest !== 'object' || !manifest.layers) return;
+    const rawCtx = Tone.getContext().rawContext || Tone.getContext();
+    let cache = null;
+    try {
+      if (typeof caches !== 'undefined') cache = await caches.open(CACHE_NAME);
+    } catch { /* Cache API unavailable in private/opaque contexts */ }
+
+    for (const layer of VELOCITY_LAYERS) {
+      const spec = manifest.layers[layer.id];
+      if (!spec || !spec.baseUrl || this.hydratedLayers.has(layer.id)) continue;
+      const ext = spec.ext || 'mp3';
+      try {
+        const loaded = {};
+        await Promise.all(SAMPLE_NOTES.map(async (note) => {
+          const url = `${spec.baseUrl.replace(/\/$/, '')}/${note}.${ext}`;
+          let response = cache ? await cache.match(url) : null;
+          if (!response) {
+            response = await fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+            if (cache) cache.put(url, response.clone()).catch(() => {});
+          }
+          const buf = await rawCtx.decodeAudioData(await response.arrayBuffer());
+          loaded[note.replace('s', '#')] = new Tone.ToneAudioBuffer(buf);
+        }));
+
+        for (const entry of this.zones.values()) {
+          const layerEntry = entry.layers.get(layer.id);
+          if (!layerEntry) continue;
+          const nextSampler = new Tone.Sampler({
+            urls: loaded,
+            release: entry.zone.release,
+            volume: MASTERING_CHAIN.samplerVolumeDb,
+          }).connect(layerEntry.filter);
+          const prev = layerEntry.sampler;
+          layerEntry.sampler = nextSampler;
+          layerEntry.customLoaded = true;
+          if (layer.id === 'mf') entry.sampler = nextSampler;
+          if (prev) setTimeout(() => { try { prev.dispose(); } catch {} }, 2500);
+        }
+        this.hydratedLayers.add(layer.id);
+      } catch {
+        // Keep Tier-0 core buffers active if any optional layer fails to fetch.
+      }
+    }
+  }
+}

@@ -8,6 +8,8 @@
 //   CC67  soft (una corda)  moves the hammers onto fewer strings, so the tone
 //                           is quieter and darker
 // A value of 64 or more presses the pedal. A smaller value lifts it.
+// Continuous CC64 values (0..1) are also preserved on each event so callers
+// can drive half-pedaling damping and sympathetic resonance smoothly.
 
 export const PEDAL_CC = { damper: 64, sostenuto: 66, soft: 67 };
 export const PEDAL_ORDER = ['damper', 'sostenuto', 'soft'];
@@ -16,25 +18,41 @@ export const PEDAL_COLOR = { damper: 0x35d0a5, sostenuto: 0xa77dff, soft: 0xffc9
 // A value of 64 or more presses the pedal. @tonejs/midi stores a control value
 // as value / 127, so a raw 64 arrives as 0.504 and a raw 63 as 0.496.
 const DOWN_AT = 0.5;
+// Continuous CC64 half-pedaling window (0..1).
+export const HALF_PEDAL_LOW = 0.25;
+export const HALF_PEDAL_HIGH = 0.75;
 // The shortest press worth a span. A press and a lift on the same tick carry
 // no hold, and a mark shorter than the lane can draw would only flicker.
 const MIN_SPAN = 0.02;
-// A real una corda cuts the level by about 4 dB and darkens the tone. A
-// sampler cannot move its hammers, so the scene keeps the level change only.
+// A real una corda cuts the level by about 4 dB and darkens the tone.
 export const SOFT_SCALE = 0.6;
 const PERCUSSION = 9;
+
+function clamp01(v) {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(1, Math.max(0, v));
+}
 
 /**
  * Flatten the control changes of one MIDI track into pedal events, in time
  * order. The percussion channel sends CC64 for its own purpose, so it never
  * counts as a pedal.
+ *
+ * Raw normalized CC depth (`0..1`) is stored as a non-enumerable `value`
+ * property on each event so existing binary-pedal assertions stay intact while
+ * continuous half-pedaling callers can inspect `event.value`.
  */
 export function pedalEvents(controlChanges, channel) {
   const out = [];
   if (channel === PERCUSSION) return out;
   for (const name of PEDAL_ORDER) {
     const list = controlChanges?.[PEDAL_CC[name]] || [];
-    for (const cc of list) out.push({ time: cc.time, name, down: cc.value >= DOWN_AT });
+    for (const cc of list) {
+      const value = clamp01(cc.value);
+      const evt = { time: cc.time, name, down: value >= DOWN_AT };
+      Object.defineProperty(evt, 'value', { value, enumerable: false });
+      out.push(evt);
+    }
   }
   out.sort((a, b) => a.time - b.time);
   return out;
@@ -91,6 +109,7 @@ export class PedalState {
     this.events = events;
     this.next = 0;
     this.down = { damper: false, sostenuto: false, soft: false };
+    this.depth = { damper: 0, sostenuto: 0, soft: 0 };
     this.held = new Set();
   }
 
@@ -98,6 +117,7 @@ export class PedalState {
   reset(time = 0, sounding = []) {
     this.next = 0;
     this.down = { damper: false, sostenuto: false, soft: false };
+    this.depth = { damper: 0, sostenuto: 0, soft: 0 };
     this.held.clear();
     this.advance(time, sounding);
   }
@@ -109,6 +129,8 @@ export class PedalState {
   advance(time, sounding = []) {
     while (this.next < this.events.length && this.events[this.next].time <= time) {
       const e = this.events[this.next++];
+      const depth = typeof e.value === 'number' ? clamp01(e.value) : (e.down ? 1 : 0);
+      this.depth[e.name] = depth;
       if (e.down) {
         if (this.down[e.name]) continue;
         this.down[e.name] = true;
@@ -119,6 +141,16 @@ export class PedalState {
         if (e.name === 'sostenuto') this.held.clear();
       }
     }
+  }
+
+  /** Continuous normalized CC64 damper depth in [0, 1]. */
+  damperDepth() {
+    return this.depth.damper;
+  }
+
+  /** True when CC64 sits in the partial-damping half-pedal zone. */
+  isHalfPedal() {
+    return this.depth.damper >= HALF_PEDAL_LOW && this.depth.damper < HALF_PEDAL_HIGH;
   }
 
   /** True when a pedal keeps this pitch ringing after its key lifts. */
@@ -141,7 +173,10 @@ export class PedalState {
    * releases the tones it held, and the sampler adds its own tail.
    */
   liftAll() {
-    for (const name of PEDAL_ORDER) this.down[name] = false;
+    for (const name of PEDAL_ORDER) {
+      this.down[name] = false;
+      this.depth[name] = 0;
+    }
     this.held.clear();
     this.next = this.events.length;
   }

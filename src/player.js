@@ -1,29 +1,28 @@
 import * as Tone from 'tone';
 import * as MidiNS from '@tonejs/midi';
 import { assignFingering, markMelody } from './fingering.js';
-import { noteName, MIDI_MIN, MIDI_MAX } from './layout.js';
+import { MIDI_MIN, MIDI_MAX } from './layout.js';
 import { collectPedals, pedalSpans, PedalState, PEDAL_ORDER } from './pedals.js';
 import { barTimes } from './score.js';
 import { MusicClock } from './clock.js';
 import { NoteSchedule } from './schedule.js';
 import { clampSpeed } from './speed.js';
+import { SamplerBank } from './samplerbank.js';
 import {
   MASTERING_CHAIN,
   REVERB_CONFIG,
   TONE_FILTER,
-  REGISTER_ZONES,
-  zoneForMidi,
+  AUDIO_STORAGE_KEY,
+  DEFAULT_VOICE,
+  DEFAULT_ROOM,
+  normaliseAudioSettings,
+  voicePresetFor,
+  roomPresetFor,
   toneCutoffHz,
   generateHallIRSamples,
 } from './audiopolicy.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
-
-const SAMPLE_NOTES = [
-  'A0', 'C1', 'Ds1', 'Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3', 'Ds3', 'Fs3',
-  'A3', 'C4', 'Ds4', 'Fs4', 'A4', 'C5', 'Ds5', 'Fs5', 'A5', 'C6', 'Ds6', 'Fs6',
-  'A6', 'C7', 'Ds7', 'Fs7', 'A7', 'C8',
-];
 
 export const HAND_COLOR = { L: 0x2f9dff, R: 0xffab2e };
 
@@ -45,6 +44,8 @@ export class Player {
     this.speed = 1;
     this.playing = false;
     this.loop = false;
+    this.voice = DEFAULT_VOICE;
+    this.room = DEFAULT_ROOM;
     // The audio clock owns the time of the piece. A frame that arrives late, or
     // not at all, cannot slow it: the next reading takes the elapsed time from
     // the clock that the browser runs for the sound.
@@ -53,7 +54,7 @@ export class Player {
     this.sink = {
       attack: (midi, time, velocity) => this._attack(midi, time, velocity),
       release: (midi, time) => this._release(midi, time),
-      pedal: (name, down, time) => this._pedal(name, down, time),
+      pedal: (name, down, time, depth) => this._pedal(name, down, time, depth),
     };
     this.active = new Map(); // midi -> releaseTime of the key, for the view
     this.pedalSpans = { damper: [], sostenuto: [], soft: [] };
@@ -71,6 +72,7 @@ export class Player {
     this.onLoad = null;
     this._seen = 0; // music time of the last frame
     this._key = 0; // notes the frame loop has pressed
+    this._irCache = new Map();
     this._buildAudio();
   }
 
@@ -80,9 +82,6 @@ export class Player {
   }
 
   _buildAudio() {
-    const urls = {};
-    for (const n of SAMPLE_NOTES) urls[n.replace('s', '#')] = `${n}.mp3`;
-
     // Master output stays `this.gain` connected to `Tone.Destination` so the
     // `#volume` slider and `Recorder` audio tap keep working unchanged.
     this.gain = new Tone.Gain(MASTERING_CHAIN.masterGain).toDestination();
@@ -95,71 +94,70 @@ export class Player {
       rolloff: -12,
     }).connect(this.eq);
 
-    // CC67 (una corda / soft pedal) tone-darkening filter sits before the
+    // CC67 (una corda / soft pedal) and Voice tone filter sits before the
     // dry/wet reverb split so softened attacks enter the hall darkened as well.
     this.toneFilter = new Tone.Filter({
       type: 'lowpass',
-      frequency: TONE_FILTER.openHz,
+      frequency: toneCutoffHz({ soft: false, voice: this.voice }),
       Q: 0.7,
     });
     this._buildReverb();
 
-    // Three register-aware samplers (bass, mid, undamped treble) share one
-    // preloaded sample bank so only 30 MP3s are fetched while each register
-    // keeps its own release time and pianist-perspective stereo position.
-    // Construct each `Tone.Sampler` inside `onload` with an explicit `urls`
-    // map so Tone.js never remaps `{ release, volume }` as a SamplesMap.
-    this.zones = new Map();
-    for (const zone of REGISTER_ZONES) {
-      const panner = new Tone.Panner(zone.pan).connect(this.toneFilter);
-      this.zones.set(zone.id, { zone, sampler: null, panner });
-    }
-    this.sampler = null;
-
-    this._sharedBuffers = new Tone.ToneAudioBuffers({
-      urls,
+    // Progressive multi-velocity sampler bank (3 register zones x 4 velocity
+    // timbre layers) sharing Tier-0 instant core buffers.
+    this.samplerBank = new SamplerBank({
+      destination: this.toneFilter,
       baseUrl: '/samples/piano/',
-      onload: () => {
-        const loaded = {};
-        for (const note of Object.keys(urls)) loaded[note] = this._sharedBuffers.get(note);
-        for (const entry of this.zones.values()) {
-          entry.sampler = new Tone.Sampler({
-            urls: loaded,
-            release: entry.zone.release,
-            volume: MASTERING_CHAIN.samplerVolumeDb,
-          }).connect(entry.panner);
-        }
-        this.sampler = this.zones.get('mid').sampler;
+      onReady: (bank) => {
+        this.zones = bank.zones;
+        this.sampler = bank.primarySampler;
         this.ready = true;
+        this._applyVoicePreset(this.voice, 0);
         this._emit();
       },
-      onerror: (err) => {
-        console.error('Failed to load piano samples:', err);
-      },
     });
+    this.zones = this.samplerBank.zones;
+    this.sampler = null;
+  }
+
+  _getRoomIRBuffer(roomId) {
+    const preset = roomPresetFor(roomId);
+    if (this._irCache.has(preset.id)) return this._irCache.get(preset.id);
+    const ctx = Tone.getContext();
+    const rawCtx = ctx.rawContext || ctx;
+    const sampleRate = rawCtx.sampleRate || 44100;
+    const ir = generateHallIRSamples({
+      sampleRate,
+      duration: preset.duration,
+      decay: preset.decay,
+      dampingHz: preset.dampingHz,
+      seed: preset.seed,
+    });
+    const audioBuf = rawCtx.createBuffer(2, ir.length, ir.sampleRate);
+    audioBuf.getChannelData(0).set(ir.left);
+    audioBuf.getChannelData(1).set(ir.right);
+    const toneBuf = new Tone.ToneAudioBuffer(audioBuf);
+    this._irCache.set(preset.id, toneBuf);
+    return toneBuf;
   }
 
   _buildReverb() {
+    const preset = roomPresetFor(this.room);
     try {
-      const ctx = Tone.getContext();
-      const rawCtx = ctx.rawContext || ctx;
-      const sampleRate = rawCtx.sampleRate || 44100;
-      const ir = generateHallIRSamples({ sampleRate });
-      const audioBuf = rawCtx.createBuffer(2, ir.length, ir.sampleRate);
-      audioBuf.getChannelData(0).set(ir.left);
-      audioBuf.getChannelData(1).set(ir.right);
-
+      const toneBuf = this._getRoomIRBuffer(preset.id);
       // Parallel studio aux send: dry signal stays crisp while a pre-delayed
       // stereo hall convolution tail blends in behind it.
-      this.reverbReturn = new Tone.Gain(REVERB_CONFIG.wet).connect(this.hpf);
+      this.reverbReturn = new Tone.Gain(preset.wet).connect(this.hpf);
       this.verb = new Tone.Convolver({
-        url: new Tone.ToneAudioBuffer(audioBuf),
+        url: toneBuf,
         normalize: true,
       }).connect(this.reverbReturn);
-      this.reverbPreDelay = new Tone.Delay(REVERB_CONFIG.preDelay).connect(this.verb);
+      this.reverbPreDelay = new Tone.Delay(preset.preDelay).connect(this.verb);
       this.toneFilter.connect(this.reverbPreDelay);
       this.toneFilter.connect(this.hpf);
+      this._usesConvolver = true;
     } catch {
+      this._usesConvolver = false;
       this.verb = new Tone.Freeverb({
         roomSize: 0.55,
         dampening: 3800,
@@ -169,8 +167,76 @@ export class Player {
     }
   }
 
-  _samplerFor(midi) {
-    return this.zones.get(zoneForMidi(midi).id).sampler;
+  /** Switch piano voice preset smoothly in real time without clicks. */
+  setVoice(voiceId) {
+    const preset = voicePresetFor(voiceId);
+    this.voice = preset.id;
+    this._applyVoicePreset(preset.id, 0.04);
+    return this.voice;
+  }
+
+  _applyVoicePreset(voiceId, rampSeconds = 0.04) {
+    const preset = voicePresetFor(voiceId);
+    const now = Tone.getContext().currentTime;
+    if (this.eq) {
+      if (rampSeconds > 0 && this.eq.low?.rampTo) {
+        this.eq.low.rampTo(preset.eq.low, rampSeconds, now);
+        this.eq.mid.rampTo(preset.eq.mid, rampSeconds, now);
+        this.eq.high.rampTo(preset.eq.high, rampSeconds, now);
+      } else {
+        this.eq.low.value = preset.eq.low;
+        this.eq.mid.value = preset.eq.mid;
+        this.eq.high.value = preset.eq.high;
+      }
+    }
+    if (this.compressor) {
+      this.compressor.threshold.value = preset.compressor.threshold;
+      this.compressor.ratio.value = preset.compressor.ratio;
+    }
+    if (this.samplerBank) {
+      this.samplerBank.setPanWidth(preset.panWidth, rampSeconds);
+    }
+    if (this.toneFilter) {
+      const targetHz = toneCutoffHz({ soft: this.pedalState.down.soft, voice: preset.id });
+      if (rampSeconds > 0) this.toneFilter.frequency.rampTo(targetHz, rampSeconds, now);
+      else this.toneFilter.frequency.setValueAtTime(targetHz, now);
+    }
+  }
+
+  /** Switch room acoustics preset smoothly in real time. */
+  setRoom(roomId) {
+    const preset = roomPresetFor(roomId);
+    const changed = preset.id !== this.room;
+    this.room = preset.id;
+    const now = Tone.getContext().currentTime;
+
+    if (this._usesConvolver && this.reverbReturn && this.verb) {
+      if (changed && preset.wet > 0) {
+        try {
+          this.verb.buffer = this._getRoomIRBuffer(preset.id);
+        } catch { /* keep current buffer if swap is rejected */ }
+      }
+      if (this.reverbPreDelay?.delayTime?.rampTo) {
+        this.reverbPreDelay.delayTime.rampTo(preset.preDelay, 0.05, now);
+      }
+      if (this.reverbReturn.gain?.rampTo) {
+        this.reverbReturn.gain.rampTo(preset.wet, 0.06, now);
+      } else {
+        this.reverbReturn.gain.value = preset.wet;
+      }
+    } else if (this.verb?.wet) {
+      this.verb.wet.value = preset.wet;
+    }
+    return this.room;
+  }
+
+  /** Snapshot of current audio preset state. */
+  audioState() {
+    return {
+      voice: this.voice,
+      room: this.room,
+      hydratedLayers: this.samplerBank ? [...this.samplerBank.hydratedLayers] : [],
+    };
   }
 
   async loadBuffer(buffer, title = 'Custom MIDI') {
@@ -232,6 +298,7 @@ export class Player {
     this.playing = true;
     this.clock.play();
     this._syncToneFilterNow(this.pedalState.down.soft);
+    if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
     this._emit();
     this.pump();
   }
@@ -256,6 +323,7 @@ export class Player {
     this._key = lowerBound(this.notes, this.time);
     this.pedalState.reset(this.time);
     this._syncToneFilterNow(this.pedalState.down.soft);
+    if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
     this.hands.seek(this.time);
     this._emit();
   }
@@ -325,38 +393,43 @@ export class Player {
   }
 
   _attack(midi, time, velocity) {
-    if (!this.ready) return;
-    const sampler = this._samplerFor(midi);
-    if (sampler) sampler.triggerAttack(noteName(midi), this.clock.clockFor(time), velocity);
+    if (!this.ready || !this.samplerBank) return;
+    this.samplerBank.triggerAttack(midi, this.clock.clockFor(time), velocity);
   }
 
   _release(midi, time) {
-    if (!this.ready) return;
-    const sampler = this._samplerFor(midi);
-    if (sampler) sampler.triggerRelease(noteName(midi), this.clock.clockFor(time));
+    if (!this.ready || !this.samplerBank) return;
+    this.samplerBank.triggerRelease(midi, this.clock.clockFor(time));
   }
 
-  _pedal(name, down, time) {
-    if (name !== 'soft' || !this.toneFilter) return;
-    const at = Math.max(Tone.getContext().currentTime, this.clock.clockFor(time));
-    this.toneFilter.frequency.rampTo(toneCutoffHz({ soft: down }), TONE_FILTER.rampSeconds, at);
+  _pedal(name, down, time, depth = down ? 1 : 0) {
+    if (name === 'soft' && this.toneFilter) {
+      const at = Math.max(Tone.getContext().currentTime, this.clock.clockFor(time));
+      this.toneFilter.frequency.rampTo(
+        toneCutoffHz({ soft: down, voice: this.voice }),
+        TONE_FILTER.rampSeconds,
+        at,
+      );
+      return;
+    }
+    if (name === 'damper' && this.samplerBank) {
+      this.samplerBank.setDamperDepth(depth);
+    }
   }
 
   _syncToneFilterNow(soft) {
     if (!this.toneFilter) return;
     const now = Tone.getContext().currentTime;
     this.toneFilter.frequency.cancelScheduledValues(now);
-    this.toneFilter.frequency.setValueAtTime(toneCutoffHz({ soft }), now);
+    this.toneFilter.frequency.setValueAtTime(toneCutoffHz({ soft, voice: this.voice }), now);
   }
 
   /** Stop every tone at once, as a pause or a seek does. */
   _stopTones() {
     if (this.toneFilter) this._syncToneFilterNow(false);
-    if (!this.ready) return;
-    const now = Tone.getContext().currentTime;
-    for (const { sampler } of this.zones.values()) {
-      if (sampler) sampler.releaseAll(now);
-    }
+    if (!this.ready || !this.samplerBank) return;
+    this.samplerBank.setDamperDepth(0);
+    this.samplerBank.releaseAll(Tone.getContext().currentTime);
   }
 
   /** Press the keys that the frame now reaches. The sound is already scheduled. */
@@ -383,4 +456,22 @@ function lowerBound(notes, t) {
   let lo = 0, hi = notes.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (notes[mid].time < t) lo = mid + 1; else hi = mid; }
   return lo;
+}
+
+export function loadAudioSettings() {
+  try {
+    if (typeof localStorage === 'undefined') return normaliseAudioSettings(null);
+    const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
+    return normaliseAudioSettings(raw ? JSON.parse(raw) : null);
+  } catch {
+    return normaliseAudioSettings(null);
+  }
+}
+
+export function saveAudioSettings(settings) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(normaliseAudioSettings(settings)));
+    }
+  } catch { /* ignore storage restrictions */ }
 }
