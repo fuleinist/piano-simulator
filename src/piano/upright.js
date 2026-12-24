@@ -430,7 +430,8 @@ export function buildUprightBody(materials) {
   pins.instanceMatrix.needsUpdate = true;
   group.add(pins);
 
-  // 7i. 88 live-animated sculpted upright felt hammers aligned to MIDI_MIN..MIDI_MAX.
+  // 7i. 88 live-animated sculpted upright wooden hammers aligned to MIDI_MIN..MIDI_MAX,
+  // positioned snug against the vertical treble and overstrung bass string planes.
   const hammerGeo = track(createSculptedHammerGeometry('upright'));
   const hammerMesh = new THREE.InstancedMesh(hammerGeo, materials.hammerFelt, d.hammerCount);
   hammerMesh.name = 'upright:hammers';
@@ -440,13 +441,14 @@ export function buildUprightBody(materials) {
   const baseX = new Float32Array(d.hammerCount);
   const baseY = new Float32Array(d.hammerCount);
   const baseZ = new Float32Array(d.hammerCount);
+  const bassStepZ = d.bassStringZ - d.trebleStringZ;
   let hIdx = 0;
   for (let m = MIDI_MIN; m <= MIDI_MAX && hIdx < d.hammerCount; m++, hIdx++) {
     const hx = keyX(m);
     // Subtle vertical register step mirroring real upright bass-to-treble hammer line.
     const t = hIdx / (d.hammerCount - 1);
     const hy = d.hammerPivotY + (1 - t) * 0.55;
-    const hz = d.hammerPivotZ;
+    const hz = d.hammerPivotZ + (hx < -8.5 ? bassStepZ : 0);
     baseX[hIdx] = hx;
     baseY[hIdx] = hy;
     baseZ[hIdx] = hz;
@@ -491,7 +493,7 @@ export function buildUprightBody(materials) {
   actionRods.name = 'upright:actionRods';
   actionRods.receiveShadow = true;
   for (let i = 0; i < d.hammerCount; i++) {
-    dummy.position.set(baseX[i], d.bayBottomY + 2.1, d.hammerPivotZ + 0.22);
+    dummy.position.set(baseX[i], d.bayBottomY + 2.1, baseZ[i] + 0.22);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();

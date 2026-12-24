@@ -706,8 +706,9 @@ export function buildGrandBody(materials) {
   pins.instanceMatrix.needsUpdate = true;
   group.add(pins);
 
-  // 14. Instanced sculpted felt hammers aligned to all 88 keys, recessed underneath
-  // the harp & string plane inside the shaded action cavity behind the fallboard.
+  // 14. Instanced sculpted wooden hammers aligned to all 88 keys directly beneath
+  // the speaking string base line (behind the wrestplank) so each strike contacts
+  // its treble or overstrung bass string cleanly.
   const hammerGeo = track(createSculptedHammerGeometry('grand'));
   const hammerMesh = new THREE.InstancedMesh(hammerGeo, materials.hammerFelt, d.hammerCount);
   hammerMesh.name = 'grand:hammers';
@@ -715,11 +716,12 @@ export function buildGrandBody(materials) {
   const baseX = new Float32Array(d.hammerCount);
   const baseY = new Float32Array(d.hammerCount);
   const baseZ = new Float32Array(d.hammerCount);
+  const bassStepY = d.bassStringY - d.trebleStringY;
   let hIdx = 0;
   for (let m = MIDI_MIN; m <= MIDI_MAX && hIdx < d.hammerCount; m++, hIdx++) {
     const hx = keyX(m);
-    const hy = d.soundboardY + 0.95;
-    const hz = -6.2;
+    const hy = d.hammerPivotY + (hx < -14.5 ? bassStepY : 0);
+    const hz = d.hammerPivotZ;
     baseX[hIdx] = hx;
     baseY[hIdx] = hy;
     baseZ[hIdx] = hz;
