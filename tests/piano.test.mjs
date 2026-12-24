@@ -1,4 +1,4 @@
-// Piano policy, realistic geometry, materials, opacity, live switching, and budgets.
+// Piano policy, realistic geometry, materials, opacity, hammer kinematics, live switching, and budgets.
 // Run: node --test tests/piano.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,6 +19,10 @@ import {
 import { Piano } from '../src/piano.js';
 import { Hands } from '../src/hands.js';
 import { createWhiteKeyGeometry, createBlackKeyGeometry } from '../src/piano/keys.js';
+import {
+  HAMMER_PHASE, HAMMER_PHYSICS, createHammerBank, triggerHammer, releaseHammer,
+  stepHammerBank, unaCordaOffset,
+} from '../src/piano/hammerpolicy.js';
 import { Bars, BAR_RENDER_ORDER, PEDAL_X0 } from '../src/bars.js';
 import { PLATE_Y, MAX_DISTANCE, cameraFar } from '../src/backdroppolicy.js';
 import { PRESETS, FOLLOW_LIMIT, presetView } from '../src/scene.js';
@@ -715,6 +719,37 @@ test('Hands.setOpacity updates hand materials, shadow casting, and visibility in
   assert.equal(hands._skinMat.transparent, false);
   assert.equal(hands._skinMat.opacity, 1);
   hands.dispose();
+});
+
+test('hammer kinematics throw, rebound, check, and animate grand:hammers on key press', () => {
+  const bank = createHammerBank();
+  triggerHammer(bank, 39, 0.9);
+  let rebounded = false;
+  for (let i = 0; i < 40; i++) {
+    stepHammerBank(bank, 0.008);
+    if (bank.slots[39].phase === HAMMER_PHASE.REBOUND) rebounded = true;
+  }
+  assert.equal(rebounded, true, 'hammer must rebound immediately off the string');
+  assert.equal(bank.slots[39].phase, HAMMER_PHASE.CHECK);
+  assert.ok(Math.abs(bank.slots[39].angle - HAMMER_PHYSICS.backcheckRatio) < 0.02);
+  releaseHammer(bank, 39);
+  for (let i = 0; i < 60; i++) stepHammerBank(bank, 1 / 60);
+  assert.equal(bank.slots[39].phase, HAMMER_PHASE.REST);
+  assert.equal(bank.slots[39].angle, 0);
+  assert.ok(unaCordaOffset('grand', 1).shiftX > 0);
+  assert.ok(unaCordaOffset('upright', 1).restRatio > 0);
+
+  const piano = new Piano(new THREE.Scene());
+  const mesh = piano._body.hammers.mesh;
+  const idx = 60 - MIDI_MIN;
+  const before = new THREE.Matrix4();
+  const after = new THREE.Matrix4();
+  mesh.getMatrixAt(idx, before);
+  piano.press(60, '#ffab2e', 0.9);
+  piano.update(0.015);
+  mesh.getMatrixAt(idx, after);
+  assert.notDeepEqual(after.elements, before.elements, 'pressing C4 must swing grand hammer instance');
+  piano.dispose();
 });
 
 test('press/release, onPress callback, and live 3-pedal animation work across models with zero hot-path helper allocations', () => {

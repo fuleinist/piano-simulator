@@ -1,6 +1,6 @@
 // Procedural 3D piano builder supporting Concert Grand and Upright bodies,
 // selectable realistic finishes & custom body colour, live opacity control,
-// realistic white/black key profiles, and live-animated 3-pedal hardware.
+// realistic white/black key profiles, live-animated hammers, and 3-pedal hardware.
 //
 // Preserves every existing layout and interaction contract:
 // - src/layout.js coordinates (WHITE_TOP = 0, BLACK_TOP = 0.5, KEY_BACK_Z = -3.2)
@@ -9,6 +9,7 @@
 // - zero-allocation update(dt) hot path and idempotent dispose()
 
 import * as THREE from 'three';
+import { MIDI_MIN } from './layout.js';
 import { keyHighlight } from './keylight.js';
 import {
   CUSTOM_FINISH_SPEC, DEFAULT_MODEL_OPACITY, DEFAULT_PIANO_FINISH, DEFAULT_PIANO_MODEL,
@@ -23,6 +24,10 @@ import {
 } from './piano/keys.js';
 import { buildGrandBody } from './piano/grand.js';
 import { buildUprightBody } from './piano/upright.js';
+import {
+  createHammerBank, triggerHammer, releaseHammer, stepHammerBank,
+} from './piano/hammerpolicy.js';
+import { syncHammerInstances } from './piano/hammers.js';
 
 const PRESS_ANGLE = 0.05;
 const SHADOW_OPACITY_THRESHOLD = 0.25;
@@ -80,9 +85,12 @@ export class Piano {
     this._opacityInput = null;
     this._opacityVal = null;
 
-    // Pre-allocated pedal animation state (zero hot-path allocations).
+    // Pre-allocated pedal and hammer animation state (zero hot-path allocations).
     this._pedalTarget = { unaCorda: 0, sostenuto: 0, damper: 0 };
     this._pedalPos = { unaCorda: 0, sostenuto: 0, damper: 0 };
+    this._lastUnaCorda = 0;
+    this._hammerBank = createHammerBank();
+    this._hammerDummy = new THREE.Object3D();
     this._body = null;
 
     this._materials = createPianoMaterials();
@@ -136,6 +144,7 @@ export class Piano {
     this._body = built;
     this.group.add(built.group);
     this._syncPedalPivots();
+    this._syncHammers();
     this._syncShadowCast();
   }
 
@@ -146,6 +155,17 @@ export class Piano {
     p.unaCorda.rotation.x = this._pedalPos.unaCorda * angle;
     p.sostenuto.rotation.x = this._pedalPos.sostenuto * angle;
     p.damper.rotation.x = this._pedalPos.damper * angle;
+  }
+
+  _syncHammers() {
+    if (!this._body || !this._body.hammers) return;
+    syncHammerInstances(
+      this._body.hammers,
+      this._hammerBank,
+      this._pedalPos.unaCorda,
+      this._hammerDummy,
+    );
+    this._lastUnaCorda = this._pedalPos.unaCorda;
   }
 
   _syncShadowCast() {
@@ -300,6 +320,7 @@ export class Piano {
     k.target = PRESS_ANGLE;
     k.glowTarget = 0.4 + 0.6 * velocity;
     k.color.set(colorHex);
+    triggerHammer(this._hammerBank, midi - MIDI_MIN, velocity);
     if (this.onPress) this.onPress(midi, velocity);
   }
 
@@ -308,6 +329,7 @@ export class Piano {
     if (!k) return;
     k.target = 0;
     k.glowTarget = 0;
+    releaseHammer(this._hammerBank, midi - MIDI_MIN);
   }
 
   update(dt) {
@@ -333,6 +355,11 @@ export class Piano {
     pos.sostenuto += (tgt.sostenuto - pos.sostenuto) * pk;
     pos.damper += (tgt.damper - pos.damper) * pk;
     this._syncPedalPivots();
+
+    const hammersDirty = stepHammerBank(this._hammerBank, dt);
+    if (hammersDirty || Math.abs(pos.unaCorda - this._lastUnaCorda) > 1e-4) {
+      this._syncHammers();
+    }
   }
 
   /** Release all GPU geometries, materials, and textures owned by the piano. Idempotent. */

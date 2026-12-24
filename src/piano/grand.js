@@ -2,15 +2,18 @@
 // Procedural geometry only (no external assets, no custom GLSL shaders).
 // Includes the S-curved bentwood rim with lower molding, curved open fallboard,
 // sculpted S-curved cheek arms, exposed Sitka spruce soundboard, cast-iron harp,
-// overstrung strings, tuning pins, hammers, hinged open S-curved top lid with
-// folded front flap and treble prop stick, arched music desk, three tapered
-// square-chamfered legs with curved capitals & brass casters, and a 3-pedal lyre.
+// overstrung strings, tuning pins, animated sculpted hammers, hinged open
+// S-curved top lid with folded front flap and treble prop stick, arched music
+// desk, three tapered square-chamfered legs with curved capitals & brass
+// casters, and a 3-pedal lyre.
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MIDI_MIN, MIDI_MAX, keyX } from '../layout.js';
 import { PIANO_DIMS } from '../pianopolicy.js';
+import { HAMMER_PHYSICS } from './hammerpolicy.js';
+import { createSculptedHammerGeometry } from './hammers.js';
 
 /** Normalize geometries to non-indexed with position/normal/uv before merging. */
 function mergeParts(parts) {
@@ -320,8 +323,9 @@ export function createPedalBladeGeometry() {
 }
 
 /**
- * Build the Concert Grand body group, returning `{ group, geometries, pedals }`.
+ * Build the Concert Grand body group, returning `{ group, geometries, pedals, hammers }`.
  * `pedals` exposes `{ unaCorda, sostenuto, damper }` pivot groups for live animation.
+ * `hammers` exposes the instanced 88-hammer bank for live escapement animation.
  */
 export function buildGrandBody(materials) {
   const d = PIANO_DIMS.grand;
@@ -702,21 +706,41 @@ export function buildGrandBody(materials) {
   pins.instanceMatrix.needsUpdate = true;
   group.add(pins);
 
-  // 14. Instanced felt hammers aligned to all 88 keys, recessed underneath the
-  // harp & string plane inside the shaded action cavity behind the fallboard.
-  const hammerGeo = track(new THREE.BoxGeometry(0.22, 0.44, 0.72));
-  const hammers = new THREE.InstancedMesh(hammerGeo, materials.hammerFelt, d.hammerCount);
-  hammers.name = 'grand:hammers';
+  // 14. Instanced sculpted felt hammers aligned to all 88 keys, recessed underneath
+  // the harp & string plane inside the shaded action cavity behind the fallboard.
+  const hammerGeo = track(createSculptedHammerGeometry('grand'));
+  const hammerMesh = new THREE.InstancedMesh(hammerGeo, materials.hammerFelt, d.hammerCount);
+  hammerMesh.name = 'grand:hammers';
+  hammerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const baseX = new Float32Array(d.hammerCount);
+  const baseY = new Float32Array(d.hammerCount);
+  const baseZ = new Float32Array(d.hammerCount);
   let hIdx = 0;
   for (let m = MIDI_MIN; m <= MIDI_MAX && hIdx < d.hammerCount; m++, hIdx++) {
-    dummy.position.set(keyX(m), d.soundboardY + 1.15, -7.0);
+    const hx = keyX(m);
+    const hy = d.soundboardY + 0.95;
+    const hz = -6.2;
+    baseX[hIdx] = hx;
+    baseY[hIdx] = hy;
+    baseZ[hIdx] = hz;
+    dummy.position.set(hx, hy, hz);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
-    hammers.setMatrixAt(hIdx, dummy.matrix);
+    hammerMesh.setMatrixAt(hIdx, dummy.matrix);
   }
-  hammers.instanceMatrix.needsUpdate = true;
-  group.add(hammers);
+  hammerMesh.instanceMatrix.needsUpdate = true;
+  group.add(hammerMesh);
+
+  const hammers = {
+    mesh: hammerMesh,
+    baseX,
+    baseY,
+    baseZ,
+    strikeAngle: HAMMER_PHYSICS.grandStrikeAngle,
+    model: 'grand',
+    count: d.hammerCount,
+  };
 
   // 15. Sculpted S-curved cheek arms flanking the 88 keys (instanced pair).
   const cheekGeo = track(
@@ -867,5 +891,5 @@ export function buildGrandBody(materials) {
     damper: makePedal('damper', d.pedalSpacing),
   };
 
-  return { group, geometries, pedals };
+  return { group, geometries, pedals, hammers };
 }
