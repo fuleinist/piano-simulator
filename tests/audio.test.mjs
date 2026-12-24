@@ -16,6 +16,19 @@ import {
   zoneForMidi,
   releaseTimeForMidi,
   panForMidi,
+  VELOCITY_LAYERS,
+  VOICE_ORDER,
+  VOICE_PRESETS,
+  ROOM_ORDER,
+  ROOM_PRESETS,
+  DEFAULT_VOICE,
+  DEFAULT_ROOM,
+  velocityLayerFor,
+  halfPedalRelease,
+  voicePresetFor,
+  roomPresetFor,
+  roomForBackdrop,
+  normaliseAudioSettings,
   toneCutoffHz,
   generateHallIRSamples,
 } from '../src/audiopolicy.js';
@@ -181,11 +194,14 @@ test('NoteSchedule notifies sink.pedal on soft-pedal transitions and resets on d
   ]);
 });
 
-test('player.js passes explicit urls to Tone.Sampler so Tone.js never remaps options as pitches', async () => {
+test('SamplerBank and player pass explicit urls to Tone.Sampler so Tone.js never remaps options as pitches', async () => {
   const fs = await import('node:fs');
-  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
-  const calls = [...playerSrc.matchAll(/new Tone\.Sampler\(\{([\s\S]*?)\}\)/g)];
-  assert.ok(calls.length > 0, 'expected at least one Tone.Sampler construction in src/player.js');
+  const sources = [
+    fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8'),
+  ];
+  const calls = sources.flatMap((src) => [...src.matchAll(/new Tone\.Sampler\(\{([\s\S]*?)\}\)/g)]);
+  assert.ok(calls.length > 0, 'expected at least one Tone.Sampler construction');
   for (const match of calls) {
     assert.match(match[1], /\burls\s*:/, 'Tone.Sampler options must include an explicit urls property');
   }
@@ -197,4 +213,84 @@ test('player.js preserves public loader methods loadBuffer, loadFile, and loadSo
   assert.match(playerSrc, /\basync loadBuffer\s*\(/, 'Player.loadBuffer must exist');
   assert.match(playerSrc, /\basync loadFile\s*\(/, 'Player.loadFile must exist');
   assert.match(playerSrc, /\basync loadSong\s*\(/, 'Player.loadSong must exist');
+});
+
+test('velocity layers partition [0, 1] with rising timbral brightness from pp to ff', () => {
+  assert.equal(VELOCITY_LAYERS.length, 4);
+  const soft = velocityLayerFor(mapVelocity(20 / 127));
+  const loud = velocityLayerFor(mapVelocity(120 / 127));
+  assert.equal(soft.id, 'pp');
+  assert.equal(loud.id, 'ff');
+  assert.ok(loud.cutoffHz > soft.cutoffHz * 4, 'ff layer should open significantly brighter than pp');
+
+  let prevCutoff = 0;
+  for (const layer of VELOCITY_LAYERS) {
+    assert.ok(layer.cutoffHz > prevCutoff, `cutoff must rise at ${layer.id}`);
+    prevCutoff = layer.cutoffHz;
+  }
+});
+
+test('halfPedalRelease smoothly scales release duration across [0.25, 0.75]', () => {
+  const base = 0.34;
+  assert.equal(halfPedalRelease(base, 0), base);
+  assert.equal(halfPedalRelease(base, 0.2), base);
+  const mid = halfPedalRelease(base, 0.5);
+  const full = halfPedalRelease(base, 0.85);
+  assert.ok(mid > base && mid < full, `expected mid (${mid}) strictly between ${base} and ${full}`);
+  assert.equal(halfPedalRelease(base, 1.0), full);
+});
+
+test('Voice and Room presets, backdrop mapping, and settings normalisation stay valid', () => {
+  assert.deepEqual(VOICE_ORDER, ['grand', 'upright', 'studio']);
+  assert.deepEqual(ROOM_ORDER, ['dry', 'studio', 'hall', 'cathedral']);
+  assert.equal(voicePresetFor('unknown').id, DEFAULT_VOICE);
+  assert.equal(roomPresetFor('unknown').id, DEFAULT_ROOM);
+
+  assert.ok(VOICE_PRESETS.upright.toneOpenHz < VOICE_PRESETS.grand.toneOpenHz);
+  assert.ok(VOICE_PRESETS.upright.panWidth < VOICE_PRESETS.grand.panWidth);
+  assert.equal(toneCutoffHz({ soft: false, voice: 'upright' }), VOICE_PRESETS.upright.toneOpenHz);
+  assert.equal(toneCutoffHz({ soft: true, voice: 'upright' }), VOICE_PRESETS.upright.toneSoftHz);
+
+  assert.equal(ROOM_PRESETS.dry.wet, 0);
+  assert.ok(ROOM_PRESETS.studio.duration < ROOM_PRESETS.hall.duration);
+  assert.ok(ROOM_PRESETS.hall.duration < ROOM_PRESETS.cathedral.duration);
+
+  assert.equal(roomForBackdrop('stage'), 'hall');
+  assert.equal(roomForBackdrop('lake'), 'cathedral');
+  assert.equal(roomForBackdrop('stars'), 'cathedral');
+  assert.equal(roomForBackdrop('off'), 'studio');
+
+  assert.deepEqual(normaliseAudioSettings(null), {
+    voice: DEFAULT_VOICE,
+    room: DEFAULT_ROOM,
+    matchBackdrop: false,
+  });
+  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', matchBackdrop: 1 }), {
+    voice: 'upright',
+    room: 'cathedral',
+    matchBackdrop: true,
+  });
+});
+
+test('NoteSchedule forwards continuous damper depth transitions to sink.pedal and resets on drain', () => {
+  const pedalEventsOut = [];
+  const sink = {
+    attack: () => {},
+    release: () => {},
+    pedal: (name, down, time, depth) => pedalEventsOut.push({ name, down, time, depth }),
+  };
+  const e1 = { time: 0.2, name: 'damper', down: false };
+  Object.defineProperty(e1, 'value', { value: 0.45, enumerable: false });
+  const e2 = { time: 0.6, name: 'damper', down: true };
+  Object.defineProperty(e2, 'value', { value: 0.9, enumerable: false });
+
+  const schedule = new NoteSchedule([{ midi: 60, time: 0.1, duration: 0.4, velocity: 0.6 }], [e1, e2]);
+  schedule.pump(1.0, sink);
+  schedule.drain(1.0, sink);
+
+  assert.equal(pedalEventsOut.length, 3);
+  assert.equal(pedalEventsOut[0].name, 'damper');
+  assert.equal(pedalEventsOut[0].depth, 0.45);
+  assert.equal(pedalEventsOut[1].depth, 0.9);
+  assert.equal(pedalEventsOut[2].depth, 0);
 });

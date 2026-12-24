@@ -238,6 +238,11 @@ select { max-width: 320px; min-width: 0; flex: 0 1 auto; }
 /* The piano style and finish controls: model pair, six lacquer/wood swatches,
    and a custom colour picker matching the Key FX colour input. */
 .piano-model-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.sound-label { font-size: 11px; color: var(--muted); margin: 10px 0 6px; }
+.sound-voice-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.sound-room-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sound-voice-row .btn.small, .sound-room-grid .btn.small { padding: 6px 4px; line-height: 1.2; overflow-wrap: anywhere; }
+.sound-match { margin-top: 8px; }
 .piano-swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .piano-swatch {
   width: 100%; aspect-ratio: 1; padding: 0; border-radius: 50%; cursor: pointer;

@@ -165,3 +165,37 @@ test('the far edge stops at the start of the runway', () => {
 test('every pedal name has a lane order', () => {
   assert.equal(PEDAL_ORDER.length, 3);
 });
+test('continuous CC64 preserves damperDepth() and half-pedal transitions', () => {
+  const events = pedalEvents({
+    64: [cc(0.5, 20), cc(1.0, 50), cc(1.5, 80), cc(2.0, 120), cc(2.5, 0)],
+  }, 0);
+  const state = new PedalState(events);
+  assert.equal(state.damperDepth(), 0);
+  assert.equal(state.isHalfPedal(), false);
+
+  state.advance(0.5);
+  assert.ok(state.damperDepth() > 0.1 && state.damperDepth() < 0.25);
+  assert.equal(state.isHalfPedal(), false);
+
+  state.advance(1.0);
+  assert.ok(state.damperDepth() >= 0.25 && state.damperDepth() < 0.5);
+  assert.equal(state.isHalfPedal(), true);
+  assert.equal(state.holds(60), false, 'below 64 does not lock full sustain');
+
+  state.advance(1.5);
+  assert.ok(state.damperDepth() > 0.5 && state.damperDepth() < 0.75);
+  assert.equal(state.isHalfPedal(), true);
+  assert.equal(state.holds(60), true);
+
+  state.advance(2.0);
+  assert.ok(state.damperDepth() >= 0.75);
+  assert.equal(state.isHalfPedal(), false);
+  assert.equal(state.holds(60), true);
+
+  state.liftAll();
+  assert.equal(state.damperDepth(), 0);
+  assert.equal(state.isHalfPedal(), false);
+
+  state.reset(1.0);
+  assert.equal(state.isHalfPedal(), true);
+});

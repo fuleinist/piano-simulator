@@ -3,7 +3,7 @@ import { Scene } from './scene.js';
 import { Piano } from './piano.js';
 import { Bars } from './bars.js';
 import { Hands } from './hands.js';
-import { Player } from './player.js';
+import { Player, loadAudioSettings, saveAudioSettings } from './player.js';
 import { Recorder } from './recorder.js';
 import { FramePreview } from './framepreview.js';
 import { ScoreView } from './scoreui.js';
@@ -21,6 +21,7 @@ import { knobToSpeed, formatSpeed } from './speed.js';
 import { KeyFx } from './fx.js';
 import { KeyLabels } from './keylabels.js';
 import { cyclePianoModel } from './pianopolicy.js';
+import { roomForBackdrop } from './audiopolicy.js';
 import { i18n } from './i18nui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -420,6 +421,52 @@ showSpeed();
 commitSpeed();
 $('loopToggle').addEventListener('change', (e) => { player.loop = e.target.checked; });
 $('volume').addEventListener('input', (e) => { player.gain.gain.value = parseFloat(e.target.value); });
+
+// --- Sound presets (Voice & Room) ----------------------------------------
+const audioSettings = loadAudioSettings();
+function syncSoundUI() {
+  document.querySelectorAll('[data-sound-voice]').forEach((b) => {
+    const on = b.dataset.soundVoice === audioSettings.voice;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('[data-sound-room]').forEach((b) => {
+    const on = b.dataset.soundRoom === audioSettings.room;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const matchToggle = $('matchBackdropToggle');
+  if (matchToggle) matchToggle.checked = audioSettings.matchBackdrop;
+}
+function applySoundVoice(voiceId, persist = true) {
+  audioSettings.voice = player.setVoice(voiceId);
+  if (persist) saveAudioSettings(audioSettings);
+  syncSoundUI();
+}
+function applySoundRoom(roomId, persist = true) {
+  audioSettings.room = player.setRoom(roomId);
+  if (persist) saveAudioSettings(audioSettings);
+  syncSoundUI();
+}
+document.querySelectorAll('[data-sound-voice]').forEach((b) => {
+  b.addEventListener('click', () => applySoundVoice(b.dataset.soundVoice));
+});
+document.querySelectorAll('[data-sound-room]').forEach((b) => {
+  b.addEventListener('click', () => {
+    audioSettings.matchBackdrop = false;
+    applySoundRoom(b.dataset.soundRoom);
+  });
+});
+$('matchBackdropToggle')?.addEventListener('change', (e) => {
+  audioSettings.matchBackdrop = e.target.checked;
+  if (audioSettings.matchBackdrop) {
+    audioSettings.room = player.setRoom(roomForBackdrop(scene.backdrop.id));
+  }
+  saveAudioSettings(audioSettings);
+  syncSoundUI();
+});
+applySoundVoice(audioSettings.voice, false);
+applySoundRoom(audioSettings.matchBackdrop ? roomForBackdrop(scene.backdrop.id) : audioSettings.room, false);
 $('handsToggle').addEventListener('change', (e) => hands.setVisible(e.target.checked));
 $('barsToggle').addEventListener('change', (e) => bars.setVisible(e.target.checked));
 $('pedalsToggle').addEventListener('change', (e) => bars.setPedalsVisible(e.target.checked));
@@ -442,6 +489,7 @@ function setBackdrop(id) {
   videoSelection++;
   scene.setBackdrop(id);
   syncBackdropUI();
+  if (audioSettings.matchBackdrop) applySoundRoom(roomForBackdrop(scene.backdrop.id), false);
 }
 function syncBackdropUI() {
   document.querySelectorAll('[data-backdrop]').forEach((b) => {

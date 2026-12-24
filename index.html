@@ -186,6 +186,20 @@
     <section>
       <h2>Sound</h2>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" />
+      <p class="sound-label" id="soundVoiceLabel">Voice</p>
+      <div class="sound-voice-row" role="group" aria-label="Piano voice preset">
+        <button type="button" class="btn small active" data-sound-voice="grand" aria-pressed="true">Grand</button>
+        <button type="button" class="btn small" data-sound-voice="upright" aria-pressed="false">Upright</button>
+        <button type="button" class="btn small" data-sound-voice="studio" aria-pressed="false">Studio</button>
+      </div>
+      <p class="sound-label" id="soundRoomLabel">Room</p>
+      <div class="sound-room-grid" role="group" aria-label="Room acoustics">
+        <button type="button" class="btn small" data-sound-room="dry" aria-pressed="false">Dry</button>
+        <button type="button" class="btn small" data-sound-room="studio" aria-pressed="false">Studio</button>
+        <button type="button" class="btn small active" data-sound-room="hall" aria-pressed="true">Hall</button>
+        <button type="button" class="btn small" data-sound-room="cathedral" aria-pressed="false">Cathedral</button>
+      </div>
+      <label class="toggle sound-match"><input id="matchBackdropToggle" type="checkbox" /><span>Match backdrop</span></label>
     </section>
     <section>
       <h2>Record</h2>
