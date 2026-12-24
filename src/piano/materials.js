@@ -212,20 +212,20 @@ function createBodyMaterial(initial, flatWhiteTex, flatBumpTex) {
 }
 
 /**
- * Create the warm wooden hammer material (from #131) upgraded to TSL with procedural
- * wood-grain fiber, crown highlights, and inter-hammer recess AO.
+ * Create the light natural wood hammer material (maple/hornbeam tone) with TSL
+ * procedural wood-grain fiber, crown highlights, and inter-hammer recess AO.
  */
 function createHammerFeltMaterial(woodTex, woodBumpTex) {
   const baseParams = {
-    color: 0x8b5a2b,
+    color: 0xdcc29a,
     map: woodTex,
     bumpMap: woodBumpTex,
     bumpScale: 0.012,
-    roughness: 0.56,
+    roughness: 0.54,
     metalness: 0.02,
-    sheen: 0.25,
-    sheenRoughness: 0.72,
-    sheenColor: new THREE.Color(0xc89a64),
+    sheen: 0.22,
+    sheenRoughness: 0.70,
+    sheenColor: new THREE.Color(0xf2e2c4),
   };
 
   try {
@@ -234,13 +234,13 @@ function createHammerFeltMaterial(woodTex, woodBumpTex) {
 
     // Hammer crown sits higher along +Y in local sculpted hammer space while
     // side walls (larger |x|) face neighbouring hammers in the tight 88-hammer row.
-    const heightAo = smoothstep(float(-0.4), float(2.2), p.y).mul(0.24).add(0.76);
-    const sideRecess = float(1.0).sub(smoothstep(float(0.12), float(0.32), p.x.abs()).mul(0.20));
+    const heightAo = smoothstep(float(-0.4), float(2.2), p.y).mul(0.18).add(0.82);
+    const sideRecess = float(1.0).sub(smoothstep(float(0.12), float(0.32), p.x.abs()).mul(0.16));
     const grain = sin(p.y.mul(14.0).add(sin(p.x.mul(9.0)).mul(0.8)).add(p.z.mul(6.0))).mul(0.5).add(0.5);
-    const crownTint = mix(color(0x744720), color(0xa06c38), smoothstep(float(0.4), float(2.4), p.y));
+    const crownTint = mix(color(0xcca97a), color(0xe8d4b2), smoothstep(float(0.4), float(2.4), p.y));
 
-    mat.colorNode = crownTint.mul(heightAo).mul(sideRecess).mul(grain.mul(0.12).add(0.94));
-    mat.roughnessNode = clamp(float(0.56).add(grain.sub(0.5).mul(0.08)), float(0.46), float(0.68));
+    mat.colorNode = crownTint.mul(heightAo).mul(sideRecess).mul(grain.mul(0.10).add(0.95));
+    mat.roughnessNode = clamp(float(0.54).add(grain.sub(0.5).mul(0.08)), float(0.44), float(0.66));
     mat.mrtNode = null;
     return mat;
   } catch {
