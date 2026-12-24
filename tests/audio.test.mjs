@@ -190,3 +190,11 @@ test('player.js passes explicit urls to Tone.Sampler so Tone.js never remaps opt
     assert.match(match[1], /\burls\s*:/, 'Tone.Sampler options must include an explicit urls property');
   }
 });
+
+test('player.js preserves public loader methods loadBuffer, loadFile, and loadSong', async () => {
+  const fs = await import('node:fs');
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(playerSrc, /\basync loadBuffer\s*\(/, 'Player.loadBuffer must exist');
+  assert.match(playerSrc, /\basync loadFile\s*\(/, 'Player.loadFile must exist');
+  assert.match(playerSrc, /\basync loadSong\s*\(/, 'Player.loadSong must exist');
+});
