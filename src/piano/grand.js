@@ -3,9 +3,8 @@
 // Includes the S-curved bentwood rim with lower molding, curved open fallboard,
 // sculpted S-curved cheek arms, exposed Sitka spruce soundboard, cast-iron harp,
 // overstrung strings, tuning pins, animated sculpted hammers, hinged open
-// S-curved top lid with folded front flap and treble prop stick, arched music
-// desk, three tapered square-chamfered legs with curved capitals & brass
-// casters, and a 3-pedal lyre.
+// S-curved top lid with folded front flap and treble prop stick, three tapered
+// square-chamfered legs with curved capitals & brass casters, and a 3-pedal lyre.
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -134,76 +133,6 @@ function makeBentsideSampler(inset) {
     }
     return -24;
   };
-}
-
-/**
- * Arched Concert Grand music desk with a gently scalloped/arched upper silhouette,
- * backward-tilted panel, and projecting lower sheet-music shelf with retainer lip.
- * Local coordinates: X centred in [-width/2, +width/2], Y in [0, height],
- * Z <= 0 with the front edge of the ledge at Z = 0.
- */
-function createGrandMusicDeskGeometry(width, height, tilt) {
-  const ledgeDepth = 1.65;
-  const ledgeH = 0.42;
-  const lipH = 0.48;
-  const lipT = 0.34;
-  const panelT = 0.42;
-  const bevel = 0.06;
-
-  // 1. Projecting bottom music ledge extruded along X.
-  const ledgeShape = new THREE.Shape();
-  ledgeShape.moveTo(0, 0);
-  ledgeShape.lineTo(0, ledgeH + lipH);
-  ledgeShape.lineTo(-lipT, ledgeH + lipH);
-  ledgeShape.lineTo(-lipT, ledgeH);
-  ledgeShape.lineTo(-ledgeDepth, ledgeH);
-  ledgeShape.lineTo(-ledgeDepth, 0);
-  ledgeShape.closePath();
-
-  const ledgeGeo = new THREE.ExtrudeGeometry(ledgeShape, {
-    depth: width - bevel * 2,
-    bevelEnabled: true,
-    bevelThickness: bevel,
-    bevelSize: bevel,
-    bevelSegments: 1,
-    curveSegments: 1,
-  });
-  ledgeGeo.rotateY(-Math.PI / 2);
-  ledgeGeo.computeBoundingBox();
-  const lb = ledgeGeo.boundingBox;
-  ledgeGeo.translate(-(lb.min.x + lb.max.x) / 2, -lb.min.y, -lb.max.z);
-
-  // 2. Arched upright music rack panel matching the scalloped grand desk silhouette.
-  const hw = width / 2 - 0.8;
-  const panelH = Math.max(2.0, (height - ledgeH) / Math.cos(tilt));
-  const panelShape = new THREE.Shape();
-  panelShape.moveTo(-hw, 0);
-  panelShape.lineTo(hw, 0);
-  panelShape.lineTo(hw, panelH * 0.86);
-  panelShape.quadraticCurveTo(hw * 0.96, panelH * 0.98, hw * 0.72, panelH * 0.95);
-  panelShape.quadraticCurveTo(0, panelH * 1.04, -hw * 0.72, panelH * 0.95);
-  panelShape.quadraticCurveTo(-hw * 0.96, panelH * 0.98, -hw, panelH * 0.86);
-  panelShape.closePath();
-
-  const panelGeo = new THREE.ExtrudeGeometry(panelShape, {
-    depth: panelT,
-    bevelEnabled: true,
-    bevelThickness: 0.05,
-    bevelSize: 0.05,
-    bevelSegments: 1,
-    curveSegments: 12,
-  });
-  panelGeo.translate(0, 0, -panelT);
-  panelGeo.rotateX(-tilt);
-  panelGeo.translate(0, ledgeH * 0.7, -ledgeDepth + 0.15);
-
-  const merged = mergeParts([ledgeGeo, panelGeo]);
-  merged.computeBoundingBox();
-  const mb = merged.boundingBox;
-  merged.translate(-(mb.min.x + mb.max.x) / 2, -mb.min.y, -mb.max.z);
-  merged.computeVertexNormals();
-  merged.computeBoundingBox();
-  return merged;
 }
 
 /**
@@ -463,14 +392,6 @@ export function buildGrandBody(materials) {
   );
   propStick.position.copy(vStart).addScaledVector(vDir, propLen / 2);
   propStick.quaternion.copy(qRot);
-
-  // 1e. Arched upright music desk panel and projecting ledge behind the fallboard.
-  const musicDesk = addMesh(
-    createGrandMusicDeskGeometry(d.musicDeskW, d.musicDeskH, d.musicDeskTilt),
-    materials.body,
-    'grand:musicDesk',
-  );
-  musicDesk.position.set(0, d.musicDeskBaseY, d.musicDeskFrontZ);
 
   // 1f. Curved open glossy fallboard behind the keys & nameboard (no brand logos).
   const fallboard = addMesh(

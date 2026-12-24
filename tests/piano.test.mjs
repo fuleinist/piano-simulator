@@ -130,10 +130,6 @@ test('pure geometry proportions align with src/layout.js and realistic piano dim
     `grand lidOpenAngle=${g.lidOpenAngle} must raise the lid to a concert-open pose`);
   assert.ok(g.lidMaxY >= 44.0 && g.lidMaxY <= 50.0,
     `grand lidMaxY=${g.lidMaxY} matches ~1830 mm open height above floor`);
-  assert.ok(g.musicDeskW >= 28 && g.musicDeskW <= 36);
-  assert.ok(g.musicDeskH >= 8 && g.musicDeskH <= 13);
-  assert.ok(g.musicDeskFrontZ < PIANO_DIMS.nameboardZ,
-    'grand music desk stays behind nameboard key labels');
 
   // Upright realistic U1-class proportions (~1530 W x 620 D x 1235 H mm).
   const u = PIANO_DIMS.upright;
@@ -325,7 +321,6 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const lid = byName.get('grand:lid');
       const lidUnderside = byName.get('grand:lidUnderside');
       const propStick = byName.get('grand:propStick');
-      const musicDesk = byName.get('grand:musicDesk');
       const fallboard = byName.get('grand:fallboard');
       const lidHinges = byName.get('grand:lidHinges');
       const rim = byName.get('grand:outerRim');
@@ -334,7 +329,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(lidUnderside, 'grand must include visible underside panel on the open lid');
       assert.notEqual(lidUnderside.material, lid.material, 'grand open lid underside uses a distinct material');
       assert.ok(propStick, 'grand must include treble-side prop stick supporting the open lid');
-      assert.ok(musicDesk, 'grand must include raised upright music desk and ledge');
+      assert.equal(byName.has('grand:musicDesk'), false, 'grand omits music desk so strings and hammers stay unobstructed');
       assert.ok(fallboard, 'grand must include curved open fallboard behind the keys');
       assert.ok(lidHinges && lidHinges.count === 3, 'grand must have 3 bass-spine brass lid hinges');
       assert.equal(byName.has('grand:lidLip'), false, 'no flat closed lid lip may seal the rim');
@@ -362,7 +357,6 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const lidBox = meshWorldBox(lid);
       const undersideBox = meshWorldBox(lidUnderside);
       const propBox = meshWorldBox(propStick);
-      const deskBox = meshWorldBox(musicDesk);
       const rimBox = meshWorldBox(rim);
 
       const closedRimH = rimBox.max.y - PIANO_DIMS.floorY;
@@ -375,7 +369,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(undersideBox.max.y >= 41.0 && undersideBox.max.y <= PIANO_DIMS.grand.lidMaxY,
         `grand lid underside y=${undersideBox.max.y.toFixed(2)} stays aligned with lid`);
       assert.ok(lidBox.max.z <= -10.0 && undersideBox.max.z <= -10.0,
-        `grand open lid max.z=${lidBox.max.z.toFixed(2)} sits cleanly behind raised music desk`);
+        `grand open lid max.z=${lidBox.max.z.toFixed(2)} stays folded back behind action cavity`);
       assert.ok(lidBox.max.z < PIANO_DIMS.feltZ, 'grand open lid clears crimson backrail felt and keys');
 
       const pos = lid.geometry.attributes.position;
@@ -404,17 +398,6 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(propBox.max.y > 36.0 && propBox.max.y <= lidBox.max.y + 0.1,
         `grand prop stick top y=${propBox.max.y.toFixed(2)} must reach raised lid underside`);
       assert.ok(propBox.max.z < KEY_BACK_Z, `grand prop stick stays behind keys (max.z=${propBox.max.z.toFixed(2)})`);
-
-      const deskW = deskBox.max.x - deskBox.min.x;
-      const deskH = deskBox.max.y - deskBox.min.y;
-      assert.ok(Math.abs((deskBox.min.x + deskBox.max.x) / 2) < 0.05, 'grand music desk is centred');
-      assert.ok(deskW >= 30 && deskW <= 35, `grand music desk width=${deskW.toFixed(2)} in 30..35`);
-      assert.ok(deskH >= 8.5 && deskH <= 12.5, `grand music desk height=${deskH.toFixed(2)} in 8.5..12.5`);
-      assert.ok(deskBox.max.y > PIANO_DIMS.grand.rimTopY + 8.0, 'grand music desk rises prominently above rim');
-      assert.ok(deskBox.max.z <= -5.2 && deskBox.max.z < KEY_BACK_Z,
-        `grand music desk max.z=${deskBox.max.z.toFixed(2)} must clear keys and nameboard labels`);
-      assert.ok(deskBox.min.z > lidBox.max.z + 1.0,
-        `grand music desk min.z=${deskBox.min.z.toFixed(2)} clears folded-back open lid max.z=${lidBox.max.z.toFixed(2)}`);
 
       // Verify hammers sit directly beneath the speaking strings (behind the wrestplank)
       // with wooden colour and strike cleanly onto the treble and bass string planes.
