@@ -561,6 +561,13 @@ export class I18nController {
           }
           const matchSpan = $('matchBackdropToggle')?.closest('label')?.querySelector('span');
           if (matchSpan) matchSpan.textContent = tr('sound.matchBackdrop');
+          setText($('soundHumanizeLabel'), 'sound.humanizeLabel');
+          setAria(soundSec.querySelector('.sound-humanize-row'), 'sound.humanizeGroup');
+          for (const id of ['off', 'subtle', 'expressive']) {
+            setText(soundSec.querySelector(`[data-sound-humanize="${id}"]`), `sound.humanize.${id}`);
+          }
+          const detailSpan = $('acousticDetailToggle')?.closest('label')?.querySelector('span');
+          if (detailSpan) detailSpan.textContent = tr('sound.acousticDetail');
         }
 
         // Record section
