@@ -437,6 +437,13 @@ function syncSoundUI() {
   });
   const matchToggle = $('matchBackdropToggle');
   if (matchToggle) matchToggle.checked = audioSettings.matchBackdrop;
+  document.querySelectorAll('[data-sound-humanize]').forEach((b) => {
+    const on = b.dataset.soundHumanize === audioSettings.humanize;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const detailToggle = $('acousticDetailToggle');
+  if (detailToggle) detailToggle.checked = audioSettings.acousticDetail;
 }
 function applySoundVoice(voiceId, persist = true) {
   audioSettings.voice = player.setVoice(voiceId);
@@ -445,6 +452,16 @@ function applySoundVoice(voiceId, persist = true) {
 }
 function applySoundRoom(roomId, persist = true) {
   audioSettings.room = player.setRoom(roomId);
+  if (persist) saveAudioSettings(audioSettings);
+  syncSoundUI();
+}
+function applySoundHumanize(mode, persist = true) {
+  audioSettings.humanize = player.setHumanize(mode);
+  if (persist) saveAudioSettings(audioSettings);
+  syncSoundUI();
+}
+function applyAcousticDetail(enabled, persist = true) {
+  audioSettings.acousticDetail = player.setAcousticDetail(enabled);
   if (persist) saveAudioSettings(audioSettings);
   syncSoundUI();
 }
@@ -465,8 +482,16 @@ $('matchBackdropToggle')?.addEventListener('change', (e) => {
   saveAudioSettings(audioSettings);
   syncSoundUI();
 });
+document.querySelectorAll('[data-sound-humanize]').forEach((b) => {
+  b.addEventListener('click', () => applySoundHumanize(b.dataset.soundHumanize));
+});
+$('acousticDetailToggle')?.addEventListener('change', (e) => {
+  applyAcousticDetail(e.target.checked);
+});
 applySoundVoice(audioSettings.voice, false);
 applySoundRoom(audioSettings.matchBackdrop ? roomForBackdrop(scene.backdrop.id) : audioSettings.room, false);
+applySoundHumanize(audioSettings.humanize, false);
+applyAcousticDetail(audioSettings.acousticDetail, false);
 $('handsToggle').addEventListener('change', (e) => hands.setVisible(e.target.checked));
 $('barsToggle').addEventListener('change', (e) => bars.setVisible(e.target.checked));
 $('pedalsToggle').addEventListener('change', (e) => bars.setPedalsVisible(e.target.checked));

@@ -177,6 +177,41 @@ export const ROOM_PRESETS = Object.freeze({
   }),
 });
 
+export const DEFAULT_ACOUSTIC_DETAIL = true;
+export const HUMANIZE_MODES = Object.freeze(['off', 'subtle', 'expressive']);
+export const DEFAULT_HUMANIZE = 'off';
+
+/**
+ * Sympathetic string resonance bus parameters.
+ * When the sustain pedal lifts the dampers, unplayed strings vibrate
+ * sympathetically with the overtones of struck notes (~180 Hz – 2.8 kHz).
+ */
+export const RESONANCE_CONFIG = Object.freeze({
+  centerHz: 780,
+  Q: 0.7,
+  dryGain: 0.015,
+  sustainGain: 0.14,
+  duration: 1.45,
+  decay: 2.3,
+  rampSeconds: 0.055,
+  seed: 0x5245534f,
+});
+
+/**
+ * Procedural mechanical micro-details (damper pedal felt thump/whoosh and
+ * subtle key-release damper touch). Kept at very low gain (~-28 to -34 dBFS).
+ */
+export const ACOUSTIC_DETAIL_CONFIG = Object.freeze({
+  defaultEnabled: DEFAULT_ACOUSTIC_DETAIL,
+  masterGain: 0.045,
+  pedalDownGain: 0.75,
+  pedalUpGain: 0.55,
+  keyReleaseGain: 0.35,
+  pedalDownDuration: 0.16,
+  pedalUpDuration: 0.14,
+  keyReleaseDuration: 0.075,
+});
+
 const BACKDROP_ROOM_MAP = Object.freeze({
   off: 'studio',
   video: 'studio',
@@ -298,10 +333,15 @@ export function roomForBackdrop(backdropId) {
 /** Normalise persisted Sound panel settings safely. */
 export function normaliseAudioSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
+  const humanize = typeof src.humanize === 'string' && HUMANIZE_MODES.includes(src.humanize)
+    ? src.humanize
+    : DEFAULT_HUMANIZE;
   return {
     voice: voicePresetFor(src.voice).id,
     room: roomPresetFor(src.room).id,
     matchBackdrop: Boolean(src.matchBackdrop),
+    acousticDetail: src.acousticDetail === undefined ? DEFAULT_ACOUSTIC_DETAIL : Boolean(src.acousticDetail),
+    humanize,
   };
 }
 
@@ -413,4 +453,159 @@ export function generateHallIRSamples({
   }
 
   return { left, right, length, sampleRate: sr };
+}
+
+/**
+ * Smoothly map continuous CC64 damper depth [0..1] to the sympathetic
+ * resonance return gain. Keeps a tiny open-string body sheen at rest and
+ * swells warmly as the dampers lift.
+ */
+export function resonanceGainForDamper(damperDepth = 0) {
+  const d = clamp(damperDepth, 0, 1);
+  const curved = d * d * (3 - 2 * d);
+  return RESONANCE_CONFIG.dryGain + (RESONANCE_CONFIG.sustainGain - RESONANCE_CONFIG.dryGain) * curved;
+}
+
+/**
+ * Synthesize a deterministic stereo sympathetic string-resonance impulse
+ * response combining warm harmonic/modal ringing with subtle soundboard body
+ * diffusion. Peak-normalized to 0.75 for clip-free parallel bus blending.
+ */
+export function generateResonanceIRSamples({
+  sampleRate = 44100,
+  duration = RESONANCE_CONFIG.duration,
+  decay = RESONANCE_CONFIG.decay,
+  seed = RESONANCE_CONFIG.seed,
+} = {}) {
+  const sr = clamp(Math.round(sampleRate), 8000, 192000);
+  const dur = clamp(duration, 0.25, 4.0);
+  const dec = clamp(decay, 0.5, 8.0);
+  const length = Math.max(1, Math.round(sr * dur));
+
+  const left = new Float32Array(length);
+  const right = new Float32Array(length);
+  const rand = mulberry32(seed);
+
+  // Subtle harmonic partials evoking open-string overtones (C3, G3, C4, E4, G4, B4, D5, A5).
+  const modes = [130.81, 196.0, 261.63, 329.63, 392.0, 493.88, 587.33, 880.0];
+  const phasesL = modes.map(() => rand() * Math.PI * 2);
+  const phasesR = modes.map((_, idx) => phasesL[idx] + 0.6 + rand() * 0.9);
+  const attackSamples = Math.max(1, Math.round(0.018 * sr));
+
+  let lpL = 0;
+  let lpR = 0;
+  for (let i = 0; i < length; i++) {
+    const t = i / sr;
+    const progress = i / length;
+    const attack = i < attackSamples ? i / attackSamples : 1;
+    const env = attack * Math.exp(-dec * 2.2 * progress);
+
+    let modL = 0;
+    let modR = 0;
+    for (let m = 0; m < modes.length; m++) {
+      const w = (1 / (1 + m * 0.35)) * Math.exp(-progress * (1 + m * 0.3));
+      const angle = 2 * Math.PI * modes[m] * t;
+      modL += Math.sin(angle + phasesL[m]) * w;
+      modR += Math.sin(angle + phasesR[m]) * w;
+    }
+
+    const whiteL = rand() * 2 - 1;
+    const whiteR = rand() * 2 - 1;
+    const cutoff = 2400 * (1 - 0.55 * progress);
+    const alpha = Math.min(0.95, (2 * Math.PI * cutoff) / (sr + 2 * Math.PI * cutoff));
+    lpL += alpha * (whiteL - lpL);
+    lpR += alpha * (whiteR - lpR);
+
+    left[i] = (modL * 0.28 + lpL * 0.45) * env;
+    right[i] = (modR * 0.28 + lpR * 0.45) * env;
+  }
+
+  let peak = 0;
+  for (let i = 0; i < length; i++) {
+    peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
+  }
+  if (peak > 1e-6) {
+    const scale = 0.75 / peak;
+    for (let i = 0; i < length; i++) {
+      left[i] *= scale;
+      right[i] *= scale;
+    }
+  }
+  return { left, right, length, sampleRate: sr };
+}
+
+/**
+ * Synthesize a tiny deterministic mono buffer for damper-pedal mechanical noise:
+ * - down=true: soft low-frequency wood/felt thump as the damper rail lifts
+ * - down=false: gentle damped felt settle as dampers return to the strings
+ */
+export function generatePedalNoiseSamples({
+  sampleRate = 44100,
+  down = true,
+  seed = down ? 0x50454431 : 0x50454430,
+} = {}) {
+  const sr = clamp(Math.round(sampleRate), 8000, 192000);
+  const dur = down ? ACOUSTIC_DETAIL_CONFIG.pedalDownDuration : ACOUSTIC_DETAIL_CONFIG.pedalUpDuration;
+  const length = Math.max(1, Math.round(sr * dur));
+  const samples = new Float32Array(length);
+  const rand = mulberry32(seed);
+
+  const attackSamples = Math.max(1, Math.round((down ? 0.008 : 0.012) * sr));
+  const bodyHz = down ? 72 : 95;
+  const cutoffHz = down ? 260 : 420;
+  const alpha = Math.min(0.95, (2 * Math.PI * cutoffHz) / (sr + 2 * Math.PI * cutoffHz));
+  let lp = 0;
+
+  for (let i = 0; i < length; i++) {
+    const t = i / sr;
+    const progress = i / length;
+    const attack = i < attackSamples ? i / attackSamples : 1;
+    const env = attack * Math.exp(-(down ? 5.5 : 6.2) * progress);
+    const white = rand() * 2 - 1;
+    lp += alpha * (white - lp);
+    const thump = Math.sin(2 * Math.PI * bodyHz * t) * Math.exp(-18 * t) * (down ? 0.55 : 0.25);
+    samples[i] = (lp * 0.75 + thump) * env;
+  }
+
+  let peak = 0;
+  for (let i = 0; i < length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak > 1e-6) {
+    const scale = 0.7 / peak;
+    for (let i = 0; i < length; i++) samples[i] *= scale;
+  }
+  return { samples, length, sampleRate: sr };
+}
+
+/**
+ * Synthesize a tiny deterministic mono buffer for key-release felt damper touch.
+ */
+export function generateKeyReleaseSamples({
+  sampleRate = 44100,
+  seed = 0x4b455952,
+} = {}) {
+  const sr = clamp(Math.round(sampleRate), 8000, 192000);
+  const length = Math.max(1, Math.round(sr * ACOUSTIC_DETAIL_CONFIG.keyReleaseDuration));
+  const samples = new Float32Array(length);
+  const rand = mulberry32(seed);
+
+  const attackSamples = Math.max(1, Math.round(0.004 * sr));
+  const alpha = Math.min(0.95, (2 * Math.PI * 520) / (sr + 2 * Math.PI * 520));
+  let lp = 0;
+
+  for (let i = 0; i < length; i++) {
+    const progress = i / length;
+    const attack = i < attackSamples ? i / attackSamples : 1;
+    const env = attack * Math.exp(-7.5 * progress);
+    const white = rand() * 2 - 1;
+    lp += alpha * (white - lp);
+    samples[i] = lp * env;
+  }
+
+  let peak = 0;
+  for (let i = 0; i < length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak > 1e-6) {
+    const scale = 0.65 / peak;
+    for (let i = 0; i < length; i++) samples[i] *= scale;
+  }
+  return { samples, length, sampleRate: sr };
 }
