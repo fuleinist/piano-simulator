@@ -89,8 +89,9 @@ export const BACKDROPS = {
     fog: 0x07090f,
     key: { color: 0xfff0da, intensity: 2.4, pos: [20, 44, 26] },
     hemi: { sky: 0x93a7cc, ground: 0x0c0f16, intensity: 0.55 },
-    rim: { color: 0x5f7dff, intensity: 0.6, pos: [-24, 18, -34] },
+    rim: { color: 0x6c8cff, intensity: 0.78, pos: [-24, 18, -34] },
     warm: { color: 0xffb877, intensity: 0.5 },
+    treble: { color: 0xffc88a, intensity: 38, pos: [22, 28, 4] },
     environmentIntensity: 0.55,
     background: { top: 0x07090f, bottom: 0x07090f, stars: false },
     shadow: 0,
@@ -105,6 +106,7 @@ export const BACKDROPS = {
     hemi: { sky: 0xffb882, ground: 0x3b2c4e, intensity: 0.65 },
     rim: { color: 0x8ea2ff, intensity: 1.0, pos: [-26, 16, 24] },
     warm: { color: 0xffb26b, intensity: 55 },
+    treble: { color: 0xffc688, intensity: 42, pos: [22, 28, 4] },
     environmentIntensity: 0.65,
     background: {
       top: 0x343f74,
@@ -126,6 +128,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x94bcf0, ground: 0x26446e, intensity: 0.9 },
     rim: { color: 0x7db0f2, intensity: 1.15, pos: [24, 16, 26] },
     warm: { color: 0xffb370, intensity: 56 },
+    treble: { color: 0xffc992, intensity: 34, pos: [22, 28, 4] },
     environmentIntensity: 0.78,
     background: {
       top: 0x0e1d3d,
@@ -147,6 +150,7 @@ export const BACKDROPS = {
     hemi: { sky: 0xaad8f5, ground: 0xc2a87e, intensity: 0.72 },
     rim: { color: 0x6cb8ff, intensity: 0.9, pos: [-26, 18, 26] },
     warm: { color: 0xffd296, intensity: 44 },
+    treble: { color: 0xffd49e, intensity: 30, pos: [22, 28, 4] },
     environmentIntensity: 0.68,
     background: {
       top: 0x1d5fa6,
@@ -169,6 +173,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x7ea4eb, ground: 0x3e3a5c, intensity: 0.72 },
     rim: { color: 0x6b94ff, intensity: 1.05, pos: [26, 18, 28] },
     warm: { color: 0xffb874, intensity: 52 },
+    treble: { color: 0xffc88a, intensity: 36, pos: [22, 28, 4] },
     environmentIntensity: 0.68,
     background: {
       top: 0x102a78,
@@ -190,6 +195,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x9cb8e0, ground: 0x4b6384, intensity: 0.85 },
     rim: { color: 0x82b2ff, intensity: 1.15, pos: [26, 18, 28] },
     warm: { color: 0xffc694, intensity: 54 },
+    treble: { color: 0xffcca0, intensity: 32, pos: [22, 28, 4] },
     environmentIntensity: 0.70,
     background: {
       top: 0x325086,
@@ -211,6 +217,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x4e68b0, ground: 0x0b1024, intensity: 0.82 },
     rim: { color: 0x7ca0ff, intensity: 1.85, pos: [24, 18, 30] },
     warm: { color: 0xffc88c, intensity: 72 },
+    treble: { color: 0xffc88a, intensity: 28, pos: [22, 28, 4] },
     environmentIntensity: 0.62,
     background: {
       top: 0x02040a,
@@ -231,6 +238,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x8db6eb, ground: 0xb28248, intensity: 0.65 },
     rim: { color: 0x6e9eff, intensity: 0.95, pos: [28, 16, 24] },
     warm: { color: 0xffba74, intensity: 45 },
+    treble: { color: 0xffc88a, intensity: 36, pos: [22, 28, 4] },
     environmentIntensity: 0.62,
     background: {
       top: 0x1e4c96,
@@ -253,6 +261,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x5c8ad6, ground: 0x0a1632, intensity: 0.65 },
     rim: { color: 0x5ea2ff, intensity: 1.15, pos: [-26, 18, 26] },
     warm: { color: 0xffd27a, intensity: 60 },
+    treble: { color: 0xffd088, intensity: 34, pos: [22, 28, 4] },
     environmentIntensity: 0.56,
     background: {
       top: 0x040d26,
@@ -274,6 +283,7 @@ export const BACKDROPS = {
     hemi: { sky: 0x4e5d8c, ground: 0x0b0706, intensity: 0.62 },
     rim: { color: 0xff9a44, intensity: 1.35, pos: [-22, 16, 28] },
     warm: { color: 0xffb870, intensity: 64 },
+    treble: { color: 0xffc282, intensity: 30, pos: [22, 28, 4] },
     environmentIntensity: 0.52,
     background: {
       top: 0x020308,
@@ -292,8 +302,9 @@ export const BACKDROPS = {
     fog: 0x3b3f4a,
     key: { color: 0xfff0dc, intensity: 2.5, pos: [18, 36, 20] },
     hemi: { sky: 0x8e9bb8, ground: 0x0b0c12, intensity: 0.6 },
-    rim: { color: 0x7090ff, intensity: 1.1, pos: [-24, 18, -32] },
+    rim: { color: 0x6f94ff, intensity: 1.25, pos: [-24, 18, -32] },
     warm: { color: 0xffc482, intensity: 62 },
+    treble: { color: 0xffc88a, intensity: 36, pos: [22, 28, 4] },
     environmentIntensity: 0.55,
     background: {
       top: 0x05060a,
