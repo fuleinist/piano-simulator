@@ -1,6 +1,7 @@
 // Procedural 3D piano builder supporting Concert Grand and Upright bodies,
 // selectable realistic finishes & custom body colour, live opacity control,
-// realistic white/black key profiles, live-animated hammers, and 3-pedal hardware.
+// realistic white/black key profiles, live-animated hammers, practical accent
+// lighting, and 3-pedal hardware.
 //
 // Preserves every existing layout and interaction contract:
 // - src/layout.js coordinates (WHITE_TOP = 0, BLACK_TOP = 0.5, KEY_BACK_Z = -3.2)
@@ -28,6 +29,7 @@ import {
   createHammerBank, triggerHammer, releaseHammer, stepHammerBank,
 } from './piano/hammerpolicy.js';
 import { syncHammerInstances } from './piano/hammers.js';
+import { createPianoAccentLights } from './piano/lighting.js';
 
 const PRESS_ANGLE = 0.05;
 const SHADOW_OPACITY_THRESHOLD = 0.25;
@@ -115,6 +117,9 @@ export class Piano {
     this._labelTextures = labels.textures;
     this.group.add(this._labelsGroup);
 
+    this._accentLights = createPianoAccentLights();
+    this.group.add(this._accentLights.group);
+
     this._mountBody(this._model);
     if (this._opacity < 1) this._applyOpacity();
     this._mountOpacityControl();
@@ -181,6 +186,7 @@ export class Piano {
 
   _applyOpacity() {
     applyPianoOpacity(this._materials, this._keyList, this._labelMaterials, this._opacity);
+    if (this._accentLights) this._accentLights.setOpacityScale(this._opacity);
     this.group.visible = this._opacity > 0.001;
     this._syncShadowCast();
   }
@@ -373,6 +379,11 @@ export class Piano {
     }
     this._opacityInput = null;
     this._opacityVal = null;
+
+    if (this._accentLights) {
+      this._accentLights.dispose();
+      this._accentLights = null;
+    }
 
     this._disposeBody();
 

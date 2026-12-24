@@ -19,14 +19,14 @@ export const SKIN_PALETTE = Object.freeze({
 
 /**
  * Tighter orthographic shadow frustum scoped to the 88-key keyboard (~52 white
- * keys wide) and pianist hands, increasing fingertip contact-shadow texel
- * density from ~12 texels/key (+/-85) to ~22 texels/key in X and ~42 in Z
- * without adding extra shadow passes.
+ * keys wide), pianist hands, and exposed upright hammer bay, keeping contact-shadow
+ * texel density >= 22 texels/key in X and >= 40 texels/key in Z without extra
+ * shadow passes.
  */
 export const KEYBOARD_SHADOW_FRUSTUM = Object.freeze({
   left: -46,
   right: 46,
-  top: 24,
+  top: 26,
   bottom: -24,
   near: 1,
   far: 150,
