@@ -254,9 +254,12 @@ export function createPianoMaterials() {
   });
 
   const hammerFelt = new THREE.MeshStandardMaterial({
-    color: 0x9a9182,
-    roughness: 0.95,
-    metalness: 0.0,
+    color: 0x8b5a2b,
+    map: woodTex,
+    bumpMap: woodBumpTex,
+    bumpScale: 0.012,
+    roughness: 0.56,
+    metalness: 0.02,
   });
 
   const whiteKeyBase = new THREE.MeshPhysicalMaterial({

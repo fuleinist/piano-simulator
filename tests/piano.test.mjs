@@ -416,12 +416,17 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(deskBox.min.z > lidBox.max.z + 1.0,
         `grand music desk min.z=${deskBox.min.z.toFixed(2)} clears folded-back open lid max.z=${lidBox.max.z.toFixed(2)}`);
 
-      // Verify hammers sit recessed below the cast-iron harp and string plane.
-      const hammersBox = meshWorldBox(byName.get('grand:hammers'));
-      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.harpY,
-        `grand hammers top y=${hammersBox.max.y.toFixed(2)} must stay recessed below harpY=${PIANO_DIMS.grand.harpY}`);
-      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.trebleStringY - 1.0,
-        `grand hammers top y=${hammersBox.max.y.toFixed(2)} must stay beneath string plane`);
+      // Verify hammers sit directly beneath the speaking strings (behind the wrestplank)
+      // with wooden colour and strike cleanly onto the treble and bass string planes.
+      const grandHammers = byName.get('grand:hammers');
+      const hammersBox = meshWorldBox(grandHammers);
+      assert.ok(hammersBox.max.y < PIANO_DIMS.grand.bassStringY && hammersBox.max.y > PIANO_DIMS.grand.harpY,
+        `grand hammers rest top y=${hammersBox.max.y.toFixed(2)} must sit directly beneath the string plane`);
+      assert.ok(hammersBox.max.z <= -13.4,
+        `grand hammers z max=${hammersBox.max.z.toFixed(2)} must sit behind wrestplank under the strings`);
+      const hc = grandHammers.material.color;
+      assert.ok(hc.r > hc.g && hc.g > hc.b && grandHammers.material.map !== null,
+        'grand hammers must use a warm wooden material with grain texture');
     } else {
       assert.ok(totalW >= 63.5 && totalW <= 66.5, `upright width=${totalW.toFixed(2)} u matches ~1520-1540 mm`);
       assert.ok(totalD >= 25.0 && totalD <= 28.0, `upright depth=${totalD.toFixed(2)} u matches ~620 mm`);
@@ -481,6 +486,11 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.ok(stripBox.max.z < KEY_BACK_Z, 'upright cheek strips stay behind keys');
       assert.ok(uHammersBox.min.y >= PIANO_DIMS.upright.bayBottomY && uHammersBox.max.y <= PIANO_DIMS.upright.bayTopY,
         `upright hammers y=[${uHammersBox.min.y.toFixed(2)}, ${uHammersBox.max.y.toFixed(2)}] must sit inside open action bay`);
+      assert.ok(uHammersBox.min.z > PIANO_DIMS.upright.trebleStringZ && uHammersBox.min.z < -13.5,
+        `upright hammers rest crown z=${uHammersBox.min.z.toFixed(2)} must sit snug in front of the strings`);
+      const uhc = byName.get('upright:hammers').material.color;
+      assert.ok(uhc.r > uhc.g && uhc.g > uhc.b && byName.get('upright:hammers').material.map !== null,
+        'upright hammers must use a warm wooden material with grain texture');
     }
 
     // Verify no camera preset's effective live camera sits inside the piano bounding box.
@@ -752,6 +762,25 @@ test('hammer kinematics throw, rebound, check, and animate hammers on both Grand
     piano.update(0.015);
     mesh.getMatrixAt(idx, after);
     assert.notDeepEqual(after.elements, before.elements, `pressing C4 must swing ${model} hammer instance`);
+    // Verify full strike (angle = 1) contacts the string plane cleanly.
+    piano._hammerBank.slots[idx].angle = 1;
+    piano._syncHammers();
+    const strikeMat = new THREE.Matrix4();
+    mesh.getMatrixAt(idx, strikeMat);
+    const strikeBox = new THREE.Box3();
+    const posAttr = mesh.geometry.attributes.position;
+    const pt = new THREE.Vector3();
+    for (let vi = 0; vi < posAttr.count; vi++) {
+      pt.fromBufferAttribute(posAttr, vi).applyMatrix4(strikeMat);
+      strikeBox.expandByPoint(pt);
+    }
+    if (model === 'grand') {
+      assert.ok(Math.abs(strikeBox.max.y - PIANO_DIMS.grand.trebleStringY) <= 0.12,
+        `grand C4 strike crown y=${strikeBox.max.y.toFixed(3)} must touch trebleStringY=${PIANO_DIMS.grand.trebleStringY}`);
+    } else {
+      assert.ok(Math.abs(strikeBox.min.z - PIANO_DIMS.upright.trebleStringZ) <= 0.12,
+        `upright C4 strike crown z=${strikeBox.min.z.toFixed(3)} must touch trebleStringZ=${PIANO_DIMS.upright.trebleStringZ}`);
+    }
     piano.release(60);
     for (let i = 0; i < 60; i++) piano.update(1 / 60);
   }
