@@ -249,9 +249,9 @@ export const PIANO_DIMS = Object.freeze({
     lyreZ: -11.5,
     pedalBoxY: -28.9, // sits cleanly above floorY = -31.0
     pedalSpacing: 2.65, // ~62 mm centre-to-centre
-    trebleStringCount: 56,
-    bassStringCount: 24,
-    tuningPinCount: 120,
+    trebleStringCount: 180,
+    bassStringCount: 48,
+    tuningPinCount: 228,
     hammerCount: 88,
   }),
 
@@ -288,9 +288,9 @@ export const PIANO_DIMS = Object.freeze({
     hammerPivotZ: -13.94,
     hammerRailY: 11.9,
     hammerRailZ: -12.90,
-    trebleStringCount: 56,
-    bassStringCount: 24,
-    tuningPinCount: 120,
+    trebleStringCount: 168,
+    bassStringCount: 44,
+    tuningPinCount: 184,
     hammerCount: 88,
   }),
 

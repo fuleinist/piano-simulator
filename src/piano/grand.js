@@ -557,75 +557,173 @@ export function buildGrandBody(materials) {
   struts.instanceMatrix.needsUpdate = true;
   group.add(struts);
 
-  // 11. Instanced steel treble strings spanning from wrestplank to bentside hitch rail.
-  const stringGeo = track(new THREE.CylinderGeometry(0.038, 0.038, 1, 5));
+  // 11. Instanced trichord steel treble & tenor strings (60 3-string unisons = 180 wires)
+  // spanning from the wrestplank tuning pins over agraffes/capo bar to the bentside hitch rail.
+  const stringGeo = track(new THREE.CylinderGeometry(0.028, 0.028, 1, 5, 1, true));
   const trebleMesh = new THREE.InstancedMesh(stringGeo, materials.steelString, d.trebleStringCount);
   trebleMesh.name = 'grand:trebleStrings';
-  for (let i = 0; i < d.trebleStringCount; i++) {
-    const u = i / (d.trebleStringCount - 1);
-    const x0 = THREE.MathUtils.lerp(-14.5, 26.8, u);
-    const z0 = -10.2;
-    const x1 = x0 + THREE.MathUtils.lerp(2.0, -0.4, u);
-    const z1 = Math.min(-18.0, bentsideZAtX(x1) + 1.0);
-    vStart.set(x0, d.trebleStringY, z0);
-    vEnd.set(x1, d.trebleStringY, z1);
-    vDir.subVectors(vEnd, vStart);
-    const len = vDir.length();
-    qRot.setFromUnitVectors(up, vDir.normalize());
-    dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
-    dummy.quaternion.copy(qRot);
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    trebleMesh.setMatrixAt(i, dummy.matrix);
+  const trebleCourses = Math.floor(d.trebleStringCount / 3);
+  let tIdx = 0;
+  for (let c = 0; c < trebleCourses; c++) {
+    const u = c / (trebleCourses - 1);
+    const cx0 = THREE.MathUtils.lerp(-14.4, 26.8, u);
+    const cx1 = cx0 + THREE.MathUtils.lerp(2.0, -0.35, u);
+    const gauge = THREE.MathUtils.lerp(1.22, 0.85, u);
+    for (let sIdx = -1; sIdx <= 1 && tIdx < d.trebleStringCount; sIdx++, tIdx++) {
+      const x0 = cx0 + sIdx * 0.13;
+      const x1 = cx1 + sIdx * 0.12;
+      const z0 = -9.6 - (sIdx + 1) * 0.65;
+      const z1 = Math.min(-18.0, bentsideZAtX(x1) + 1.0);
+      vStart.set(x0, d.trebleStringY, z0);
+      vEnd.set(x1, d.trebleStringY, z1);
+      vDir.subVectors(vEnd, vStart);
+      const len = vDir.length();
+      qRot.setFromUnitVectors(up, vDir.normalize());
+      dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
+      dummy.quaternion.copy(qRot);
+      dummy.scale.set(gauge, len, gauge);
+      dummy.updateMatrix();
+      trebleMesh.setMatrixAt(tIdx, dummy.matrix);
+    }
   }
   trebleMesh.instanceMatrix.needsUpdate = true;
   group.add(trebleMesh);
 
-  // 12. Instanced overstrung copper-wound bass strings (diagonal fan over mid-strings).
-  const bassGeo = track(new THREE.CylinderGeometry(0.068, 0.068, 1, 5));
+  // 12. Instanced overstrung copper-wound bass strings (8 single heavy bass + 20 bichord
+  // courses = 48 wires) fanning diagonally over the tenor strings to the rear tail hitch rail.
+  const bassGeo = track(new THREE.CylinderGeometry(0.056, 0.056, 1, 5, 1, true));
   const bassMesh = new THREE.InstancedMesh(bassGeo, materials.copperString, d.bassStringCount);
   bassMesh.name = 'grand:bassStrings';
-  for (let i = 0; i < d.bassStringCount; i++) {
-    const u = i / (d.bassStringCount - 1);
-    const x0 = THREE.MathUtils.lerp(-27.2, -15.2, u);
-    const z0 = -10.2;
-    const x1 = THREE.MathUtils.lerp(-14.5, 2.5, u);
-    const z1 = Math.min(-48.0, bentsideZAtX(x1) + 1.4);
-    vStart.set(x0, d.bassStringY, z0);
-    vEnd.set(x1, d.bassStringY, z1);
-    vDir.subVectors(vEnd, vStart);
-    const len = vDir.length();
-    qRot.setFromUnitVectors(up, vDir.normalize());
-    dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
-    dummy.quaternion.copy(qRot);
-    dummy.scale.set(1, len, 1);
-    dummy.updateMatrix();
-    bassMesh.setMatrixAt(i, dummy.matrix);
+  const singleBass = 8;
+  const bichordBass = Math.floor((d.bassStringCount - singleBass) / 2);
+  const totalBassCourses = singleBass + bichordBass;
+  let bIdx = 0;
+  for (let c = 0; c < totalBassCourses && bIdx < d.bassStringCount; c++) {
+    const u = c / (totalBassCourses - 1);
+    const cx0 = THREE.MathUtils.lerp(-27.2, -15.0, u);
+    const cx1 = THREE.MathUtils.lerp(-14.6, 2.6, u);
+    const gauge = THREE.MathUtils.lerp(1.35, 0.85, u);
+    const perCourse = c < singleBass ? 1 : 2;
+    for (let sIdx = 0; sIdx < perCourse && bIdx < d.bassStringCount; sIdx++, bIdx++) {
+      const off = perCourse === 1 ? 0 : (sIdx === 0 ? -0.10 : 0.10);
+      const x0 = cx0 + off;
+      const x1 = cx1 + off * 0.9;
+      const z0 = -9.6 - sIdx * 0.8;
+      const z1 = Math.min(-48.0, bentsideZAtX(x1) + 1.35);
+      vStart.set(x0, d.bassStringY, z0);
+      vEnd.set(x1, d.bassStringY, z1);
+      vDir.subVectors(vEnd, vStart);
+      const len = vDir.length();
+      qRot.setFromUnitVectors(up, vDir.normalize());
+      dummy.position.copy(vStart).addScaledVector(vDir, len / 2);
+      dummy.quaternion.copy(qRot);
+      dummy.scale.set(gauge, len, gauge);
+      dummy.updateMatrix();
+      bassMesh.setMatrixAt(bIdx, dummy.matrix);
+    }
   }
   bassMesh.instanceMatrix.needsUpdate = true;
   group.add(bassMesh);
 
-  // 13. Instanced tuning pins in 3 staggered rows along the wrestplank.
-  const pinGeo = track(new THREE.CylinderGeometry(0.095, 0.095, 0.65, 6));
+  // 13. Instanced steel tuning pins (4 staggered rows on wrestplank = 180) + rear hitch
+  // pins along the curved bentside/tail hitch rail (48) in a single draw call.
+  const pinGeo = track(new THREE.CylinderGeometry(0.085, 0.085, 0.68, 5));
   const pins = new THREE.InstancedMesh(pinGeo, materials.steelString, d.tuningPinCount);
   pins.name = 'grand:tuningPins';
-  for (let i = 0; i < d.tuningPinCount; i++) {
-    const row = i % 3;
-    const col = Math.floor(i / 3);
-    const cols = Math.ceil(d.tuningPinCount / 3);
-    const u = col / (cols - 1);
+  const frontPinCount = 180;
+  const frontRows = 4;
+  const frontCols = Math.ceil(frontPinCount / frontRows);
+  for (let i = 0; i < frontPinCount && i < d.tuningPinCount; i++) {
+    const row = i % frontRows;
+    const col = Math.floor(i / frontRows);
+    const u = col / (frontCols - 1);
     dummy.position.set(
-      THREE.MathUtils.lerp(-27.0, 27.0, u) + row * 0.28,
+      THREE.MathUtils.lerp(-27.2, 27.0, u) + (row % 2) * 0.22,
       d.harpY + 0.72,
-      -9.3 - row * 1.15,
+      -8.9 - row * 0.82,
     );
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     pins.setMatrixAt(i, dummy.matrix);
   }
+  const hitchPinCount = Math.max(0, d.tuningPinCount - frontPinCount);
+  for (let i = 0; i < hitchPinCount; i++) {
+    const u = hitchPinCount > 1 ? i / (hitchPinCount - 1) : 0.5;
+    const hx = THREE.MathUtils.lerp(-24.5, 26.5, u);
+    const hz = Math.min(-18.0, bentsideZAtX(hx) + 1.05);
+    dummy.position.set(hx, d.harpY + 0.68, hz);
+    dummy.rotation.set(-0.18, 0, 0);
+    dummy.scale.set(0.85, 0.82, 0.85);
+    dummy.updateMatrix();
+    pins.setMatrixAt(frontPinCount + i, dummy.matrix);
+  }
   pins.instanceMatrix.needsUpdate = true;
   group.add(pins);
+
+  // 13b. Crimson felt stringing braids: front pressure strip between tuning pins and
+  // agraffes plus curved rear duplex/hitch-pin felt weaving along the bentside rail.
+  const feltStripGeo = track(new THREE.BoxGeometry(1.0, 0.22, 0.62));
+  const rearFeltSegs = 16;
+  const frontFeltSegs = [
+    [-27.2, -23.1],
+    [-21.8, -12.8],
+    [-11.2, -1.8],
+    [-0.2, 9.2],
+    [10.8, 19.7],
+    [21.3, 27.0],
+  ];
+  const stringFelt = new THREE.InstancedMesh(
+    feltStripGeo,
+    materials.felt,
+    frontFeltSegs.length + rearFeltSegs,
+  );
+  stringFelt.name = 'grand:stringFelt';
+  stringFelt.receiveShadow = true;
+  let fIdx = 0;
+  for (const [x0, x1] of frontFeltSegs) {
+    dummy.position.set((x0 + x1) / 2, d.harpY + 0.58, -12.0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(x1 - x0, 1, 1);
+    dummy.updateMatrix();
+    stringFelt.setMatrixAt(fIdx++, dummy.matrix);
+  }
+  for (let i = 0; i < rearFeltSegs; i++) {
+    const u0 = i / rearFeltSegs;
+    const u1 = (i + 1) / rearFeltSegs;
+    const x0 = THREE.MathUtils.lerp(-24.5, 26.5, u0);
+    const x1 = THREE.MathUtils.lerp(-24.5, 26.5, u1);
+    const z0 = Math.min(-18.0, bentsideZAtX(x0) + 1.15);
+    const z1 = Math.min(-18.0, bentsideZAtX(x1) + 1.15);
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    dummy.position.set((x0 + x1) / 2, d.harpY + 0.58, (z0 + z1) / 2);
+    dummy.rotation.set(0, -Math.atan2(z1 - z0, x1 - x0), 0);
+    dummy.scale.set(len * 0.96, 0.9, 0.85);
+    dummy.updateMatrix();
+    stringFelt.setMatrixAt(fIdx++, dummy.matrix);
+  }
+  stringFelt.instanceMatrix.needsUpdate = true;
+  group.add(stringFelt);
+
+  // 13c. Brass agraffe studs along the bass/tenor speaking termination line and
+  // treble capo d'astro bar segments directly behind the front crimson felt strip.
+  const agraffeGeo = track(new THREE.CylinderGeometry(0.11, 0.13, 0.34, 6));
+  const agraffeCount = 56;
+  const agraffes = new THREE.InstancedMesh(agraffeGeo, materials.brass, agraffeCount);
+  agraffes.name = 'grand:agraffes';
+  for (let i = 0; i < agraffeCount; i++) {
+    const u = i / (agraffeCount - 1);
+    const ax = THREE.MathUtils.lerp(-27.0, 26.6, u);
+    const isBass = ax < -14.5;
+    const az = -12.75 - Math.sin(u * Math.PI) * 0.35;
+    dummy.position.set(ax, (isBass ? d.bassStringY : d.trebleStringY) - 0.10, az);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(isBass ? 1.15 : 0.95, 1, isBass ? 1.15 : 0.95);
+    dummy.updateMatrix();
+    agraffes.setMatrixAt(i, dummy.matrix);
+  }
+  agraffes.instanceMatrix.needsUpdate = true;
+  group.add(agraffes);
 
   // 14. Instanced sculpted wooden hammers aligned to all 88 keys directly beneath
   // the speaking string base line (behind the wrestplank) so each strike contacts

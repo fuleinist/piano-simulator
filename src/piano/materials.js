@@ -451,12 +451,18 @@ export function createPianoMaterials() {
     metalness: 0.86,
   });
 
+  const bluedSteel = new THREE.MeshStandardMaterial({
+    color: 0x1c2028,
+    roughness: 0.28,
+    metalness: 0.88,
+  });
+
   const hammerFelt = createHammerFeltMaterial(woodTex, woodBumpTex);
   const { whiteKeyBase, blackKeyBase } = createKeyBaseMaterials();
 
   const allMaterials = [
     body, nameboard, keybedDark, darkWood, felt, spruce, harp,
-    brass, steelString, copperString, hammerFelt, whiteKeyBase, blackKeyBase,
+    brass, steelString, copperString, bluedSteel, hammerFelt, whiteKeyBase, blackKeyBase,
   ];
   for (const mat of allMaterials) mat.mrtNode = null;
 
@@ -471,6 +477,7 @@ export function createPianoMaterials() {
     brass,
     steelString,
     copperString,
+    bluedSteel,
     hammerFelt,
     whiteKeyBase,
     blackKeyBase,
