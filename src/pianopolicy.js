@@ -8,13 +8,14 @@ import {
 } from './layout.js';
 import { PLATE_Y } from './backdroppolicy.js';
 
-/** Available 3D piano body models in cycle order. */
-export const PIANO_MODELS = Object.freeze(['grand', 'upright']);
+/** Available 3D piano body models in cycle order (`'keys'` hides the body and renders only the keyboard). */
+export const PIANO_MODELS = Object.freeze(['grand', 'upright', 'keys']);
 
 /** Display labels for the model toggle buttons. */
 export const PIANO_MODEL_LABELS = Object.freeze({
   grand: 'Grand',
   upright: 'Upright',
+  keys: 'Keys',
 });
 
 export const DEFAULT_PIANO_MODEL = 'grand';
@@ -145,7 +146,7 @@ export function normalisePianoColor(hex) {
   return (s[0] === '#' ? s : `#${s}`).toLowerCase();
 }
 
-/** True when `id` is a supported piano model id (`'grand'` or `'upright'`). */
+/** True when `id` is a supported piano model id (`'grand'`, `'upright'`, or `'keys'`). */
 export function isValidPianoModel(id) {
   return PIANO_MODELS.includes(id);
 }
@@ -157,7 +158,7 @@ export function findPianoFinish(id) {
 }
 
 /**
- * Next piano model in cycle order (`'grand'` -> `'upright'` -> `'grand'`).
+ * Next piano model in cycle order (`'grand'` -> `'upright'` -> `'keys'` -> `'grand'`).
  * Unknown inputs fall back to the default model (`'grand'`).
  */
 export function cyclePianoModel(id) {
@@ -316,5 +317,11 @@ export const PIANO_BUDGETS = Object.freeze({
     maxTotalDrawCalls: 142,
     maxTriangles: 36000,
     minBodyTriangles: 1500,
+  }),
+  keys: Object.freeze({
+    maxBodyDrawCalls: 0,
+    maxTotalDrawCalls: 98,
+    maxTriangles: 14000,
+    minBodyTriangles: 0,
   }),
 });

@@ -34,18 +34,21 @@ test('pianopolicy is pure (no three.js or DOM imports) and defines models and fi
   assert.doesNotMatch(src, /from\s+['"]three/, 'pianopolicy.js must not import three.js');
   assert.doesNotMatch(src, /\b(document|window|localStorage)\b/, 'pianopolicy.js must not reference DOM globals');
 
-  assert.deepEqual(PIANO_MODELS, ['grand', 'upright']);
+  assert.deepEqual(PIANO_MODELS, ['grand', 'upright', 'keys']);
   assert.equal(DEFAULT_PIANO_MODEL, 'grand');
   assert.equal(DEFAULT_PIANO_FINISH, 'ebony');
   assert.equal(PIANO_MODEL_LABELS.grand, 'Grand');
   assert.equal(PIANO_MODEL_LABELS.upright, 'Upright');
+  assert.equal(PIANO_MODEL_LABELS.keys, 'Keys');
 
   assert.equal(isValidPianoModel('grand'), true);
   assert.equal(isValidPianoModel('upright'), true);
+  assert.equal(isValidPianoModel('keys'), true);
   assert.equal(isValidPianoModel('harpsichord'), false);
 
   assert.equal(cyclePianoModel('grand'), 'upright');
-  assert.equal(cyclePianoModel('upright'), 'grand');
+  assert.equal(cyclePianoModel('upright'), 'keys');
+  assert.equal(cyclePianoModel('keys'), 'grand');
   assert.equal(cyclePianoModel('unknown'), 'grand');
 
   assert.equal(PIANO_FINISHES.length, 6);
@@ -287,6 +290,7 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       assert.notEqual(obj.material.type, 'ShaderMaterial', `${model}:${obj.name} uses banned ShaderMaterial`);
       assert.equal(obj.material.mrtNode, null, `${model}:${obj.name} must keep mrtNode = null`);
       if (obj.name) byName.set(obj.name, obj);
+      if (!obj.visible) return;
 
       if (obj.isInstancedMesh) {
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
@@ -307,8 +311,10 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
     const totalD = totalBox.max.z - totalBox.min.z;
     const totalH = totalBox.max.y - totalBox.min.y;
 
-    assert.ok(minY >= PIANO_DIMS.floorY - 0.05 && minY <= PIANO_DIMS.floorY + 0.15,
-      `${model} lowest point y=${minY.toFixed(3)} should rest on floorY=${PIANO_DIMS.floorY}`);
+    if (model !== 'keys') {
+      assert.ok(minY >= PIANO_DIMS.floorY - 0.05 && minY <= PIANO_DIMS.floorY + 0.15,
+        `${model} lowest point y=${minY.toFixed(3)} should rest on floorY=${PIANO_DIMS.floorY}`);
+    }
     assert.ok(totalBox.min.x > PEDAL_X0 + 0.5,
       `${model} left edge x=${totalBox.min.x.toFixed(2)} must stay clear of pedal lane at ${PEDAL_X0}`);
 
@@ -421,6 +427,25 @@ test('headless Grand and Upright builds satisfy triangle/draw-call budgets, MRT 
       const hc = grandHammers.material.color;
       assert.ok(hc.r > 0.65 && hc.g > 0.45 && hc.b > 0.25 && hc.r > hc.g && hc.g > hc.b && grandHammers.material.map !== null,
         'grand hammers must use a light natural wood material with grain texture');
+    } else if (model === 'keys') {
+      assert.equal(piano._body, null, 'keys-only mode must not mount a piano body');
+      assert.equal(stats.bodyDrawCalls, 0, 'keys-only mode has 0 body draw calls');
+      assert.equal(stats.bodyTriangles, 0, 'keys-only mode has 0 body triangles');
+      assert.equal(byName.get('piano:keybedWell').visible, true, 'keys-only mode keeps flush dark under-key backing');
+      for (const hiddenPart of [
+        'piano:keybedSlab', 'piano:backrailFelt', 'piano:keyslip',
+        'piano:keyblocks', 'piano:nameboard', 'piano:fallboardHinges',
+      ]) {
+        assert.equal(byName.get(hiddenPart).visible, false, `keys-only mode hides case framing ${hiddenPart}`);
+      }
+      assert.ok(totalW >= BOARD_W - 0.1 && totalW <= BOARD_W + 0.3,
+        `keys-only width=${totalW.toFixed(2)} u must match 88-key footprint (${BOARD_W} u)`);
+      assert.ok(totalD >= WHITE_LEN - 0.1 && totalD <= WHITE_LEN + 0.2,
+        `keys-only depth=${totalD.toFixed(2)} u must match key length (${WHITE_LEN} u)`);
+      assert.ok(totalH >= 0.9 && totalH <= 1.25,
+        `keys-only height=${totalH.toFixed(2)} u must span only the keys and backing well`);
+      assert.ok(minY >= -0.7 && minY <= -0.45,
+        `keys-only minY=${minY.toFixed(3)} stays right beneath the white keys`);
     } else {
       assert.ok(totalW >= 63.5 && totalW <= 66.5, `upright width=${totalW.toFixed(2)} u matches ~1520-1540 mm`);
       assert.ok(totalD >= 25.0 && totalD <= 28.0, `upright depth=${totalD.toFixed(2)} u matches ~620 mm`);
@@ -607,8 +632,14 @@ test('setModel disposes replaced body geometries and keeps state consistent', ()
     g.dispose = () => { uprightDisposed += 1; orig(); };
   }
 
+  assert.equal(piano.setModel('keys'), 'keys');
+  assert.equal(uprightDisposed, uprightGeos.length, 'switching to keys-only must dispose every upright body geometry');
+  assert.equal(piano._body, null, 'keys-only leaves _body null');
+  assert.equal(piano.state().model, 'keys');
+  assert.equal(piano.setModel('keys'), 'keys');
+
   assert.equal(piano.setModel('grand'), 'grand');
-  assert.equal(uprightDisposed, uprightGeos.length, 'switching back to grand must dispose every upright body geometry');
+  assert.ok(piano._body && piano._body.group, 'switching from keys-only back to grand remounts the body');
   assert.equal(piano.setModel('bogus'), 'grand');
   piano.dispose();
 });
@@ -749,7 +780,7 @@ test('hammer kinematics throw, rebound, check, and animate hammers on both Grand
   assert.ok(unaCordaOffset('upright', 1).restRatio > 0);
 
   const piano = new Piano(new THREE.Scene());
-  for (const model of PIANO_MODELS) {
+  for (const model of ['grand', 'upright']) {
     piano.setModel(model);
     const mesh = piano._body.hammers.mesh;
     const idx = 60 - MIDI_MIN;
@@ -842,6 +873,17 @@ test('press/release, onPress callback, and live 3-pedal animation work across mo
   assert.ok(up.sostenuto.rotation.x > 0.18, 'upright sostenuto pedal depresses');
   assert.ok(up.damper.rotation.x < 0.03, 'upright damper pedal lifts');
   assert.ok(key60.pivot.rotation.x < 0.01, 'released key returns to rest');
+
+  // Verify keys-only mode still animates keys, fires onPress, and updates safely with no body.
+  assert.equal(piano.setModel('keys'), 'keys');
+  piano.press(64, '#2f9dff', 0.85);
+  assert.deepEqual(pressed[pressed.length - 1], [64, 0.85]);
+  for (let i = 0; i < 30; i++) piano.update(1 / 60);
+  assert.ok(piano.keys.get(64).pivot.rotation.x > 0.04, 'pressed key rotates in keys-only mode');
+  assert.ok(piano.keys.get(64).glow > 0.8, 'pressed key glows in keys-only mode');
+  piano.release(64);
+  for (let i = 0; i < 30; i++) piano.update(1 / 60);
+  assert.ok(piano.keys.get(64).pivot.rotation.x < 0.01, 'released key returns to rest in keys-only mode');
 
   piano.dispose();
 });

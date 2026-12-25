@@ -504,6 +504,7 @@ export class I18nController {
           setAria(pianoSec.querySelector('.piano-model-row'), 'piano.bodyGroup');
           setText(pianoSec.querySelector('[data-piano-model="grand"]'), 'piano.grand');
           setText(pianoSec.querySelector('[data-piano-model="upright"]'), 'piano.upright');
+          setText(pianoSec.querySelector('[data-piano-model="keys"]'), 'piano.keys');
           setAria(pianoSec.querySelector('.piano-swatches'), 'piano.finishGroup');
           for (const finish of ['ebony', 'white', 'walnut', 'mahogany', 'oak', 'midnight']) {
             setAriaTitle(pianoSec.querySelector(`[data-piano-finish="${finish}"]`), `piano.finish.${finish}`);

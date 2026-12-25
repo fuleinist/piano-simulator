@@ -117,10 +117,11 @@
     </section>
     <section>
       <h2>Piano</h2>
-      <!-- Body style and lacquer/wood finish. G switches between Grand and Upright. -->
+      <!-- Body style and lacquer/wood finish. G cycles Grand, Upright, and Keys only. -->
       <div class="piano-model-row" role="group" aria-label="Piano body style">
         <button type="button" class="btn small active" data-piano-model="grand" aria-pressed="true">Grand</button>
         <button type="button" class="btn small" data-piano-model="upright" aria-pressed="false">Upright</button>
+        <button type="button" class="btn small" data-piano-model="keys" aria-pressed="false">Keys</button>
       </div>
       <div class="piano-swatches" role="group" aria-label="Piano finish">
         <button type="button" class="piano-swatch active" data-piano-finish="ebony" aria-pressed="true"
@@ -139,7 +140,7 @@
       <label class="piano-colour" for="pianoColor">Colour
         <input id="pianoColor" type="color" value="#0c0c10" aria-label="Custom colour of the piano body" />
       </label>
-      <p class="hint hint-fine">G switches between grand and upright</p>
+      <p class="hint hint-fine">G cycles grand, upright, and keys only</p>
     </section>
     <section>
       <h2>Backdrop</h2>
