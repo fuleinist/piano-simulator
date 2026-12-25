@@ -336,11 +336,13 @@ function createKeyBaseMaterials() {
     clearcoatRoughness: 0.14,
   };
   const blackParams = {
-    color: 0x16161a,
-    roughness: 0.31,
-    metalness: 0.04,
-    clearcoat: 0.16,
-    clearcoatRoughness: 0.42,
+    color: 0x0d0e12,
+    roughness: 0.48,
+    metalness: 0.0,
+    clearcoat: 0.0,
+    clearcoatRoughness: 0.0,
+    specularIntensity: 0.35,
+    envMapIntensity: 0.25,
   };
 
   let whiteKeyBase;
@@ -360,8 +362,9 @@ function createKeyBaseMaterials() {
     blackKeyBase = new MeshPhysicalNodeMaterial(blackParams);
     const bp = positionLocal;
     const satin = sin(bp.x.mul(11.0).add(bp.z.mul(5.5))).mul(0.5).add(0.5);
-    // Satin ebony micro-roughness in [0.28, 0.34] so beveled chamfers catch soft specular highlights.
-    blackKeyBase.roughnessNode = clamp(float(0.31).add(satin.sub(0.5).mul(0.06)), float(0.28), float(0.34));
+    // Satin ebony micro-roughness in [0.44, 0.52] with restrained specular/IBL so
+    // flat black-key tops stay deep ebony from high/top-down views while bevels catch soft rim light.
+    blackKeyBase.roughnessNode = clamp(float(0.48).add(satin.sub(0.5).mul(0.08)), float(0.44), float(0.52));
     blackKeyBase.mrtNode = null;
   } catch {
     blackKeyBase = new THREE.MeshPhysicalMaterial(blackParams);

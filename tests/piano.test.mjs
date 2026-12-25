@@ -986,9 +986,20 @@ test('Phase 3 procedural TSL piano materials update live uniforms, preserve key 
   assert.equal(mats.whiteKeyBase.clearcoat, 0.35);
   assert.equal(mats.whiteKeyBase.colorNode, null);
   assert.ok(mats.whiteKeyBase.roughnessNode);
-  assert.ok(mats.blackKeyBase.roughness >= 0.28 && mats.blackKeyBase.roughness <= 0.34);
+  assert.ok(mats.blackKeyBase.color.getHex() <= 0x121216, 'black keys use deep ebony albedo');
+  assert.equal(mats.blackKeyBase.metalness, 0, 'black keys are strictly dielectric');
+  assert.equal(mats.blackKeyBase.clearcoat, 0, 'black keys omit clearcoat to avoid top-down grey glare');
+  assert.ok(mats.blackKeyBase.roughness >= 0.44 && mats.blackKeyBase.roughness <= 0.52);
+  assert.ok(mats.blackKeyBase.specularIntensity > 0 && mats.blackKeyBase.specularIntensity <= 0.4,
+    'black keys restrain direct specular glare at high viewing angles');
+  assert.ok(mats.blackKeyBase.envMapIntensity > 0 && mats.blackKeyBase.envMapIntensity <= 0.3,
+    'black keys restrain IBL reflection so top-down views stay deep ebony');
   assert.equal(mats.blackKeyBase.colorNode, null);
   assert.ok(mats.blackKeyBase.roughnessNode);
+  const cSharp4 = piano.keys.get(61).mat;
+  assert.equal(cSharp4.clearcoat, 0);
+  assert.equal(cSharp4.specularIntensity, mats.blackKeyBase.specularIntensity);
+  assert.equal(cSharp4.envMapIntensity, mats.blackKeyBase.envMapIntensity);
 
   // Upright hammers, rail, top lid, and strings have shadow flags enabled.
   const byName = new Map();
