@@ -15,7 +15,13 @@ import {
   blackKeyWristPitch,
   forearmFadeAlpha,
   suitButtonTransforms,
+  WRIST_Z_LOOKAHEAD_S,
+  FOREARM_ROT_MAX_RAD,
+  FOREARM_ROT_FAST_GAP_S,
+  stabilizePhraseWristZ,
+  forearmRotation,
 } from '../src/handpolicy.js';
+import { keyStrikeRange } from '../src/layout.js';
 
 test('shoulderWristYaw is zero directly in front of each shoulder', () => {
   assert.equal(shoulderWristYaw(-SHOULDER_X_OFFSET, -1), 0);
@@ -80,4 +86,73 @@ test('suitButtonTransforms places 4 mirror-symmetric buttons in the opaque cuff 
 
   assert.ok(SUIT_SLEEVE_PALETTE.buttonRoughness < SUIT_SLEEVE_PALETTE.fabricRoughness,
     'buttons are glossier than matte suit wool');
+});
+
+test('Phase 3: stabilizePhraseWristZ dampens fast white/black Z chatter while respecting keyStrikeRange and pinZ', () => {
+  // Alternating white (C4=60) and black (C#4=61) 16th-note run at 100 ms spacing.
+  const chords = [];
+  for (let i = 0; i < 6; i++) {
+    const black = i % 2 === 1;
+    const midi = black ? 61 : 60;
+    const [rMin, rMax] = keyStrikeRange(midi);
+    const tipZ = (rMin + rMax) * 0.5;
+    // Wrist sits ~3.8 u behind tip.
+    const wristZ = tipZ + 3.8;
+    chords.push({
+      time: i * 0.10,
+      wristX: 0,
+      wristZ,
+      entries: [{ midi }],
+      tips: [[0, 0, tipZ]],
+      hasBlack: black,
+      pinZ: false,
+    });
+  }
+
+  const rawMaxDZ = Math.max(...chords.slice(1).map((c, i) => Math.abs(c.wristZ - chords[i].wristZ)));
+  const stableZ = stabilizePhraseWristZ(chords, keyStrikeRange);
+  const stabMaxDZ = Math.max(...stableZ.slice(1).map((z, i) => Math.abs(z - stableZ[i])));
+
+  assert.ok(stabMaxDZ < rawMaxDZ * 0.65, `fast Z chatter reduced (${rawMaxDZ.toFixed(3)} -> ${stabMaxDZ.toFixed(3)})`);
+
+  // Every chord's shifted fingertip Z stays strictly inside its keyStrikeRange margin.
+  for (let i = 0; i < chords.length; i++) {
+    const dz = stableZ[i] - chords[i].wristZ;
+    const newTipZ = chords[i].tips[0][2] + dz;
+    const [rMin, rMax] = keyStrikeRange(chords[i].entries[0].midi);
+    assert.ok(newTipZ >= rMin - 0.35 - 1e-9 && newTipZ <= rMax + 0.25 + 1e-9,
+      `chord ${i} tip Z stays inside keyStrikeRange (${newTipZ.toFixed(3)} in [${rMin - 0.35}, ${rMax + 0.25}])`);
+  }
+
+  // Pinned chords (e.g. active sustaining anchors) never move in Z.
+  chords[2].pinZ = true;
+  const pinnedOut = stabilizePhraseWristZ(chords, keyStrikeRange);
+  assert.equal(pinnedOut[2], chords[2].wristZ, 'pinZ chord preserves exact solved wristZ');
+
+  // Distant rest (> WRIST_Z_LOOKAHEAD_S) isolates unrelated phrases.
+  const isolated = [
+    { ...chords[0], time: 0 },
+    { ...chords[1], time: WRIST_Z_LOOKAHEAD_S + 0.5 },
+  ];
+  const isoOut = stabilizePhraseWristZ(isolated, keyStrikeRange);
+  assert.equal(isoOut[0], isolated[0].wristZ);
+  assert.equal(isoOut[1], isolated[1].wristZ);
+});
+
+test('Phase 3: forearmRotation pronates on brisk thumb strikes, supinates on pinky strikes, and zeroes on slow/sustained chords', () => {
+  // Alberti-bass / broken-octave alternation at 90 ms spacing.
+  const toThumb = forearmRotation({ 1: {} }, { 5: {} }, 0.09, false);
+  const toPinky = forearmRotation({ 5: {} }, { 1: {} }, 0.09, false);
+
+  assert.ok(toThumb > 0.08 && toThumb <= FOREARM_ROT_MAX_RAD, `rocking 5->1 pronates positively (${toThumb.toFixed(4)})`);
+  assert.ok(toPinky < -0.08 && toPinky >= -FOREARM_ROT_MAX_RAD, `rocking 1->5 supinates negatively (${toPinky.toFixed(4)})`);
+  assert.ok(Math.abs(toThumb + toPinky) < 1e-12, 'thumb/pinky alternation is symmetric');
+
+  // Slow or sustained passages return 0.
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, FOREARM_ROT_FAST_GAP_S, false), 0);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.5, false), 0);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.09, true), 0);
+
+  // Middle finger alone with no prior swing is neutral.
+  assert.equal(forearmRotation({ 3: {} }, { 3: {} }, 0.09, false), 0);
 });

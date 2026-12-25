@@ -31,6 +31,7 @@ import {
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
   SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
   shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
+  stabilizePhraseWristZ, forearmRotation,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -645,6 +646,53 @@ export class RiggedHand {
       }
     }
 
+    // Phase 3: phrase-level wrist-Z stabilization (250 ms window) and
+    // bidirectional forearm pronation/supination on brisk alternations.
+    // Computed before Hermite waypoint velocities so Z tangents match the
+    // stabilized plane and update()/_pose() allocate nothing per frame.
+    if (this.chords.length) {
+      const zDescriptors = this.chords.map((c, i) => {
+        const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
+        let sustainsNext = false;
+        if (next) {
+          for (const n of Object.values(c.fingers)) {
+            if (noteEndForFade(n) > next.time + 0.015) { sustainsNext = true; break; }
+          }
+        }
+        const hasSustained = Object.keys(c.sustained || {}).length > 0 || sustainsNext;
+        let hasBlack = false;
+        for (const e of c.entries) if (isBlack(e.midi)) { hasBlack = true; break; }
+        return {
+          time: c.time,
+          wristX: c.wrist.x,
+          wristZ: c.wrist.z,
+          entries: c.entries,
+          tips: c.solve.tips,
+          hasBlack,
+          pinZ: hasSustained,
+        };
+      });
+
+      const stableZ = stabilizePhraseWristZ(zDescriptors, keyStrikeRange);
+      for (let i = 0; i < this.chords.length; i++) {
+        const c = this.chords[i];
+        const prev = i > 0 ? this.chords[i - 1] : null;
+        const dz = stableZ[i] - c.wrist.z;
+        if (Math.abs(dz) > 1e-9) {
+          c.wrist.z = stableZ[i];
+          if (c.tipAnchors) {
+            for (const f of Object.keys(c.fingers)) {
+              const anc = c.tipAnchors[Number(f)];
+              if (anc) anc[2] += dz;
+            }
+          }
+        }
+        const gap = prev ? (c.time - prev.time) : Infinity;
+        c.forearmRoll = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, zDescriptors[i].pinZ);
+        c.totalRoll = Math.max(-0.36, Math.min(0.36, (c.solve.roll || 0) + c.forearmRoll));
+      }
+    }
+
     // Precompute carry-through wrist velocities and per-finger next-onset
     // times once on load so update() and _curl() allocate nothing per frame.
     for (let i = 0; i < this.chords.length; i++) {
@@ -889,8 +937,8 @@ export class RiggedHand {
       { abduction: tr.to.solve.spread },
       eased,
     );
-    const rollFrom = tr.from.solve.roll || 0;
-    const rollTo = tr.to.solve.roll || 0;
+    const rollFrom = tr.from.totalRoll ?? (tr.from.solve.roll || 0);
+    const rollTo = tr.to.totalRoll ?? (tr.to.solve.roll || 0);
     this.roll = rollFrom + (rollTo - rollFrom) * eased;
 
     const yawFrom = tr.from.wristYaw || 0;

@@ -158,3 +158,164 @@ export function suitButtonTransforms(ulnarSign) {
   }
   return buttons;
 }
+
+/** Lookahead/lookbehind phrase window (seconds) for wrist-Z stabilization. */
+export const WRIST_Z_LOOKAHEAD_S = 0.25;
+
+/** Maximum lateral distance (white keys) within which chords share a phrase Z plane. */
+export const WRIST_Z_MAX_X_SPAN = 6.0;
+
+/** Maximum ergonomic bidirectional forearm pronation/supination roll (radians, ~12.6 deg). */
+export const FOREARM_ROT_MAX_RAD = 0.22;
+
+/** Inter-chord gap (seconds) above which dynamic forearm rotation fades to neutral. */
+export const FOREARM_ROT_FAST_GAP_S = 0.26;
+
+/**
+ * Phrase-level wrist-Z stabilization across fast white/black alternations.
+ *
+ * Prevents high-frequency in/out wrist pumping by averaging chord wrist-Z
+ * targets across a bidirectional `WRIST_Z_LOOKAHEAD_S` phrase window (biasing
+ * slightly toward black-key chords so the hand stays comfortably "in"), then
+ * clamping every chord strictly inside the intersection of its struck fingers'
+ * `keyStrikeRange(midi)` intervals. Chords marked `pinZ: true` (e.g., active
+ * sustaining-finger anchors) keep their exact solved Z unchanged.
+ *
+ * @param {Array<{time:number, wristX:number, wristZ:number, entries:Array<{midi:number}>, tips:Array<number[]>, hasBlack?:boolean, pinZ?:boolean}>} chords
+ * @param {(midi:number)=>[number,number]} keyStrikeRangeFn
+ * @returns {number[]} stabilized wrist Z per chord
+ */
+export function stabilizePhraseWristZ(chords, keyStrikeRangeFn) {
+  if (!Array.isArray(chords) || chords.length === 0) return [];
+  const n = chords.length;
+  const out = new Array(n);
+
+  // Precompute safe [minZ, maxZ] bounds for each chord from its struck fingers.
+  const minZ = new Array(n);
+  const maxZ = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = chords[i];
+    const z0 = Number.isFinite(c?.wristZ) ? c.wristZ : 0;
+    if (!c || c.pinZ || !Array.isArray(c.entries) || !Array.isArray(c.tips) || typeof keyStrikeRangeFn !== 'function') {
+      minZ[i] = z0;
+      maxZ[i] = z0;
+      continue;
+    }
+    let lo = -Infinity;
+    let hi = Infinity;
+    for (let k = 0; k < c.entries.length; k++) {
+      const tip = c.tips[k];
+      if (!tip || !Number.isFinite(tip[2])) continue;
+      const [rMin, rMax] = keyStrikeRangeFn(c.entries[k].midi);
+      // tip[2] is the solved world Z at wristZ = z0; shifting wristZ by dz shifts tip Z by dz.
+      const dzMin = (rMin - 0.35) - tip[2];
+      const dzMax = (rMax + 0.25) - tip[2];
+      if (z0 + dzMin > lo) lo = z0 + dzMin;
+      if (z0 + dzMax < hi) hi = z0 + dzMax;
+    }
+    // Always keep the original solved z0 inside the feasible interval.
+    if (lo > hi) {
+      minZ[i] = z0;
+      maxZ[i] = z0;
+    } else {
+      minZ[i] = Math.min(lo, z0);
+      maxZ[i] = Math.max(hi, z0);
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    const c = chords[i];
+    const z0 = Number.isFinite(c?.wristZ) ? c.wristZ : 0;
+    if (!c || c.pinZ || minZ[i] >= maxZ[i] - 1e-6) {
+      out[i] = z0;
+      continue;
+    }
+
+    let wSum = 1.0;
+    let zSum = z0;
+
+    // Look backward within the 250 ms phrase window.
+    for (let j = i - 1; j >= 0; j--) {
+      const nb = chords[j];
+      const dt = c.time - nb.time;
+      if (dt > WRIST_Z_LOOKAHEAD_S) break;
+      if (Math.abs((nb.wristX ?? 0) - (c.wristX ?? 0)) > WRIST_Z_MAX_X_SPAN) break;
+      const w = (1 - dt / WRIST_Z_LOOKAHEAD_S) * (nb.hasBlack ? 1.45 : 1.0);
+      wSum += w;
+      zSum += nb.wristZ * w;
+    }
+
+    // Look forward within the 250 ms phrase window.
+    for (let j = i + 1; j < n; j++) {
+      const nb = chords[j];
+      const dt = nb.time - c.time;
+      if (dt > WRIST_Z_LOOKAHEAD_S) break;
+      if (Math.abs((nb.wristX ?? 0) - (c.wristX ?? 0)) > WRIST_Z_MAX_X_SPAN) break;
+      const w = (1 - dt / WRIST_Z_LOOKAHEAD_S) * (nb.hasBlack ? 1.45 : 1.0);
+      wSum += w;
+      zSum += nb.wristZ * w;
+    }
+
+    out[i] = clamp(zSum / wSum, minZ[i], maxZ[i]);
+  }
+
+  return out;
+}
+
+function fingerCentroid(fingers) {
+  if (!fingers) return null;
+  let sum = 0;
+  let count = 0;
+  if (Array.isArray(fingers)) {
+    for (const f of fingers) {
+      const n = Number(f);
+      if (n >= 1 && n <= 5) { sum += n; count++; }
+    }
+  } else if (typeof fingers === 'object') {
+    for (const key of Object.keys(fingers)) {
+      if (!fingers[key]) continue;
+      const n = Number(key);
+      if (n >= 1 && n <= 5) { sum += n; count++; }
+    }
+  }
+  return count > 0 ? sum / count : null;
+}
+
+/**
+ * Dynamic bidirectional forearm pronation/supination roll offset (radians) for
+ * brisk alternations (Alberti bass, tremolos, broken octaves, trills, arpeggios).
+ *
+ * Uses the same sign convention as `solve.roll` in `src/handrig.js` (before
+ * multiplying by `rig.rollSign`):
+ *  - Positive (`> 0`): pronation (dips thumb side, fingers 1–2)
+ *  - Negative (`< 0`): supination (dips pinky side, fingers 4–5)
+ *
+ * Returns 0 on slow/isolated chords (`gapSeconds >= FOREARM_ROT_FAST_GAP_S`)
+ * or when `hasSustained` is true so anchored holds remain flat and stable.
+ *
+ * @param {object|number[]} fingers active finger map or array for current chord
+ * @param {object|number[]|null} prevFingers active finger map or array for previous chord
+ * @param {number} gapSeconds song-time gap since previous chord
+ * @param {boolean} hasSustained whether any finger is sustaining across this chord
+ * @returns {number} roll offset in `[-FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD]`
+ */
+export function forearmRotation(fingers, prevFingers = null, gapSeconds = Infinity, hasSustained = false) {
+  if (hasSustained || !Number.isFinite(gapSeconds) || gapSeconds <= 0 || gapSeconds >= FOREARM_ROT_FAST_GAP_S) {
+    return 0;
+  }
+  const curAvg = fingerCentroid(fingers);
+  if (curAvg == null) return 0;
+
+  // Tempo weight: strongest on fast 16th-note/tremolo passages (< 140 ms), fades to 0 at 260 ms.
+  const tempoWeight = 1 - smoothstep(0.08, FOREARM_ROT_FAST_GAP_S, gapSeconds);
+  if (tempoWeight <= 0) return 0;
+
+  // Static leverage toward thumb (+) or pinky (-) relative to middle finger (3).
+  const leverage = (3 - curAvg) / 2; // [-1, +1]
+  // Alternation impulse when rocking from pinky -> thumb (+) or thumb -> pinky (-).
+  const prevAvg = fingerCentroid(prevFingers);
+  const swing = prevAvg == null ? 0 : clamp((prevAvg - curAvg) / 3, -1, 1);
+
+  const raw = (leverage * 0.11 + swing * 0.12) * tempoWeight;
+  return clamp(raw, -FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD) || 0;
+}
