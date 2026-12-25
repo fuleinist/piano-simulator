@@ -18,8 +18,10 @@ import { keyX, isBlack } from './layout.js';
 // One shared chord window for grouping, dedup and melody marking. The
 // renderer and the measured baseline used the same window, so one constant
 // removes the mismatch.
-export const CHORD_WINDOW = 0.05; // s
-const BEAM = 10;
+export const CHORD_WINDOW = 0.025; // s
+export const DEDUP_WINDOW = 0.012; // s
+export const FAST_REPEAT_GAP_S = 0.14; // s
+const BEAM = 12;
 
 // Natural finger offsets from the wrist, in white-key widths.
 // Right hand: thumb(1) on the left, pinky(5) on the right. Left hand mirrored.
@@ -512,18 +514,21 @@ function candidates(hand, chord) {
   for (const fs of orders) {
     // RH: finger number rises with pitch. LH: finger number falls with pitch.
     let ok = true;
+    let pairStretch = 0;
     for (let i = 1; i < n; i++) {
       const gap = hand === 'R' ? fs[i] - fs[i - 1] : fs[i - 1] - fs[i];
       if (gap <= 0) { ok = false; break; }
       const interval = ns[i].midi - ns[i - 1].midi;
       const maxReach = 5 + 4 * gap;
       if (interval > maxReach) { ok = false; break; }
+      const comfy = 2 + 3 * gap;
+      if (interval > comfy) pairStretch += (interval - comfy) * 0.45;
     }
     if (!ok) continue;
     let wristX = 0;
     for (let i = 0; i < n; i++) wristX += xs[i] - fingerOffset(hand, fs[i]) * scale;
     wristX /= n;
-    let cost = 0;
+    let cost = pairStretch;
     if (scale > 1.45) cost += (scale - 1.45) * 4;
     if (scale < 0.8 && n >= 3) cost += (0.8 - scale) * 2;
     // Thumb on a black key is awkward; penalise lightly.
@@ -543,24 +548,76 @@ function candidates(hand, chord) {
   return list;
 }
 
-function transitionCost(prev, next, gap) {
+function transitionCost(hand, prev, next, gap) {
+  const safeGap = Math.max(0, Number.isFinite(gap) ? gap : 0);
   const shift = Math.abs(next.wristX - prev.wristX);
-  const urgency = 1 / (0.25 + Math.min(gap, 2));
+  const urgency = 1 / (0.25 + Math.min(safeGap, 2));
   let c = shift * 0.32 * (0.5 + urgency);
   if (shift > 9) c += (shift - 9) * 0.9;
-  // Reward keeping the same finger on the same pitch.
-  const prevMap = new Map(prev.notes.map((n, i) => [n.midi, prev.fingers[i]]));
-  for (let i = 0; i < next.notes.length; i++) {
-    const f = prevMap.get(next.notes[i].midi);
-    if (f === next.fingers[i]) c -= 0.5;
+
+  const prevMidiToFinger = new Map();
+  const prevFingerToMidi = new Map();
+  for (let i = 0; i < prev.notes.length; i++) {
+    prevMidiToFinger.set(prev.notes[i].midi, prev.fingers[i]);
+    prevFingerToMidi.set(prev.fingers[i], prev.notes[i].midi);
   }
-  // Penalise repeating one finger across different nearby pitches.
-  const used = new Map();
+
+  const singleToSingle = prev.notes.length === 1 && next.notes.length === 1;
+  const fastRepeat = singleToSingle && safeGap < FAST_REPEAT_GAP_S;
+
   for (let i = 0; i < next.notes.length; i++) {
+    const midi = next.notes[i].midi;
     const f = next.fingers[i];
-    if (used.has(f)) c += 0.8;
-    used.set(f, true);
+    const prevFForMidi = prevMidiToFinger.get(midi);
+    if (prevFForMidi !== undefined) {
+      if (fastRepeat) {
+        // On rapid single-note repeats, rotate fingers (e.g. 3-2-1) instead of
+        // jackhammering one finger on the same key.
+        if (f === prevFForMidi) {
+          c += 1.8 * (1 + (FAST_REPEAT_GAP_S - safeGap) / FAST_REPEAT_GAP_S);
+        } else if (Math.abs(f - prevFForMidi) <= 2) {
+          c -= 0.45;
+        }
+      } else if (f === prevFForMidi) {
+        c -= 0.5;
+      }
+    } else if (prevFingerToMidi.has(f)) {
+      // Penalise reusing the same finger across different pitches, strongest in fast passages.
+      const pitchJump = Math.abs(midi - prevFingerToMidi.get(f));
+      const speedWeight = safeGap < 0.35 ? (0.4 + 0.14 / Math.max(safeGap, 0.04)) : 0.25;
+      c += (1.0 + Math.min(pitchJump, 7) * 0.15) * speedWeight;
+    }
   }
+
+  // Biomechanical scale/arpeggio crossing model for sequential single notes.
+  if (singleToSingle) {
+    const prevMidi = prev.notes[0].midi;
+    const nextMidi = next.notes[0].midi;
+    const prevF = prev.fingers[0];
+    const nextF = next.fingers[0];
+    const pitchDelta = nextMidi - prevMidi;
+    if (pitchDelta !== 0 && nextF !== prevF) {
+      const anatDir = hand === 'R' ? (nextF - prevF) : (prevF - nextF);
+      const absPitch = Math.abs(pitchDelta);
+      const absFinger = Math.abs(nextF - prevF);
+      if (Math.sign(anatDir) === Math.sign(pitchDelta)) {
+        // Natural non-crossing stepwise/small-interval motion.
+        if (absPitch <= 4 && absFinger <= 2) c -= 0.25;
+      } else if (prevF === 1 || nextF === 1) {
+        // Thumb-under / finger-over crossing.
+        const other = prevF === 1 ? nextF : prevF;
+        if (other === 3 || other === 4) c += 0.35;
+        else if (other === 2) c += 0.75;
+        else c += 2.4; // 5 <-> 1 crossing is awkward
+        if (nextF === 1 && isBlack(nextMidi)) c += 2.2;
+        if (prevF === 1 && isBlack(prevMidi)) c += 1.4;
+      } else {
+        // Non-thumb crossing (e.g. 3 over 4) is awkward in fast passages.
+        c += 2.6;
+      }
+    }
+  }
+
   return c;
 }
 
@@ -576,7 +633,7 @@ function assignHand(hand, notes) {
       for (const c of cands) {
         next.push({
           ...c,
-          total: b.total + c.cost + transitionCost(b, c, gap),
+          total: b.total + c.cost + transitionCost(hand, b, c, gap),
           path: [...b.path, c],
         });
       }
@@ -597,11 +654,24 @@ function assignHand(hand, notes) {
 
 // --- Public API ----------------------------------------------------------
 // Merge duplicate pitches at the same onset (doubled tracks press one key).
+// Cross-track duplicates merge within CHORD_WINDOW; same-track notes only merge
+// within DEDUP_WINDOW so intentional rapid repeated notes are preserved.
 function dedup(notes) {
   const sorted = [...notes].sort((a, b) => a.time - b.time || a.midi - b.midi);
   const kept = [];
   for (const n of sorted) {
-    const dup = kept.find((k) => k.midi === n.midi && Math.abs(k.time - n.time) <= CHORD_WINDOW);
+    let dup = null;
+    for (let i = kept.length - 1; i >= 0; i--) {
+      const k = kept[i];
+      const dt = n.time - k.time;
+      if (dt > CHORD_WINDOW) break;
+      if (k.midi !== n.midi) continue;
+      const limit = k.track !== n.track ? CHORD_WINDOW : DEDUP_WINDOW;
+      if (dt <= limit) {
+        dup = k;
+        break;
+      }
+    }
     if (dup) {
       dup.duration = Math.max(dup.duration, n.duration);
       dup.velocity = Math.max(dup.velocity, n.velocity);

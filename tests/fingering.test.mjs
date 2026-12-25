@@ -319,3 +319,60 @@ test('wide-chord splitting follows recent hand positions instead of pulling to m
     [[67, 'L'], [71, 'L'], [83, 'R'], [87, 'R']],
   );
 });
+
+// --- Fast-passage fingering, crossings, and rapid repeats (Phase 1) -----
+
+test('fast stepwise run never reuses the same finger across consecutive different pitches', () => {
+  const midis = [60, 62, 64, 65, 67, 69, 71, 72];
+  const notes = midis.map((midi, i) => note({
+    midi, time: i * 0.07, duration: 0.06, track: 0, trackName: 'Piano right',
+  }));
+  const out = assignFingering(notes);
+  assert.equal(out.length, midis.length);
+  for (let i = 1; i < out.length; i++) {
+    assert.notEqual(
+      out[i].finger,
+      out[i - 1].finger,
+      `step ${i} (${out[i - 1].midi} -> ${out[i].midi}) should not reuse finger ${out[i].finger}`,
+    );
+  }
+});
+
+test('rapid single-note repeats rotate fingers instead of repeating one finger', () => {
+  const notes = Array.from({ length: 6 }, (_, i) => note({
+    midi: 72, time: i * 0.08, duration: 0.05, track: 0, trackName: 'Piano right',
+  }));
+  const out = assignFingering(notes);
+  assert.equal(out.length, 6, 'rapid repeats 80 ms apart are preserved');
+  for (let i = 1; i < out.length; i++) {
+    assert.notEqual(
+      out[i].finger,
+      out[i - 1].finger,
+      `fast repeat ${i} should alternate fingers rather than repeating ${out[i].finger}`,
+    );
+  }
+});
+
+test('same-track rapid repeated notes 30 ms apart are not dropped by dedup', () => {
+  const notes = [
+    note({ midi: 67, time: 0.00, duration: 0.025, track: 0, trackName: 'Piano right' }),
+    note({ midi: 67, time: 0.03, duration: 0.025, track: 0, trackName: 'Piano right' }),
+    note({ midi: 67, time: 0.06, duration: 0.025, track: 0, trackName: 'Piano right' }),
+  ];
+  const out = assignFingering(notes);
+  assert.equal(out.length, 3, 'same-track 30 ms repeats survive dedup');
+});
+
+test('ascending fast C-major scale uses thumb-under crossing instead of non-thumb crossing', () => {
+  const midis = [60, 62, 64, 65, 67, 69, 71, 72];
+  const notes = midis.map((midi, i) => note({
+    midi, time: i * 0.08, duration: 0.07, track: 0, trackName: 'Piano right',
+  }));
+  const out = assignFingering(notes);
+  // Every crossing in an ascending RH scale should involve the thumb (1), not e.g. 3 over 4.
+  for (let i = 1; i < out.length; i++) {
+    if (out[i].finger < out[i - 1].finger) {
+      assert.equal(out[i].finger, 1, `ascending RH crossing at index ${i} should tuck the thumb under`);
+    }
+  }
+});
