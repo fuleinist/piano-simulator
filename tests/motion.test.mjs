@@ -882,3 +882,49 @@ test('Phase 2: RiggedHand lands within < 1 mm on 80 ms leaps and rebounds on 80 
     assert.ok(maxErrUnits < 0.06, `speed=${speed}x wrist arrival error < 1 mm (got ${(maxErrUnits * 17.03).toFixed(2)} mm)`);
   }
 });
+
+test('Phase 4: RiggedHand forearm roll damps note-rate alternation and keeps slow rocking', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const bonesByName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    bonesByName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = bonesByName.get(j.name);
+    if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+    else root.add(b);
+  }
+
+  // Alternating thumb/pinky octave at 90 ms spacing: the raw roll target flips
+  // sign every note, so an unfiltered blend rocks the wrist at the note rate.
+  const raw = [];
+  for (let i = 0; i < 10; i++) {
+    const t = 0.2 + i * 0.09;
+    raw.push({ midi: i % 2 ? 72 : 60, time: t, duration: 0.08, end: t + 0.08, velocity: 0.8, track: 0 });
+  }
+  const notes = assignFingering(raw);
+  const hand = new RiggedHand('R', { scene: root });
+  hand.load(notes, 'R');
+  hand.seek(0.1);
+
+  const dt = 1 / 60;
+  let prev = hand.roll;
+  let maxRoll = 0;
+  let maxRate = 0;
+  for (let t = 0.1; t < 1.1; t += dt) {
+    hand.update(t, dt);
+    maxRoll = Math.max(maxRoll, Math.abs(hand.roll));
+    maxRate = Math.max(maxRate, Math.abs(hand.roll - prev) / dt);
+    prev = hand.roll;
+  }
+
+  assert.ok(Number.isFinite(maxRoll) && Number.isFinite(maxRate), 'roll stays finite');
+  assert.ok(maxRoll * 180 / Math.PI > 1.0, `forearm roll still rocks on alternation (${(maxRoll * 180 / Math.PI).toFixed(2)} deg)`);
+  assert.ok(maxRoll * 180 / Math.PI < 8.0, `roll amplitude damped (${(maxRoll * 180 / Math.PI).toFixed(2)} deg)`);
+  assert.ok(maxRate * 180 / Math.PI < 60, `roll rate damped (${(maxRate * 180 / Math.PI).toFixed(1)} deg/s)`);
+});

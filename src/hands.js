@@ -31,7 +31,7 @@ import {
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
   SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
   shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
-  stabilizePhraseWristZ, forearmRotation,
+  stabilizePhraseWristZ, forearmRotation, smoothForearmRoll, FOREARM_ROLL_OMEGA,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -465,6 +465,8 @@ export class RiggedHand {
     this._idleHoverY = 0;
     this._idleHoverVy = 0;
     this.roll = 0;
+    this._rollPos = 0;
+    this._rollVel = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
 
@@ -674,6 +676,8 @@ export class RiggedHand {
       });
 
       const stableZ = stabilizePhraseWristZ(zDescriptors, keyStrikeRange);
+      const rawRoll = new Array(this.chords.length);
+      const rollTimes = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
         const c = this.chords[i];
         const prev = i > 0 ? this.chords[i - 1] : null;
@@ -688,7 +692,15 @@ export class RiggedHand {
           }
         }
         const gap = prev ? (c.time - prev.time) : Infinity;
-        c.forearmRoll = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, zDescriptors[i].pinZ);
+        rawRoll[i] = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, zDescriptors[i].pinZ);
+        rollTimes[i] = c.time;
+      }
+      // Phase 4: filter the per-chord roll targets in song time so note-rate
+      // alternations do not rock the wrist at the note rate.
+      const stableRoll = smoothForearmRoll(rawRoll, rollTimes);
+      for (let i = 0; i < this.chords.length; i++) {
+        const c = this.chords[i];
+        c.forearmRoll = stableRoll[i];
         c.totalRoll = Math.max(-0.36, Math.min(0.36, (c.solve.roll || 0) + c.forearmRoll));
       }
     }
@@ -939,7 +951,18 @@ export class RiggedHand {
     );
     const rollFrom = tr.from.totalRoll ?? (tr.from.solve.roll || 0);
     const rollTo = tr.to.totalRoll ?? (tr.to.solve.roll || 0);
-    this.roll = rollFrom + (rollTo - rollFrom) * eased;
+    const targetRoll = rollFrom + (rollTo - rollFrom) * eased;
+    // Phase 4: let the forearm roll follow its phrase-smoothed target with
+    // inertia instead of snapping to it, so the wrist rocks organically.
+    if (dt > 0) {
+      const [rp, rv] = stepCriticallyDamped(this._rollPos, this._rollVel, targetRoll, dt, FOREARM_ROLL_OMEGA);
+      this._rollPos = rp;
+      this._rollVel = rv;
+    } else {
+      this._rollPos = targetRoll;
+      this._rollVel = 0;
+    }
+    this.roll = this._rollPos;
 
     const yawFrom = tr.from.wristYaw || 0;
     const yawTo = tr.to.wristYaw || 0;
