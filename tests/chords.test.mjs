@@ -10,40 +10,40 @@ const note = (over) => ({
   midi: 60, time: 0, duration: 0.5, hand: 'R', finger: 3, wristX: 0, ...over,
 });
 
-test('the shared chord window is 0.05 s', () => {
-  assert.equal(CHORD_WINDOW, 0.05);
+test('the shared chord window is 0.025 s', () => {
+  assert.equal(CHORD_WINDOW, 0.025);
 });
 
-test('notes 0.047 s apart group into one chord', () => {
+test('notes 0.022 s apart group into one chord', () => {
   const notes = [
     note({ midi: 60, time: 0, finger: 1 }),
-    note({ midi: 64, time: 0.047, finger: 3 }),
+    note({ midi: 64, time: 0.022, finger: 3 }),
   ];
   const chords = buildChords(notes, 'R');
-  assert.equal(chords.length, 1, 'a 47 ms gap stays inside the window');
+  assert.equal(chords.length, 1, 'a 22 ms gap stays inside the window');
   assert.equal(chords[0].time, 0);
   assert.equal(Object.keys(chords[0].fingers).length, 2);
   assert.equal(chords[0].fingers[1].midi, 60);
   assert.equal(chords[0].fingers[3].midi, 64);
 });
 
-test('notes exactly 0.05 s apart still group into one chord', () => {
+test('notes exactly 0.025 s apart still group into one chord', () => {
   const notes = [
     note({ midi: 60, time: 0, finger: 1 }),
-    note({ midi: 64, time: 0.05, finger: 3 }),
+    note({ midi: 64, time: 0.025, finger: 3 }),
   ];
   assert.equal(buildChords(notes, 'R').length, 1, 'the window edge is inclusive');
 });
 
-test('notes 0.051 s apart split into two chords', () => {
+test('notes 0.026 s apart split into two chords', () => {
   const notes = [
     note({ midi: 60, time: 0, finger: 1 }),
-    note({ midi: 64, time: 0.051, finger: 3 }),
+    note({ midi: 64, time: 0.026, finger: 3 }),
   ];
   const chords = buildChords(notes, 'R');
-  assert.equal(chords.length, 2, 'a 51 ms gap exceeds the window');
+  assert.equal(chords.length, 2, 'a 26 ms gap exceeds the window');
   assert.equal(chords[0].time, 0);
-  assert.equal(chords[1].time, 0.051);
+  assert.equal(chords[1].time, 0.026);
 });
 
 test('different hands never share a chord', () => {
@@ -77,7 +77,7 @@ test('a chord keeps every field the renderer reads', () => {
 test('unsorted notes still group by time', () => {
   // The input order must not decide the grouping: buildChords sorts first.
   const notes = [
-    note({ midi: 64, time: 0.04, finger: 3 }),
+    note({ midi: 64, time: 0.02, finger: 3 }),
     note({ midi: 72, time: 0.3, finger: 5 }),
     note({ midi: 60, time: 0, finger: 1 }),
   ];
