@@ -364,7 +364,7 @@ export class Player {
     }
     this._seen = time;
     this.bars.update(time);
-    this.hands.update(time, dt);
+    this.hands.update(time, this.playing ? dt * this.speed : dt);
     this.pump();
   }
 
