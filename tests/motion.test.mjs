@@ -19,6 +19,7 @@ import {
   keyDipDepth, wristPressOffset,
   velocityStrikeScale, isFingerSustaining, isChordSustaining,
   chordSustainEnd, transitionProgress, solveFingerAnchor, anchorReachWeight,
+  chordWaypointVelocity, sampleWristHermite, fingerStrikeEnvelope,
 } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import {
@@ -755,4 +756,129 @@ test('organic wrist spring carries momentum across consecutive chords with smoot
   assert.ok(minMidRunSpeed > 1.0, `wrist maintains continuous lateral flow across ascending run (min |vx|=${minMidRunSpeed.toFixed(2)} u/s)`);
   assert.ok(maxTiltMag > 0.04, `wrist banks visibly during lateral travel (max tilt=${maxTiltMag.toFixed(3)} rad)`);
   assert.ok(maxTiltStep < 0.06, `wrist banking changes smoothly without binary snaps (max step=${maxTiltStep.toFixed(4)} rad/frame)`);
+});
+
+test('Phase 2: chordWaypointVelocity and sampleWristHermite carry momentum with 0 mm onset lag and no overshoot', () => {
+  const c0 = { time: 0.0, wrist: [0, 2, 0] };
+  const c1 = { time: 0.12, wrist: [4, 2, 0] };
+  const c2 = { time: 0.24, wrist: [8, 2, 0] };
+  const cRev = { time: 0.36, wrist: [4, 2, 0] };
+  const cRest = { time: 1.50, wrist: [12, 2, 0] };
+
+  // Same-direction brisk passage carries positive X velocity through c1.
+  const vMid = chordWaypointVelocity(c0, c1, c2);
+  assert.ok(vMid[0] > 10, `same-direction brisk run carries through velocity (vx=${vMid[0].toFixed(2)})`);
+
+  // Direction reversal at c2 zeroes X carry-through so the wrist never overshoots.
+  const vRev = chordWaypointVelocity(c1, c2, cRev);
+  assert.equal(vRev[0], 0, 'direction reversal zeroes waypoint velocity');
+
+  // Long rest zeroes carry-through velocity.
+  const vRest = chordWaypointVelocity(c1, c2, cRest);
+  assert.equal(vRest[0], 0, 'long rest zeroes waypoint velocity');
+
+  // Hermite spline lands exactly on both endpoints and stays strictly monotone in X.
+  const pos = [0, 0, 0];
+  const vel = [0, 0, 0];
+  const v0 = [0, 0, 0];
+  sampleWristHermite(c0.wrist, c1.wrist, v0, vMid, 0, 0.12, pos, vel);
+  assert.ok(Math.hypot(pos[0] - c0.wrist[0], pos[1] - c0.wrist[1], pos[2] - c0.wrist[2]) < 1e-9, 's=0 exact');
+
+  sampleWristHermite(c0.wrist, c1.wrist, v0, vMid, 1, 0.12, pos, vel);
+  assert.ok(Math.hypot(pos[0] - c1.wrist[0], pos[1] - c1.wrist[1], pos[2] - c1.wrist[2]) < 1e-9, 's=1 exact (0 mm arrival lag)');
+
+  let prevX = -Infinity;
+  for (let i = 0; i <= 20; i++) {
+    const s = i / 20;
+    sampleWristHermite(c0.wrist, c1.wrist, v0, vMid, s, 0.12, pos, vel);
+    assert.ok(pos[0] >= prevX - 1e-9, `Hermite X is monotone at s=${s} (${pos[0]} < ${prevX})`);
+    assert.ok(pos[0] >= c0.wrist[0] - 1e-9 && pos[0] <= c1.wrist[0] + 1e-9, `Hermite X stays bounded without overshoot at s=${s}`);
+    prevX = pos[0];
+  }
+});
+
+test('Phase 2: wristArcHeight suppresses vertical hopping on small in-position shifts (< 1.1 keys) while preserving leap arcs', () => {
+  assert.equal(wristArcHeight(0.5, 0.5, 0.08), 0, 'half-key shift has zero vertical hop');
+  assert.equal(wristArcHeight(1.0, 0.5, 0.08), 0, 'one-key shift has zero vertical hop');
+  const midRamp = wristArcHeight(1.65, 0.5, 0.08);
+  const fullLeap = wristArcHeight(3.5, 0.5, 0.08);
+  assert.ok(midRamp > 0 && midRamp < fullLeap, `mid-range shift ramps smoothly (${midRamp.toFixed(3)} < ${fullLeap.toFixed(3)})`);
+  assert.ok(fullLeap > 0.25 && fullLeap <= MAX_TRAVEL_ARC, `leap preserves visible arc (${fullLeap.toFixed(3)})`);
+});
+
+test('Phase 2: fingerStrikeEnvelope reaches full strike at onset, pre-lifts briefly, and rebounds cleanly on 75 ms repeats', () => {
+  // Full strike at onset (zero attack lag).
+  const atOnset = fingerStrikeEnvelope(1.0, 1.08, 1.075, 1.0, false);
+  assert.equal(atOnset.weight, 1, 'finger is fully down at noteTime');
+  assert.equal(atOnset.preLift, 0, 'no pre-lift at strike onset');
+
+  // Anticipatory pre-lift before downstroke (suppressed if sustaining previous note).
+  const beforeStrike = fingerStrikeEnvelope(1.0, 1.2, Infinity, 0.94, false);
+  assert.ok(beforeStrike.preLift > 0 && beforeStrike.weight === 0, `brief pre-lift before downstroke (preLift=${beforeStrike.preLift.toFixed(3)})`);
+  const beforeSustained = fingerStrikeEnvelope(1.0, 1.2, Infinity, 0.94, true);
+  assert.equal(beforeSustained.preLift, 0, 'sustaining finger suppresses anticipatory pre-lift');
+
+  // Rapid 75 ms same-finger repeat with overlapping MIDI duration (end > nextNoteTime):
+  // finger must rebound completely to weight === 0 before the next downstroke.
+  let minWeight = Infinity;
+  for (let i = 1; i < 15; i++) {
+    const t = 1.0 + (0.075 * i) / 15;
+    const env = fingerStrikeEnvelope(1.0, 1.12, 1.075, t, false);
+    if (env.weight < minWeight) minWeight = env.weight;
+  }
+  assert.equal(minWeight, 0, `75 ms repeat fully rebounds before restrike (minWeight=${minWeight})`);
+});
+
+test('Phase 2: RiggedHand lands within < 1 mm on 80 ms leaps and rebounds on 80 ms repeats at 1x and 2x speed', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const makeRig = () => {
+    const root = new THREE.Group();
+    const bonesByName = new Map();
+    for (const j of fixture.joints) {
+      const b = new THREE.Bone();
+      b.name = j.name;
+      b.position.fromArray(j.translation);
+      b.quaternion.fromArray(j.rotation);
+      bonesByName.set(j.name, b);
+    }
+    for (const j of fixture.joints) {
+      const b = bonesByName.get(j.name);
+      if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+      else root.add(b);
+    }
+    return root;
+  };
+
+  // Fast alternating leaps + repeated notes at 80 ms spacing.
+  const midis = [60, 60, 72, 72, 64, 76, 67, 79];
+  const fastNotes = midis.map((midi, i) => ({
+    midi,
+    time: 0.2 + i * 0.08,
+    duration: 0.09,
+    end: 0.2 + i * 0.08 + 0.09,
+    velocity: 0.85,
+    hand: 'R',
+    finger: 2,
+  }));
+
+  for (const speed of [1.0, 2.0]) {
+    const hand = new RiggedHand('R', { scene: makeRig() });
+    hand.load(fastNotes, 'R');
+    hand.seek(0);
+
+    const frameDt = (1 / 60) * speed;
+    let maxErrUnits = 0;
+
+    for (const chord of hand.chords) {
+      const tPre = Math.max(0, chord.time - frameDt);
+      hand.update(tPre, frameDt);
+      hand.update(chord.time, Math.max(1e-4, chord.time - tPre));
+      const err = Math.hypot(hand.pos.x - chord.wrist.x, hand.pos.z - chord.wrist.z);
+      assert.ok(Number.isFinite(err), 'wrist error must be finite');
+      if (err > maxErrUnits) maxErrUnits = err;
+    }
+
+    // 0.06 scene units ~= 1 mm (1.38 u = 23.5 mm white key pitch).
+    assert.ok(maxErrUnits < 0.06, `speed=${speed}x wrist arrival error < 1 mm (got ${(maxErrUnits * 17.03).toFixed(2)} mm)`);
+  }
 });

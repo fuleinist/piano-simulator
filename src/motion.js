@@ -149,14 +149,20 @@ export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_
  * Zero at both endpoints (s = 0 and s = 1) so strike contact is untouched,
  * while keeping a breathing floor on brisk passages so hands never glide flat.
  */
+/** Distance (white keys) below which in-position shifts suppress vertical hopping. */
+export const ARC_MIN_DIST_KEYS = 1.1;
+export const ARC_FULL_DIST_KEYS = 2.2;
+
 export function wristArcHeight(distanceKeys, s, leadSeconds = null) {
   const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 0));
   if (u <= 0 || u >= 1) return 0;
   const dist = Number.isFinite(distanceKeys) ? Math.max(0, distanceKeys) : 0;
+  const distScale = smoothstep(ARC_MIN_DIST_KEYS, ARC_FULL_DIST_KEYS, dist);
+  if (distScale <= 0) return 0;
   const timeScale = leadSeconds == null
     ? 1
     : 0.45 + 0.55 * smoothstep(0.05, 0.18, Number.isFinite(leadSeconds) ? leadSeconds : 0);
-  return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY) * timeScale;
+  return Math.sin(Math.PI * u) * Math.min(MAX_TRAVEL_ARC, dist * TRAVEL_ARC_PER_KEY) * distScale * timeScale;
 }
 
 /**
@@ -365,4 +371,200 @@ export function anchorReachWeight(error, fullError = ANCHOR_ERROR_FULL, maxError
   if (!(span > 0)) return 0;
   const u = (maxError - error) / span;
   return u * u * (3 - 2 * u);
+}
+
+/** Subtle upward extension (radians) during anticipatory pre-strike finger cocking. */
+export const PRELIFT_CURLS = Object.freeze({
+  1: Object.freeze([-0.05, -0.04]),
+  2: Object.freeze([-0.14, -0.10, -0.04]),
+  3: Object.freeze([-0.14, -0.10, -0.04]),
+  4: Object.freeze([-0.13, -0.09, -0.04]),
+  5: Object.freeze([-0.12, -0.08, -0.04]),
+});
+
+/** Maximum lateral/depth carry-through tangent speed (white keys / s). */
+export const MAX_WAYPOINT_SPEED = 42;
+
+function axisCoord(p, idx) {
+  return Array.isArray(p) ? p[idx] : (idx === 0 ? p.x : idx === 1 ? p.y : p.z);
+}
+
+/**
+ * Compute monotone carry-through wrist velocity `[vx, vy, vz]` at chord `cur`
+ * given optional neighbours `prev` and `next` (`{ time, wrist }`). Preserves
+ * continuous lateral flow across rapid same-direction runs (scales, arpeggios,
+ * ascending leaps) while returning 0 on direction reversals or long rests so
+ * Hermite interpolation never overshoots.
+ */
+export function chordWaypointVelocity(prev, cur, next) {
+  if (!prev || !cur || !next || !prev.wrist || !cur.wrist || !next.wrist) {
+    return [0, 0, 0];
+  }
+  const dtPrev = cur.time - prev.time;
+  const dtNext = next.time - cur.time;
+  if (!(dtPrev > 1e-4) || !(dtNext > 1e-4)) return [0, 0, 0];
+
+  const flowWeight = (1 - smoothstep(0.12, 0.48, Math.max(dtPrev, dtNext))) * 0.65;
+  if (flowWeight <= 0) return [0, 0, 0];
+
+  const out = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const dPrev = axisCoord(cur.wrist, i) - axisCoord(prev.wrist, i);
+    const dNext = axisCoord(next.wrist, i) - axisCoord(cur.wrist, i);
+    // Only carry momentum when both segments travel in the same direction.
+    if (dPrev * dNext <= 0) continue;
+    const sPrev = dPrev / dtPrev;
+    const sNext = dNext / dtNext;
+    // Harmonic mean (Fritsch-Carlson) prevents overshoot across uneven gaps.
+    const raw = (2 * sPrev * sNext) / (sPrev + sNext);
+    const v = raw * flowWeight;
+    out[i] = Math.max(-MAX_WAYPOINT_SPEED, Math.min(MAX_WAYPOINT_SPEED, v));
+  }
+  return out;
+}
+
+/**
+ * Velocity-continuous cubic Hermite wrist sample in song time with optional
+ * travel arc. Lands with 0.0 mm lag at `s = 1` regardless of tempo or playback
+ * speed while preserving organic carry-through velocity across consecutive
+ * chords. Writes into optional `outPos` and `outVel` arrays to avoid hot-path
+ * allocations.
+ */
+export function sampleWristHermite(
+  fromWrist,
+  toWrist,
+  vFrom = null,
+  vTo = null,
+  s = 1,
+  leadSeconds = 0,
+  outPos = [0, 0, 0],
+  outVel = [0, 0, 0],
+) {
+  const u = Math.min(1, Math.max(0, Number.isFinite(s) ? s : 1));
+  const lead = Number.isFinite(leadSeconds) && leadSeconds > 1e-4 ? leadSeconds : 0;
+
+  const fx = axisCoord(fromWrist, 0);
+  const fy = axisCoord(fromWrist, 1);
+  const fz = axisCoord(fromWrist, 2);
+  const tx = axisCoord(toWrist, 0);
+  const ty = axisCoord(toWrist, 1);
+  const tz = axisCoord(toWrist, 2);
+
+  if (lead <= 0 || u <= 0 || u >= 1) {
+    const atEnd = u >= 1 || lead <= 0;
+    outPos[0] = atEnd ? tx : fx;
+    outPos[1] = atEnd ? ty : fy;
+    outPos[2] = atEnd ? tz : fz;
+    const v = atEnd ? vTo : vFrom;
+    outVel[0] = v ? (v[0] || 0) : 0;
+    outVel[1] = v ? (v[1] || 0) : 0;
+    outVel[2] = v ? (v[2] || 0) : 0;
+    return { pos: outPos, vel: outVel };
+  }
+
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1;
+  const h10 = u3 - 2 * u2 + u;
+  const h01 = -2 * u3 + 3 * u2;
+  const h11 = u3 - u2;
+
+  const dh00 = 6 * u2 - 6 * u;
+  const dh10 = 3 * u2 - 4 * u + 1;
+  const dh01 = -6 * u2 + 6 * u;
+  const dh11 = 3 * u2 - 2 * u;
+
+  const p0 = [fx, fy, fz];
+  const p1 = [tx, ty, tz];
+  for (let i = 0; i < 3; i++) {
+    const delta = p1[i] - p0[i];
+    let m0 = (vFrom ? (vFrom[i] || 0) : 0) * lead;
+    let m1 = (vTo ? (vTo[i] || 0) : 0) * lead;
+    // Fritsch-Carlson monotonicity clamp: guarantees zero overshoot past [p0, p1].
+    if (Math.abs(delta) < 1e-9) {
+      m0 = 0;
+      m1 = 0;
+    } else {
+      const sign = Math.sign(delta);
+      const maxM = Math.abs(delta) * 2.5;
+      m0 = (m0 * sign > 0) ? sign * Math.min(Math.abs(m0), maxM) : 0;
+      m1 = (m1 * sign > 0) ? sign * Math.min(Math.abs(m1), maxM) : 0;
+    }
+    outPos[i] = h00 * p0[i] + h10 * m0 + h01 * p1[i] + h11 * m1;
+    outVel[i] = (dh00 * p0[i] + dh10 * m0 + dh01 * p1[i] + dh11 * m1) / lead;
+  }
+
+  const dist = Math.hypot(tx - fx, ty - fy, tz - fz);
+  const arc = wristArcHeight(dist, u, lead);
+  if (arc > 0) {
+    outPos[1] += arc;
+    // Approximate d(arc)/dt for vertical velocity continuity.
+    const arcPeak = arc / Math.max(1e-6, Math.sin(Math.PI * u));
+    outVel[1] += (Math.PI * Math.cos(Math.PI * u) * arcPeak) / lead;
+  }
+  return { pos: outPos, vel: outVel };
+}
+
+/**
+ * Ballistic, gap-clamped finger strike/release envelope in song time.
+ *
+ * Returns `{ weight, preLift }` in `[0, 1]`:
+ *  - `weight = 1` right at `noteTime` (crisp 15–25 ms downstroke, never lagging
+ *    on fast passages), holds for `noteEnd` clamped against `nextNoteTime` so
+ *    rapid repeated notes (< 90 ms) always rebound to 0 before re-striking.
+ *  - `preLift` peaks briefly before the attack downstroke to cock the finger.
+ */
+export function fingerStrikeEnvelope(
+  noteTime,
+  noteEnd,
+  nextNoteTime = Infinity,
+  t = 0,
+  isSustainingPrev = false,
+) {
+  if (!Number.isFinite(noteTime) || !Number.isFinite(t)) {
+    return { weight: 0, preLift: 0 };
+  }
+  const nextGap = Number.isFinite(nextNoteTime) && nextNoteTime > noteTime
+    ? nextNoteTime - noteTime
+    : Infinity;
+  const attackS = Math.min(0.024, Math.max(0.010, nextGap * 0.25));
+  const releaseS = Math.min(0.042, Math.max(0.012, nextGap * 0.26));
+  const minHold = Math.min(0.052, nextGap * 0.36);
+
+  const rawEnd = Number.isFinite(noteEnd) ? noteEnd - 0.012 : noteTime + minHold;
+  const maxHoldEnd = Number.isFinite(nextNoteTime)
+    ? nextNoteTime - attackS - releaseS
+    : Infinity;
+  const holdEnd = Math.max(noteTime + 0.004, Math.min(Math.max(rawEnd, noteTime + minHold), maxHoldEnd));
+  const releaseEnd = holdEnd + releaseS;
+
+  // Anticipatory pre-lift (finger cocking) just before the downstroke.
+  let preLift = 0;
+  if (!isSustainingPrev) {
+    const liftDur = Math.min(0.045, Math.max(0.014, nextGap * 0.28));
+    const liftStart = noteTime - attackS - liftDur;
+    const liftEnd = noteTime - attackS * 0.35;
+    if (t > liftStart && t < liftEnd) {
+      const u = (t - liftStart) / (liftEnd - liftStart);
+      preLift = Math.sin(Math.PI * u);
+    }
+  }
+
+  // Ballistic downstroke -> hold -> rebound release.
+  const attackStart = noteTime - attackS;
+  if (t <= attackStart || t >= releaseEnd) {
+    return { weight: 0, preLift };
+  }
+  if (t < noteTime) {
+    const u = (t - attackStart) / attackS;
+    // Fast cubic ease-out into keybed impact.
+    const w = 1 - (1 - u) * (1 - u) * (1 - u);
+    return { weight: w, preLift };
+  }
+  if (t <= holdEnd) {
+    return { weight: 1, preLift: 0 };
+  }
+  const u = (t - holdEnd) / Math.max(1e-6, releaseS);
+  const w = 1 - easeInOut(u);
+  return { weight: w, preLift: 0 };
 }
