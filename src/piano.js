@@ -1,4 +1,4 @@
-// Procedural 3D piano builder supporting Concert Grand and Upright bodies,
+// Procedural 3D piano builder supporting Concert Grand, Upright, and Keys-only modes,
 // selectable realistic finishes & custom body colour, live opacity control,
 // realistic white/black key profiles, live-animated hammers, and 3-pedal hardware.
 //
@@ -136,13 +136,26 @@ export class Piano {
     this._body = null;
   }
 
+  _syncKeybedVisibility() {
+    if (!this._keybedGroup) return;
+    const showCase = this._model !== 'keys';
+    const children = this._keybedGroup.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      child.visible = showCase || child.name === 'piano:keybedWell';
+    }
+  }
+
   _mountBody(model) {
     this._disposeBody();
-    const built = model === 'upright'
-      ? buildUprightBody(this._materials)
-      : buildGrandBody(this._materials);
-    this._body = built;
-    this.group.add(built.group);
+    if (model === 'grand' || model === 'upright') {
+      const built = model === 'upright'
+        ? buildUprightBody(this._materials)
+        : buildGrandBody(this._materials);
+      this._body = built;
+      this.group.add(built.group);
+    }
+    this._syncKeybedVisibility();
     this._syncPedalPivots();
     this._syncHammers();
     this._syncShadowCast();
@@ -237,10 +250,12 @@ export class Piano {
     if (this._opacityVal) this._opacityVal.textContent = formatOpacityPercent(this._opacity);
   }
 
-  /** Switch live between `'grand'` and `'upright'` bodies, disposing replaced geometry. */
+  /** Switch live between `'grand'`, `'upright'`, and `'keys'` (keyboard-only), disposing replaced body geometry. */
   setModel(model) {
     if (this._disposed || !isValidPianoModel(model)) return this._model;
-    if (model === this._model && this._body) return this._model;
+    if (model === this._model && (model === 'keys' ? !this._body : Boolean(this._body))) {
+      return this._model;
+    }
     this._model = model;
     this._mountBody(model);
     return this._model;
