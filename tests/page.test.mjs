@@ -454,7 +454,7 @@ test('the key labels have a toggle, a key to hide them, and a frame update', () 
 
 test('the piano section has model buttons, finish swatches, custom colour picker, G shortcut, and live pedals', () => {
   const models = [...html.matchAll(/<button\b[^>]*\bdata-piano-model="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  assert.deepEqual(models, ['grand', 'upright'], 'index.html needs grand and upright model buttons');
+  assert.deepEqual(models, ['grand', 'upright', 'keys'], 'index.html needs grand, upright, and keys model buttons');
   for (const m of html.matchAll(/<button\b[^>]*\bdata-piano-model="[^"]+"[^>]*>/g)) {
     assert.ok(['true', 'false'].includes(attr(m[0], 'aria-pressed')), 'every model button must announce aria-pressed');
   }
