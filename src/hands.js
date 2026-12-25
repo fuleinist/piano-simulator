@@ -20,8 +20,9 @@ import {
 } from './handrig.js';
 import {
   travelLead, easeInOut, blendPose,
-  ANCHOR_ERROR_MAX, WRIST_SPRING_OMEGA,
-  wristArcHeight, sampleWristPosition, stepCriticallyDamped,
+  ANCHOR_ERROR_MAX, WRIST_SPRING_OMEGA, PRELIFT_CURLS,
+  wristArcHeight, sampleWristPosition, sampleWristHermite, chordWaypointVelocity,
+  stepCriticallyDamped, fingerStrikeEnvelope,
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from './motion.js';
@@ -459,6 +460,10 @@ export class RiggedHand {
     this._tiltEuler = new THREE.Euler();
     this._tiltY = 0;
     this._tiltZ = 0;
+    this._hermitePos = [0, 0, 0];
+    this._hermiteVel = [0, 0, 0];
+    this._idleHoverY = 0;
+    this._idleHoverVy = 0;
     this.roll = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
@@ -643,7 +648,8 @@ export class RiggedHand {
 
     // Phase 3: phrase-level wrist-Z stabilization (250 ms window) and
     // bidirectional forearm pronation/supination on brisk alternations.
-    // Precomputed once on load so update()/_pose() allocate nothing per frame.
+    // Computed before Hermite waypoint velocities so Z tangents match the
+    // stabilized plane and update()/_pose() allocate nothing per frame.
     if (this.chords.length) {
       const zDescriptors = this.chords.map((c, i) => {
         const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
@@ -685,7 +691,32 @@ export class RiggedHand {
         c.forearmRoll = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, zDescriptors[i].pinZ);
         c.totalRoll = Math.max(-0.36, Math.min(0.36, (c.solve.roll || 0) + c.forearmRoll));
       }
+    }
 
+    // Precompute carry-through wrist velocities and per-finger next-onset
+    // times once on load so update() and _curl() allocate nothing per frame.
+    for (let i = 0; i < this.chords.length; i++) {
+      const prev = i > 0 ? this.chords[i - 1] : null;
+      const cur = this.chords[i];
+      const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
+      cur.wristVel = chordWaypointVelocity(prev, cur, next);
+    }
+    const nextOnset = { 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity, 5: Infinity };
+    for (let i = this.chords.length - 1; i >= 0; i--) {
+      const cur = this.chords[i];
+      cur.nextFingerTime = {
+        1: nextOnset[1],
+        2: nextOnset[2],
+        3: nextOnset[3],
+        4: nextOnset[4],
+        5: nextOnset[5],
+      };
+      for (const f of [1, 2, 3, 4, 5]) {
+        if (cur.fingers[f]) nextOnset[f] = cur.fingers[f].time;
+      }
+    }
+
+    if (this.chords.length) {
       this.pos.copy(this.chords[0].wrist);
       this.seek(this.chords[0].time);
     }
@@ -726,14 +757,19 @@ export class RiggedHand {
     if (!c) return;
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
-    // Land on the exact path the frame loop drives so a seek matches playback.
-    const [sx, sy, sz] = sampleWristPosition(tr.from.wrist, tr.to.wrist, tr.s, tr.lead);
+    // Land on the exact Hermite path the frame loop drives so a seek matches playback.
+    sampleWristHermite(
+      tr.from.wrist, tr.to.wrist, tr.from.wristVel, tr.to.wristVel,
+      tr.s, tr.lead, this._hermitePos, this._hermiteVel,
+    );
     const fromDip = tr.from.pressDip ?? TIP_PAD;
     const toDip = tr.to.pressDip ?? TIP_PAD;
-    const idleHover = (!active && tr.s >= 1) ? (toDip + 0.1) : 0;
+    const idleHover = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
+    this._idleHoverY = idleHover;
+    this._idleHoverVy = 0;
     const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover;
-    this.pos.set(sx, sy + yOff, sz);
-    this.vel.set(0, 0, 0);
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+    this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
     this._tiltY = 0;
     this._tiltZ = 0;
     this.tilt.identity();
@@ -756,30 +792,35 @@ export class RiggedHand {
     const tr = this._transition(t);
     const active = t >= c.time - 0.04 && t <= c.end + 0.1;
 
-    // Drive the wrist with an exact critically-damped physical spring toward
-    // the chord target + arched travel lift so consecutive notes flow with
-    // natural momentum and carry-through instead of stopping dead at each chord.
-    const travelled = c.wrist.distanceTo(tr.from.wrist);
-    const lift = wristArcHeight(travelled, tr.s, tr.lead);
-    const pressDip = c.pressDip ?? TIP_PAD;
-    const targetY = c.wrist.y + lift + (active ? -pressDip : 0.12);
-    this._target.set(c.wrist.x, targetY, c.wrist.z);
-
+    // Velocity-continuous cubic Hermite trajectory in song time: lands with
+    // 0.0 mm arrival lag at every note onset (even on fast 60-90 ms passages
+    // and >1x playback speeds) while preserving organic lateral momentum across
+    // consecutive same-direction chords.
+    sampleWristHermite(
+      tr.from.wrist, tr.to.wrist, tr.from.wristVel, tr.to.wristVel,
+      tr.s, tr.lead, this._hermitePos, this._hermiteVel,
+    );
+    const fromDip = tr.from.pressDip ?? TIP_PAD;
+    const toDip = tr.to.pressDip ?? TIP_PAD;
+    const idleHoverTarget = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
     if (dt > 0) {
-      const [nx, vx] = stepCriticallyDamped(this.pos.x, this.vel.x, this._target.x, dt, WRIST_SPRING_OMEGA);
-      const [ny, vy] = stepCriticallyDamped(this.pos.y, this.vel.y, this._target.y, dt, WRIST_SPRING_OMEGA);
-      const [nz, vz] = stepCriticallyDamped(this.pos.z, this.vel.z, this._target.z, dt, WRIST_SPRING_OMEGA);
-      this.pos.set(nx, ny, nz);
-      this.vel.set(vx, vy, vz);
+      const [hy, hvy] = stepCriticallyDamped(
+        this._idleHoverY, this._idleHoverVy, idleHoverTarget, dt, WRIST_SPRING_OMEGA,
+      );
+      this._idleHoverY = hy;
+      this._idleHoverVy = hvy;
     } else {
-      this.pos.copy(this._target);
-      this.vel.set(0, 0, 0);
+      this._idleHoverY = idleHoverTarget;
+      this._idleHoverVy = 0;
     }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHoverY;
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+    this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
 
-    // Smoothly bank the wrist off physical spring velocity during travel and
-    // ease gently during strikes (no binary snaps at chord boundaries).
+    // Smoothly bank the wrist off analytical travel velocity and ease gently
+    // during strikes (no binary snaps at chord boundaries).
     // Computed before `_pose()` so sustaining-tip IK accounts for `this.tilt` exactly.
-    const tiltScale = active ? 0.35 : 1.0;
+    const tiltScale = active ? 0.45 : 1.0;
     const targetTiltY = THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * tiltScale;
     const targetTiltZ = THREE.MathUtils.clamp(-this.vel.x * 0.02, -0.18, 0.18) * this.side * tiltScale;
     const tiltRate = dt > 0 ? Math.min(1, dt * 12) : 1;
@@ -839,29 +880,50 @@ export class RiggedHand {
     const prev = tr.from !== tr.to ? tr.from : null;
     for (const finger of [1, 2, 3, 4, 5]) {
       const note = c.fingers[finger];
-      const sustainingCurrent = isFingerSustaining(c, finger, t);
-      const striking = active && note && t >= note.time - 0.03
-        && (sustainingCurrent || t <= note.time + 0.06);
-      const sustainingPrev = !striking && prev && (
+      const sustainingPrevRaw = Boolean(prev && (
         isFingerSustaining(prev, finger, t)
         || Boolean(prev.sustained?.[finger] && isFingerSustaining({ fingers: prev.sustained }, finger, t))
-      );
-      const sustainingHeld = !striking && !sustainingPrev
-        && Boolean(c.sustained?.[finger] && isFingerSustaining({ fingers: c.sustained }, finger, t));
+      ));
       const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
       const solved = c.strikeCurls && c.strikeCurls[finger];
-      let target = rest;
+
+      let env = null;
+      if (note) {
+        const noteEnd = noteEndForFade(note);
+        const nextTime = c.nextFingerTime ? c.nextFingerTime[finger] : Infinity;
+        env = fingerStrikeEnvelope(note.time, noteEnd, nextTime, t, sustainingPrevRaw);
+      }
+
+      const striking = Boolean(env && (env.weight > 0 || env.preLift > 0));
+      const sustainingPrev = !striking && sustainingPrevRaw;
+      const sustainingHeld = !striking && !sustainingPrev
+        && Boolean(c.sustained?.[finger] && isFingerSustaining({ fingers: c.sustained }, finger, t));
+
+      const curCurls = this.curls[finger];
+      const rate = dt > 0
+        ? Math.min(1, dt * (striking ? 65 : (sustainingPrev || sustainingHeld) ? 24 : 20))
+        : 1;
+
       if (striking) {
         const scale = velocityStrikeScale(note.velocity);
         const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
-        target = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
-      } else if (sustainingPrev) {
-        target = (prev.strikeCurls && prev.strikeCurls[finger]) || rest;
-      } else if (sustainingHeld) {
-        target = solved || rest;
+        const liftOff = PRELIFT_CURLS[finger];
+        for (let i = 0; i < curCurls.length; i++) {
+          const strikeVal = rest[i] + (baseStrike[i] - rest[i]) * scale;
+          const liftedRest = rest[i] + (liftOff[i] || 0) * env.preLift;
+          const tgt = liftedRest + (strikeVal - liftedRest) * env.weight;
+          curCurls[i] += (tgt - curCurls[i]) * rate;
+        }
+      } else {
+        const target = sustainingPrev
+          ? ((prev.strikeCurls && prev.strikeCurls[finger]) || rest)
+          : sustainingHeld
+            ? (solved || rest)
+            : rest;
+        for (let i = 0; i < curCurls.length; i++) {
+          curCurls[i] += (target[i] - curCurls[i]) * rate;
+        }
       }
-      const rate = Math.min(1, dt * (striking ? 26 : (sustainingPrev || sustainingHeld) ? 20 : 12));
-      this.curls[finger] = this.curls[finger].map((v, i) => v + (target[i] - v) * rate);
     }
   }
 
