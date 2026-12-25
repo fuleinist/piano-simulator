@@ -189,20 +189,23 @@ export class Scene {
     const pmrem = new PMREMGenerator(this.renderer);
     const envScene = new RoomEnvironment();
     // Soften RoomEnvironment's bright emissive light panels so glossy piano surfaces
-    // (especially the tilted music desk) receive smooth studio fill without white glare.
+    // receive smooth studio fill without white glare. Attenuate the +Y zenith ceiling
+    // panel (light6 at y=20, intensity 100) strongly so horizontal dark surfaces like
+    // black keys do not reflect a grey glare veil when viewed from high/top-down angles.
     envScene.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
       const mat = obj.material;
       if (mat.emissive && mat.emissive.r + mat.emissive.g + mat.emissive.b > 0) {
-        mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * 0.32;
+        const scale = obj.position.y >= 19 ? 0.06 : 0.32;
+        mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * scale;
       }
     });
-    // Add one soft warm overhead light strip so flat glossy piano lids pick up
-    // a natural studio gradient reflection without causing glare on the music desk.
+    // Add one soft warm off-zenith studio light strip so tilted glossy piano lids pick up
+    // a natural gradient reflection without blasting straight down onto flat black keys.
     const stripGeo = new THREE.PlaneGeometry(6.5, 1.5);
-    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.06, 0.84) });
+    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 0.72, 0.56) });
     const stripMesh = new THREE.Mesh(stripGeo, stripMat);
-    stripMesh.position.set(2.2, 5.2, -1.2);
+    stripMesh.position.set(3.4, 5.2, -3.2);
     stripMesh.rotation.x = Math.PI / 2;
     envScene.add(stripMesh);
 
