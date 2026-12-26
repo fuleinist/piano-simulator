@@ -81,7 +81,7 @@ A sunlit 3D coastal scene split by a gentle diagonal shoreline: warm golden sand
 
 ## Lake (`lake`)
 
-A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mountain ridge (`MOUNTAIN_HEIGHT = 52`). Perspective-projected altocumulus and lenticular clouds sweep across a cobalt-to-apricot sky dome and reflect 1:1 across shallow water animated by live capillary ripples, framed by sculpted wet salt-crust flats in the foreground.
+A golden-hour reflective mirror salt lake surrounded by a distant blue-violet mountain ridge (`MOUNTAIN_HEIGHT = 52`). Perspective-projected altocumulus and lenticular clouds sweep across a cobalt-to-apricot sky dome and reflect 1:1 across shallow water animated by slow, coherent directional flow and capillary current ripples (`LAKE_FLOW_DIR`), framed by sculpted wet salt-crust flats in the foreground.
 
 - **Objects drawn**: Inverted golden-hour sky dome (`lake:sky`), low starburst sun disc (`lake:sun`), panoramic distant mountain silhouette ring (`lake:mountains`), and graded reflective lake / salt-flat surface (`lake:surface`; scales segments across tiers 0 / 1 / 2).
 - **Policy ceiling (`budgetFor('lake')`)**: 10 objects, 80,000 triangles, 0 particles.

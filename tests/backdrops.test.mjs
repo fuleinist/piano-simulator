@@ -18,6 +18,9 @@ import { LAMP_SPECS as STAGE_LAMPS, STAGE_RIG } from '../src/backdrops/stage.js'
 import { PIANO_DIMS } from '../src/pianopolicy.js';
 import { presetView } from '../src/scene.js';
 import {
+  LAKE_FLOW_DIR, LAKE_FLOW_SPEED, LAKE_RIPPLE_SPEED,
+} from '../src/backdrops/lake.js';
+import {
   FLY_SPEED as FOREST_FLY_SPEED, GUST_BEAT_HZ, GUST_FREQ_HZ, SNOW_FALL_SPEED,
   SNOW_FLY_SPEED, STORM_CROSSWIND, STORM_SPEED_BOOST, STREAK_LENGTH_MAX,
   createPineTreeGeometry, evaluateGustEnvelope,
@@ -788,4 +791,23 @@ test('stage overhead truss and lamps are scaled to realistic concert proportions
     perfTrussTopNdc.y < 1.0,
     `perform-view truss top NDC y (${perfTrussTopNdc.y.toFixed(3)}) stays strictly inside the top frame edge`,
   );
+});
+
+test('lake mirror surface animates slow coherent directional water flow without extra noise cost', () => {
+  const dirLen = Math.hypot(LAKE_FLOW_DIR.x, LAKE_FLOW_DIR.y);
+  assert.ok(Math.abs(dirLen - 1) < 0.02, `LAKE_FLOW_DIR should be near unit length (got ${dirLen})`);
+  assert.ok(LAKE_FLOW_SPEED > 0.1 && LAKE_FLOW_SPEED <= 0.8, `LAKE_FLOW_SPEED should be slow and positive (${LAKE_FLOW_SPEED})`);
+  assert.ok(LAKE_RIPPLE_SPEED > LAKE_FLOW_SPEED && LAKE_RIPPLE_SPEED <= 1.2, `LAKE_RIPPLE_SPEED should gently lead swell (${LAKE_RIPPLE_SPEED})`);
+
+  const u = createUniforms();
+  const lake = buildHeadlessWorld('lake', u);
+  assert.deepEqual(lake.cost(), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
+  const surface = lake.group.getObjectByName('lake:surface');
+  assert.ok(surface, 'lake:surface mesh exists');
+  const compiled = compileWGSL(surface.material, surface);
+  assert.ok(compiled.vertex.includes('sin(') && compiled.vertex.includes('cos('), 'vertex shader compiles flowing harmonic waves');
+  assert.ok(compiled.fragment.includes('sin(') && compiled.fragment.includes('cos('), 'fragment shader compiles flowing capillary ripples');
+  assert.match(compiled.vertex, /object\.uTime/, 'vertex shader binds time uniform buffer');
+  assert.match(compiled.fragment, /object\.uTime/, 'fragment shader binds time uniform buffer');
+  lake.dispose();
 });
