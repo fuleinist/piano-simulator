@@ -3,6 +3,8 @@ import { Scene } from './scene.js';
 import { Piano } from './piano.js';
 import { Bars } from './bars.js';
 import { Hands } from './hands.js';
+import { CharacterManager } from './character.js';
+import { mountCharacterUI } from './characterui.js';
 import { Player, loadAudioSettings, saveAudioSettings } from './player.js';
 import { Recorder } from './recorder.js';
 import { FramePreview } from './framepreview.js';
@@ -35,6 +37,7 @@ if (new URLSearchParams(window.location.search).get('bloom') === '1') {
 const piano = new Piano(scene.scene);
 const bars = new Bars(scene.scene);
 const hands = new Hands(scene.scene);
+const character = new CharacterManager(scene.scene, { hands, pianoModel: piano.state().model });
 const player = new Player(piano, bars, hands);
 // The effect that plays on a key when the piano presses it. It listens to the
 // piano, so a strike from the piece and a strike from a seek both draw it.
@@ -474,11 +477,16 @@ $('scoreToggle').addEventListener('change', (e) => score.setVisible(e.target.che
 $('labelsToggle').addEventListener('change', (e) => keyLabels.setVisible(e.target.checked));
 
 // --- View ----------------------------------------------------------------
+let activeViewPreset = 'top';
+function setViewPreset(name) {
+  activeViewPreset = name;
+  scene.setPreset(name);
+}
 document.querySelectorAll('[data-view]').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('[data-view]').forEach((x) => x.classList.remove('active'));
     b.classList.add('active');
-    scene.setPreset(b.dataset.view);
+    setViewPreset(b.dataset.view);
   });
 });
 
@@ -554,6 +562,7 @@ function syncPianoUI() {
 document.querySelectorAll('[data-piano-model]').forEach((b) => {
   b.addEventListener('click', () => {
     piano.setModel(b.dataset.pianoModel);
+    character.setPianoModel(piano.state().model);
     syncPianoUI();
   });
 });
@@ -568,6 +577,7 @@ pianoColour.addEventListener('input', (e) => {
   else e.target.value = piano.state().color;
 });
 syncPianoUI();
+const characterUI = mountCharacterUI(character, i18n);
 
 // --- Key FX ---------------------------------------------------------------
 // The effect on a pressed key. One row of buttons, a colour, and the F key
@@ -647,14 +657,15 @@ window.addEventListener('keydown', (e) => {
     case 'KeyP': $('pedalsToggle').checked = !$('pedalsToggle').checked; bars.setPedalsVisible($('pedalsToggle').checked); break;
     case 'KeyK': $('labelsToggle').checked = !$('labelsToggle').checked; keyLabels.setVisible($('labelsToggle').checked); break;
     case 'KeyB': scene.backdrop.cycle(); setBackdrop(scene.backdrop.id); break;
-    case 'KeyG': piano.setModel(cyclePianoModel(piano.state().model)); syncPianoUI(); break;
+    case 'KeyG': piano.setModel(cyclePianoModel(piano.state().model)); character.setPianoModel(piano.state().model); syncPianoUI(); break;
+    case 'KeyC': character.cycle(); characterUI.sync(); break;
     case 'KeyF': setFx(fx.settings.cycle()); break;
     case 'KeyR': preview.clear(); recorder.toggle(); break;
-    case 'Digit1': scene.setPreset('top'); break;
-    case 'Digit2': scene.setPreset('perform'); break;
-    case 'Digit3': scene.setPreset('front'); break;
-    case 'Digit4': scene.setPreset('side'); break;
-    case 'Digit5': scene.setPreset('close'); break;
+    case 'Digit1': setViewPreset('top'); break;
+    case 'Digit2': setViewPreset('perform'); break;
+    case 'Digit3': setViewPreset('front'); break;
+    case 'Digit4': setViewPreset('side'); break;
+    case 'Digit5': setViewPreset('close'); break;
   }
 });
 
@@ -708,6 +719,13 @@ setInterval(() => player.pump(), 250);
 
 // Pre-allocated pedal input scratch so the frame loop allocates nothing.
 const pedalInput = { unaCorda: false, sostenuto: false, damper: false };
+const characterFrameState = {
+  hands,
+  pedals: pedalInput,
+  camera: scene.camera,
+  preset: activeViewPreset,
+  energy: 0,
+};
 
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -726,6 +744,9 @@ function frame() {
   pedalInput.damper = down.includes('damper');
   piano.setPedals(pedalInput);
   piano.update(dt);
+  characterFrameState.energy = Math.min(1, player.active.size / 6);
+  characterFrameState.preset = activeViewPreset;
+  character.update(dt, characterFrameState);
   // The point size comes from the camera and the drawing buffer this frame.
   fx.update(dt, scene.camera, scene.renderer);
   score.update(player.time);
@@ -758,7 +779,7 @@ frame();
 
 // Debug/test handle (harmless in production).
 window.__piano = {
-  player, scene, piano, bars, hands, recorder, preview, score, keyLabels, THREE, picker, store, panel, search, fx,
+  player, scene, piano, bars, hands, character, recorder, preview, score, keyLabels, THREE, picker, store, panel, search, fx,
   postfx: scene.postfx,
   library: () => ({ ready: libraryReady, records, currentEntry }),
 };
