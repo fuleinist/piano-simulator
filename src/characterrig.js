@@ -1,0 +1,534 @@
+// Three.js VRM/GLB pianist character rig, procedural bench, and zero-alloc
+// per-frame kinematic solver (WebGPU + WebGL 2 compatible).
+
+import * as THREE from 'three';
+import {
+  SCENE_UNITS_PER_METER,
+  FLOOR_Y,
+  seatedAnchor,
+  solveTwoBoneIK,
+  torsoSway,
+  headGazeTarget,
+  pedalFootAngles,
+  characterVisibilityPolicy,
+} from './characterpolicy.js';
+import { extractHumanoidBones, vrmFacingYaw } from './characterbones.js';
+
+const FINGER_KEY_PREFIX = Object.freeze([
+  null,
+  'Thumb',
+  'Index',
+  'Middle',
+  'Ring',
+  'Little',
+]);
+const PHALANX_SUFFIX = Object.freeze(['Proximal', 'Intermediate', 'Distal']);
+
+/**
+ * Normalize all character materials for Three.js r187 WebGPURenderer + PostFx
+ * MRT bloom compatibility (`mat.mrtNode = null`) and capture original material
+ * properties for camera-preset opacity fade.
+ */
+export function normalizeCharacterMaterials(root) {
+  const materials = [];
+  const seen = new Set();
+
+  root.traverse((obj) => {
+    if (obj.isSkinnedMesh || obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      if (obj.isSkinnedMesh) obj.frustumCulled = false;
+
+      const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of list) {
+        if (!mat || seen.has(mat)) continue;
+        seen.add(mat);
+        // Exclude character surfaces from PostFx selective MRT bloom.
+        mat.mrtNode = null;
+        if (mat.userData._baseOpacity === undefined) {
+          mat.userData._baseOpacity = typeof mat.opacity === 'number' ? mat.opacity : 1;
+          mat.userData._baseTransparent = Boolean(mat.transparent);
+          mat.userData._baseDepthWrite = mat.depthWrite !== false;
+        }
+        materials.push(mat);
+      }
+    }
+  });
+
+  return materials;
+}
+
+/**
+ * Build a minimal procedural ebony piano bench aligned with `anchor` and
+ * excluded from selective bloom (`mat.mrtNode = null`).
+ */
+export function buildPianoBench(anchor) {
+  const group = new THREE.Group();
+  group.name = 'character-piano-bench';
+
+  const woodMat = new THREE.MeshPhysicalMaterial({
+    color: 0x141418,
+    roughness: 0.24,
+    metalness: 0.05,
+    clearcoat: 0.7,
+    clearcoatRoughness: 0.18,
+  });
+  woodMat.mrtNode = null;
+
+  const cushionMat = new THREE.MeshStandardMaterial({
+    color: 0x1c1b20,
+    roughness: 0.78,
+    metalness: 0.02,
+  });
+  cushionMat.mrtNode = null;
+
+  const w = anchor.benchWidth;
+  const d = anchor.benchDepth;
+  const legH = Math.max(4, anchor.benchTopY - FLOOR_Y - 2.6);
+  const geometries = [];
+
+  // Padded leather cushion top
+  const cushionGeo = new THREE.BoxGeometry(w, 2.0, d);
+  geometries.push(cushionGeo);
+  const cushion = new THREE.Mesh(cushionGeo, cushionMat);
+  cushion.position.set(0, -1.0, 0);
+  cushion.castShadow = true;
+  cushion.receiveShadow = true;
+  group.add(cushion);
+
+  // Apron frame beneath cushion
+  const apronGeo = new THREE.BoxGeometry(w - 1.2, 2.2, d - 1.2);
+  geometries.push(apronGeo);
+  const apron = new THREE.Mesh(apronGeo, woodMat);
+  apron.position.set(0, -2.9, 0);
+  apron.castShadow = true;
+  apron.receiveShadow = true;
+  group.add(apron);
+
+  // Four tapered legs resting cleanly on FLOOR_Y
+  const legGeo = new THREE.BoxGeometry(1.7, legH, 1.7);
+  geometries.push(legGeo);
+  const xOff = w * 0.5 - 2.2;
+  const zOff = d * 0.5 - 2.0;
+  const legY = -2.6 - legH * 0.5;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const leg = new THREE.Mesh(legGeo, woodMat);
+      leg.position.set(sx * xOff, legY, sz * zOff);
+      leg.castShadow = true;
+      leg.receiveShadow = true;
+      group.add(leg);
+    }
+  }
+
+  group.position.set(anchor.benchPos[0], anchor.benchPos[1], anchor.benchPos[2]);
+  group.visible = anchor.showBench;
+
+  return {
+    group,
+    dispose() {
+      for (const g of geometries) g.dispose();
+      woodMat.dispose();
+      cushionMat.dispose();
+    },
+  };
+}
+
+/**
+ * Runtime pianist character rig wrapping a loaded VRM/GLB scene.
+ * All hot-path math uses pre-allocated scratch vectors/quaternions to keep
+ * per-frame GC allocations at zero.
+ */
+export class CharacterRig {
+  constructor(gltf, { preset = null, pianoModel = 'grand' } = {}) {
+    this.gltf = gltf;
+    this.preset = preset;
+    this.pianoModel = pianoModel;
+
+    this.root = new THREE.Group();
+    this.root.name = `character-rig-${preset?.id || 'custom'}`;
+
+    this.modelRoot = gltf.scene;
+    this.materials = normalizeCharacterMaterials(this.modelRoot);
+
+    const nodeCache = new Map();
+    const associations = gltf.parser?.associations;
+    if (associations && typeof associations.forEach === 'function') {
+      associations.forEach((assoc, obj) => {
+        if (assoc && typeof assoc.nodes === 'number') {
+          nodeCache.set(assoc.nodes, obj);
+        }
+      });
+    }
+    const gltfJson = gltf.parser?.json || null;
+    const resolveNode = (idx) => {
+      if (nodeCache.has(idx)) return nodeCache.get(idx);
+      const name = gltfJson?.nodes?.[idx]?.name;
+      if (name) {
+        const found = this.modelRoot.getObjectByName(name);
+        if (found) {
+          nodeCache.set(idx, found);
+          return found;
+        }
+      }
+      return null;
+    };
+
+    this.rigInfo = extractHumanoidBones(gltfJson, resolveNode, this.modelRoot);
+    this.bones = this.rigInfo.bones;
+    this.format = this.rigInfo.format;
+    this.hasArmChain = this.rigInfo.hasArmChain;
+    this.hasFingers = this.rigInfo.hasFingers;
+
+    this.modelRoot.updateMatrixWorld(true);
+    const heightM = this._measureHeightM(preset?.defaultHeightM || 1.65);
+    this.heightM = heightM;
+    this.anchor = seatedAnchor(pianoModel, heightM);
+
+    this.avatarPivot = new THREE.Group();
+    this.avatarPivot.name = 'character-avatar-pivot';
+    this.avatarPivot.scale.setScalar(this.anchor.scale);
+    this.avatarPivot.rotation.y = vrmFacingYaw(this.format);
+    this.avatarPivot.add(this.modelRoot);
+    this.root.add(this.avatarPivot);
+
+    this.bench = buildPianoBench(this.anchor);
+    this.root.add(this.bench.group);
+
+    this._restQuats = new Map();
+    this._restDirs = new Map();
+    this._armLengths = {
+      leftUpper: this.anchor.upperArmLen,
+      leftLower: this.anchor.forearmLen,
+      rightUpper: this.anchor.upperArmLen,
+      rightLower: this.anchor.forearmLen,
+    };
+    this._captureBindPose();
+
+    this._hipsOffsetLocal = new THREE.Vector3();
+    this._calibrateSeatedRoot();
+
+    // Pre-allocated scratch buffers (zero GC in update()).
+    this._vA = new THREE.Vector3();
+    this._vB = new THREE.Vector3();
+    this._vC = new THREE.Vector3();
+    this._vD = new THREE.Vector3();
+    this._qA = new THREE.Quaternion();
+    this._qB = new THREE.Quaternion();
+    this._qParentInv = new THREE.Quaternion();
+    this._euler = new THREE.Euler(0, 0, 0, 'XYZ');
+
+    this._ikOut = { elbow: [0, 0, 0], target: [0, 0, 0], reachRatio: 0, clamped: false };
+    this._swayOut = { leanX: 0, leanZ: 0, spineYaw: 0, spinePitch: 0, chestRoll: 0 };
+    this._gazeOut = { targetX: 0, targetY: 0, targetZ: 1.5, yaw: 0, pitch: -0.35 };
+    this._pedalOut = { leftAnklePitch: 0, rightAnklePitch: 0, leftFootX: -3.2, rightFootX: 3.2 };
+
+    this._shoulderArr = [0, 0, 0];
+    this._targetArr = [0, 0, 0];
+    this._poleL = [-0.45, -0.82, 0.35];
+    this._poleR = [0.45, -0.82, 0.35];
+    this._wristLArr = [-7.5, 1.5, 5.5];
+    this._wristRArr = [7.5, 1.5, 5.5];
+    this._camArr = [0, 36, 103];
+    this._headArr = [0, 14, 22];
+
+    this._smoothLeanX = 0;
+    this._smoothLeanZ = -0.6;
+    this._smoothYaw = 0;
+    this._smoothPitch = 0.08;
+    this._smoothRoll = 0;
+    this._smoothGazeYaw = 0;
+    this._smoothGazePitch = -0.32;
+    this._lastOpacity = 1;
+    this._headHidden = false;
+  }
+
+  _measureHeightM(fallbackM) {
+    const head = this.bones.head;
+    const foot = this.bones.leftFoot || this.bones.rightFoot;
+    if (head && foot) {
+      const hPos = new THREE.Vector3();
+      const fPos = new THREE.Vector3();
+      head.getWorldPosition(hPos);
+      foot.getWorldPosition(fPos);
+      const measured = Math.abs(hPos.y - fPos.y) + 0.16;
+      if (Number.isFinite(measured) && measured > 0.8 && measured < 2.6) {
+        return measured;
+      }
+    }
+    return fallbackM;
+  }
+
+  _captureBindPose() {
+    this.root.updateMatrixWorld(true);
+    for (const [name, bone] of Object.entries(this.bones)) {
+      if (!bone) continue;
+      this._restQuats.set(name, bone.quaternion.clone());
+    }
+
+    const pairs = [
+      ['leftUpperArm', 'leftLowerArm', 'leftUpper'],
+      ['leftLowerArm', 'leftHand', 'leftLower'],
+      ['rightUpperArm', 'rightLowerArm', 'rightUpper'],
+      ['rightLowerArm', 'rightHand', 'rightLower'],
+    ];
+    const p1 = new THREE.Vector3();
+    const p2 = new THREE.Vector3();
+    const qInv = new THREE.Quaternion();
+
+    for (const [parentKey, childKey, lenKey] of pairs) {
+      const pBone = this.bones[parentKey];
+      const cBone = this.bones[childKey];
+      if (!pBone || !cBone) continue;
+      pBone.getWorldPosition(p1);
+      cBone.getWorldPosition(p2);
+      const worldLen = p1.distanceTo(p2);
+      if (Number.isFinite(worldLen) && worldLen > 1) {
+        this._armLengths[lenKey] = worldLen;
+      }
+      pBone.getWorldQuaternion(qInv).invert();
+      const localDir = p2.clone().sub(p1).normalize().applyQuaternion(qInv);
+      if (localDir.lengthSq() > 0.01) {
+        this._restDirs.set(parentKey, localDir.normalize());
+      }
+    }
+  }
+
+  _calibrateSeatedRoot() {
+    this.avatarPivot.position.set(0, 0, 0);
+    this.root.updateMatrixWorld(true);
+    const hips = this.bones.hips;
+    if (hips) {
+      const hipsWorld = new THREE.Vector3();
+      hips.getWorldPosition(hipsWorld);
+      this._hipsOffsetLocal.copy(hipsWorld);
+    } else {
+      this._hipsOffsetLocal.set(0, this.heightM * 0.52 * SCENE_UNITS_PER_METER, 0);
+    }
+    this._applyRootPosition(0, 0);
+  }
+
+  _applyRootPosition(leanX, leanZ) {
+    this.avatarPivot.position.set(
+      this.anchor.pelvisPos[0] - this._hipsOffsetLocal.x + leanX,
+      this.anchor.pelvisPos[1] - this._hipsOffsetLocal.y,
+      this.anchor.pelvisPos[2] - this._hipsOffsetLocal.z + leanZ,
+    );
+  }
+
+  setPianoModel(pianoModel) {
+    if (pianoModel === this.pianoModel) return;
+    this.pianoModel = pianoModel;
+    this.anchor = seatedAnchor(pianoModel, this.heightM);
+    this.bench.group.position.set(
+      this.anchor.benchPos[0],
+      this.anchor.benchPos[1],
+      this.anchor.benchPos[2],
+    );
+    this.bench.group.visible = this.anchor.showBench;
+    this._applyRootPosition(this._smoothLeanX, this._smoothLeanZ);
+  }
+
+  _applyDeltaEuler(boneKey, rx, ry, rz) {
+    const bone = this.bones[boneKey];
+    const rest = this._restQuats.get(boneKey);
+    if (!bone || !rest) return;
+    this._euler.set(rx, ry, rz, 'XYZ');
+    this._qA.setFromEuler(this._euler);
+    bone.quaternion.copy(rest).multiply(this._qA);
+  }
+
+  _aimBoneTowardWorld(boneKey, targetX, targetY, targetZ) {
+    const bone = this.bones[boneKey];
+    const restDir = this._restDirs.get(boneKey);
+    if (!bone || !restDir || !bone.parent) return;
+
+    bone.parent.updateWorldMatrix(true, false);
+    bone.getWorldPosition(this._vA);
+    this._vB.set(targetX, targetY, targetZ).sub(this._vA);
+    if (this._vB.lengthSq() < 1e-6) return;
+    this._vB.normalize();
+
+    bone.parent.getWorldQuaternion(this._qParentInv).invert();
+    this._vC.copy(this._vB).applyQuaternion(this._qParentInv).normalize();
+
+    const restQuat = this._restQuats.get(boneKey);
+    this._vD.copy(restDir).applyQuaternion(restQuat).normalize();
+    this._qA.setFromUnitVectors(this._vD, this._vC);
+    bone.quaternion.copy(this._qA).multiply(restQuat);
+    bone.updateMatrixWorld(true);
+  }
+
+  _poseArm(side, wristPos, poleDir) {
+    const isLeft = side === 'L';
+    const upperKey = isLeft ? 'leftUpperArm' : 'rightUpperArm';
+    const lowerKey = isLeft ? 'leftLowerArm' : 'rightLowerArm';
+    const upperBone = this.bones[upperKey];
+    const lowerBone = this.bones[lowerKey];
+    if (!upperBone || !lowerBone) return;
+
+    upperBone.getWorldPosition(this._vA);
+    this._shoulderArr[0] = this._vA.x;
+    this._shoulderArr[1] = this._vA.y;
+    this._shoulderArr[2] = this._vA.z;
+
+    this._targetArr[0] = wristPos.x;
+    this._targetArr[1] = wristPos.y;
+    this._targetArr[2] = wristPos.z;
+
+    const L1 = isLeft ? this._armLengths.leftUpper : this._armLengths.rightUpper;
+    const L2 = isLeft ? this._armLengths.leftLower : this._armLengths.rightLower;
+
+    const ik = solveTwoBoneIK(
+      this._shoulderArr,
+      this._targetArr,
+      L1,
+      L2,
+      poleDir,
+      this._ikOut,
+    );
+
+    this._aimBoneTowardWorld(upperKey, ik.elbow[0], ik.elbow[1], ik.elbow[2]);
+    this._aimBoneTowardWorld(lowerKey, ik.target[0], ik.target[1], ik.target[2]);
+  }
+
+  _poseFingers(side, handCtrl) {
+    if (!this.hasFingers || !handCtrl?.curls) return;
+    const sidePrefix = side === 'L' ? 'left' : 'right';
+    const curls = handCtrl.curls;
+    const curlSign = side === 'L' ? -1 : 1;
+
+    for (let f = 1; f <= 5; f++) {
+      const fCurls = curls[f];
+      if (!fCurls) continue;
+      const fName = FINGER_KEY_PREFIX[f];
+      for (let p = 0; p < 3; p++) {
+        const key = `${sidePrefix}${fName}${PHALANX_SUFFIX[p]}`;
+        const c = Number(fCurls[p]) || 0;
+        if (f === 1) {
+          this._applyDeltaEuler(key, 0, curlSign * c * 0.45, curlSign * c * 0.35);
+        } else {
+          this._applyDeltaEuler(key, 0, 0, curlSign * c * 0.85);
+        }
+      }
+    }
+  }
+
+  _applyVisibilityPolicy(presetName, camera) {
+    if (camera?.position) {
+      this._camArr[0] = camera.position.x;
+      this._camArr[1] = camera.position.y;
+      this._camArr[2] = camera.position.z;
+    }
+    if (this.bones.head) {
+      this.bones.head.getWorldPosition(this._vA);
+      this._headArr[0] = this._vA.x;
+      this._headArr[1] = this._vA.y;
+      this._headArr[2] = this._vA.z;
+    }
+
+    const policy = characterVisibilityPolicy(presetName, this._camArr, this._headArr);
+
+    const hideHead = !policy.showHead;
+    if (hideHead !== this._headHidden && this.bones.head) {
+      this._headHidden = hideHead;
+      const s = hideHead ? 0.0001 : 1.0;
+      this.bones.head.scale.setScalar(s);
+    }
+
+    if (Math.abs(policy.opacity - this._lastOpacity) > 0.01) {
+      this._lastOpacity = policy.opacity;
+      const faded = policy.opacity < 0.99;
+      for (let i = 0; i < this.materials.length; i++) {
+        const mat = this.materials[i];
+        mat.opacity = mat.userData._baseOpacity * policy.opacity;
+        mat.transparent = faded || mat.userData._baseTransparent;
+        mat.depthWrite = faded ? false : mat.userData._baseDepthWrite;
+      }
+    }
+  }
+
+  /**
+   * Zero-allocation per-frame pose update synchronized with `hands`, `pedals`,
+   * and active camera preset.
+   */
+  update(dt, { hands = null, pedals = null, camera = null, preset = 'perform', energy = 0 } = {}) {
+    const step = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
+    const alpha = 1 - Math.exp(-9.0 * step);
+
+    const posL = hands?.L?.pos;
+    const posR = hands?.R?.pos;
+    this._wristLArr[0] = posL ? posL.x : -7.5;
+    this._wristLArr[1] = posL ? posL.y : 1.5;
+    this._wristLArr[2] = posL ? posL.z : 5.5;
+    this._wristRArr[0] = posR ? posR.x : 7.5;
+    this._wristRArr[1] = posR ? posR.y : 1.5;
+    this._wristRArr[2] = posR ? posR.z : 5.5;
+
+    const sway = torsoSway(this._wristLArr[0], this._wristRArr[0], energy, this._swayOut);
+    this._smoothLeanX += (sway.leanX - this._smoothLeanX) * alpha;
+    this._smoothLeanZ += (sway.leanZ - this._smoothLeanZ) * alpha;
+    this._smoothYaw += (sway.spineYaw - this._smoothYaw) * alpha;
+    this._smoothPitch += (sway.spinePitch - this._smoothPitch) * alpha;
+    this._smoothRoll += (sway.chestRoll - this._smoothRoll) * alpha;
+
+    this._applyRootPosition(this._smoothLeanX, this._smoothLeanZ);
+    this._applyDeltaEuler('spine', this._smoothPitch * 0.55, this._smoothYaw * 0.55, this._smoothRoll * 0.5);
+    this._applyDeltaEuler('chest', this._smoothPitch * 0.45, this._smoothYaw * 0.45, this._smoothRoll * 0.5);
+
+    const foot = pedalFootAngles(pedals, this._pedalOut);
+    const legSign = this.format === 'vrm0' ? 1 : -1;
+    this._applyDeltaEuler('leftUpperLeg', legSign * -1.45, 0.08, -0.06);
+    this._applyDeltaEuler('rightUpperLeg', legSign * -1.45, -0.08, 0.06);
+    this._applyDeltaEuler('leftLowerLeg', legSign * 1.42, 0, 0);
+    this._applyDeltaEuler('rightLowerLeg', legSign * 1.42, 0, 0);
+    this._applyDeltaEuler('leftFoot', legSign * foot.leftAnklePitch, 0, 0);
+    this._applyDeltaEuler('rightFoot', legSign * foot.rightAnklePitch, 0, 0);
+
+    const gaze = headGazeTarget(this._wristLArr, this._wristRArr, 0.5, this._gazeOut);
+    this._smoothGazeYaw += (gaze.yaw - this._smoothGazeYaw) * alpha;
+    this._smoothGazePitch += (gaze.pitch - this._smoothGazePitch) * alpha;
+    this._applyDeltaEuler('neck', -this._smoothGazePitch * 0.35, this._smoothGazeYaw * 0.4, 0);
+    this._applyDeltaEuler('head', -this._smoothGazePitch * 0.65, this._smoothGazeYaw * 0.6, 0);
+
+    this.root.updateMatrixWorld(true);
+    if (this.hasArmChain) {
+      if (posL) this._poseArm('L', posL, this._poleL);
+      if (posR) this._poseArm('R', posR, this._poleR);
+    }
+
+    if (hands?.L) this._poseFingers('L', hands.L);
+    if (hands?.R) this._poseFingers('R', hands.R);
+
+    this._applyVisibilityPolicy(preset, camera);
+  }
+
+  dispose() {
+    this.bench.dispose();
+    const disposedGeo = new Set();
+    const disposedMat = new Set();
+    const disposedTex = new Set();
+
+    this.modelRoot.traverse((obj) => {
+      if (obj.geometry && !disposedGeo.has(obj.geometry)) {
+        disposedGeo.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || disposedMat.has(mat)) continue;
+        disposedMat.add(mat);
+        for (const val of Object.values(mat)) {
+          if (val && val.isTexture && !disposedTex.has(val)) {
+            disposedTex.add(val);
+            val.dispose();
+          }
+        }
+        mat.dispose();
+      }
+    });
+    if (this.root.parent) {
+      this.root.parent.remove(this.root);
+    }
+  }
+}
