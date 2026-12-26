@@ -430,7 +430,7 @@ export function buildGrandBody(materials) {
   bellyFloorGeo.rotateX(-Math.PI / 2);
   bellyFloorGeo.translate(0, d.rimBottomY, 0);
 
-  addMesh(mergeParts([innerRimGeo, bellyFloorGeo]), materials.darkWood, 'grand:innerRim');
+  addMesh(mergeParts([innerRimGeo, bellyFloorGeo]), materials.darkWoodInterior, 'grand:innerRim');
 
   // 4. Recessed Sitka spruce soundboard.
   const sbMesh = addMesh(

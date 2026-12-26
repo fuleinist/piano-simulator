@@ -1058,3 +1058,22 @@ test('Grand rim, inner rim, and harp holes face inward with zero see-through int
   }
   piano.dispose();
 });
+
+test('Grand interior cavity shade stays off the Upright exterior panels', () => {
+  const grand = new Piano(new THREE.Scene(), { model: 'grand' });
+  const mats = grand._materials;
+  assert.notEqual(mats.darkWoodInterior, mats.darkWood, 'interior cavity shade uses its own material');
+  assert.equal(grand.group.getObjectByName('grand:innerRim').material, mats.darkWoodInterior);
+  assert.equal(grand.group.getObjectByName('grand:bridges').material, mats.darkWood);
+  grand.dispose();
+
+  const upright = new Piano(new THREE.Scene(), { model: 'upright' });
+  for (const name of ['upright:frontPanels', 'upright:sidePanels', 'upright:upperSidePanels']) {
+    assert.equal(
+      upright.group.getObjectByName(name).material,
+      upright._materials.darkWood,
+      `${name} keeps the unshaded dark-wood material`,
+    );
+  }
+  upright.dispose();
+});
