@@ -45,7 +45,7 @@ A span rides in with the note bars, so a pedal press reaches the strike line at 
 
 The player lifts every pedal at the end of a piece, so the last chord rings out and then stops. A piece with no pedal events shows no lane and no readout.
 
-Most of the 21 built-in pieces carry the damper pedal, several also carry the soft pedal, and the Nutcracker Andante exercises all three pedals. In addition to reducing attack velocity to 60%, CC67 engages a low-pass tone filter (`16 kHz → 3.6 kHz`) to darken high harmonics and shifts the Grand hammer rail laterally (or tilts the Upright rest rail forward).
+Eighteen of the 21 built-in pieces carry the damper pedal, three also carry the soft pedal, and two carry all three pedals: the Nutcracker Andante and the Bach WTC II Prelude. The other three carry no pedal event at all. In addition to reducing attack velocity to 60%, CC67 engages a low-pass tone filter (`16 kHz → 3.6 kHz`) to darken high harmonics and shifts the Grand hammer rail laterally (or tilts the Upright rest rail forward).
 
 ### Sheet music
 A translucent white band sits over the top of the stage and scrolls the piece past a fixed amber marker. The band is 60% transparent, so the falling note bars stay visible behind it. The right hand takes the upper staff and the left hand takes the lower staff. A note outside its staff draws ledger lines. A note that sounds turns green.
@@ -83,11 +83,11 @@ A finger fans at its knuckle, not across the palm. Each metacarpal holds its bin
 
 Each key has its own strike depth. A black key ends about 17 mm before the white strike line, so the solve aims a black-key finger at the black key. Each chord also gets a depth range, because the thumb reaches about 80 mm less far forward than the fingers.
 
-Hands travel smoothly between chords in song time instead of teleporting (`src/motion.js`). A tempo-adaptive Fritsch-Carlson cubic Hermite wrist spline interpolates chord waypoints with zero per-frame allocations, speed-scaled timing, small-shift arc suppression, and world-space anchoring (with smooth release ramps) for sustaining fingers so held keys are not dragged off. Individual fingers follow gap-clamped ballistic strike and pre-lift envelopes so rapid passages stay crisp. At the phrase level (`src/handpolicy.js`), 250 ms wrist-Z stabilization eliminates depth chatter while respecting key strike ranges, paired with shoulder-anchored wrist yaw, black-key wrist pitch, and phrase-smoothed bidirectional forearm pronation/supination with inertia damping.
+Hands travel smoothly between chords in song time instead of teleporting (`src/motion.js`). A tempo-adaptive Fritsch-Carlson cubic Hermite wrist spline interpolates chord waypoints with precomputed per-chord waypoint velocities, speed-scaled timing, small-shift arc suppression, and world-space anchoring (with smooth release ramps) for sustaining fingers so held keys are not dragged off. Individual fingers follow gap-clamped ballistic strike and pre-lift envelopes so rapid passages stay crisp. At the phrase level (`src/handpolicy.js`), 250 ms wrist-Z stabilization eliminates depth chatter while respecting key strike ranges, paired with shoulder-anchored wrist yaw, black-key wrist pitch, and phrase-smoothed bidirectional forearm pronation/supination with inertia damping.
 
 The solve trims the curl of each finger until its tip meets its own key. It fans each finger at its knuckle to reach a wide chord, and it lifts the wrist when a chord lies beyond the reach of the hand. Between notes the resting fingers straighten and hover above the keys. On a strike they curl to the key surface. When the thumb still misses, the solve turns the palm about its forward axis, which dips the thumb side.
 
-A fingering engine (`src/fingering.js`) assigns the fingers. It groups notes with a tight `25 ms` chord window and `12 ms` cross-track deduplication, splits them between the hands, and runs a beam search with biomechanical thumb-under/finger-over crossing costs, comfortable pair-span limits, and fast repeated-note finger rotation (for gaps under `140 ms`). The hand split follows the score rule that the lower staff is the left hand and the upper staff is the right hand, whatever the pitch: a track that names its hand, such as "Piano left", keeps all of its notes on that hand. Only a track with no name falls back to middle C. The layout, fingering, motion, hand policy, and rig modules import no Three.js, so you can test them in Node.
+A fingering engine (`src/fingering.js`) assigns the fingers. It groups notes with a tight `25 ms` chord window and `12 ms` cross-track deduplication, splits them between the hands, and runs a beam search with biomechanical thumb-under/finger-over crossing costs, comfortable pair-span limits, and fast repeated-note finger rotation (for gaps under `140 ms`). The hand split follows the score rule that the lower staff is the left hand and the upper staff is the right hand, whatever the pitch: a track that names its hand, such as "Piano left", keeps all of its notes on that hand. Only a track with no name falls back to middle C. The layout, chord, fingering, motion, hand policy, and rig modules import no Three.js, so you can test them in Node.
 
 The original primitive hands remain as a fallback. Add `?hands=procedural` to the URL to use them, or `?hands=debug` to draw the skeletons.
 
@@ -155,7 +155,7 @@ The scenes move. The clouds drift with the wind and their shapes evolve as they 
 |---|---|---|
 | ![Clouds drifting](docs/screenshots/backdrop-clouds.gif) | ![Stars turning](docs/screenshots/backdrop-stars.gif) | ![Sand blowing](docs/screenshots/backdrop-dunes.gif) |
 
-The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. You can also load a local video file with **Choose video…** to project it onto the backdrop plate (`src/backdropvideo.js`). Press `B` to cycle through the eleven procedural scenes. A change cross-fades over 0.6 seconds. Each procedural scene downloads nothing and stays the same size on every device, and every scene shader is precompiled at startup so switching themes mid-playback never stalls.
+The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. You can also load a local video file with **Choose video…** to project it onto the backdrop plate (`src/backdropvideo.js`). Press `B` to cycle through the eleven backdrop options, including **Off**. A change cross-fades over 0.6 seconds. Each procedural scene downloads nothing and stays the same size on every device, and every scene shader is precompiled at startup so switching themes mid-playback never stalls.
 
 For per-world object lists, tier 0 / tier 2 triangle budgets, MIDI bindings, fog colours, and screenshots, see [docs/backdrops.md](docs/backdrops.md). The Blackhole world adapts the design of [ibra-kdbra/black-hole](https://github.com/ibra-kdbra/black-hole) (MIT License).
 
@@ -269,7 +269,7 @@ On a phone the header takes three rows and the transport takes two, so the seek 
 | [@tonejs/midi](https://github.com/Tonejs/Midi) | 2.0.28 | MIDI parsing |
 | [Vite](https://vite.dev/) | 7 | Dev server and static build |
 
-The renderer boots Three.js r187's `WebGPURenderer` (with automatic WebGL 2 fallback), ACES filmic tone mapping, and soft shadows. Piano surfaces, hand skin/nails, and Key FX use procedural WebGPU/TSL `MeshPhysicalNodeMaterial` / `MeshStandardNodeMaterial` shaders with standard PBR fallbacks.
+The renderer boots Three.js r187's `WebGPURenderer` (with automatic WebGL 2 fallback), ACES filmic tone mapping, and soft shadows. Piano surfaces, hand skin/nails, and Key FX use procedural WebGPU/TSL `MeshPhysicalNodeMaterial`, `MeshStandardNodeMaterial`, and `MeshBasicNodeMaterial` shaders with standard-material fallbacks. The build output is about 628 kB gzipped.
 
 ## Quick start
 
@@ -358,8 +358,8 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | File | Role |
 |---|---|
 | `src/layout.js` | Key geometry for all 88 keys. No Three.js import. |
-| `src/chords.js` | Chord grouping (`25 ms` window) and cross-track deduplication (`12 ms`). No Three.js import. |
-| `src/fingering.js` | Hand split, biomechanical crossing/span costs, fast repeated-note rotation, and beam-search finger assignment. No Three.js import. |
+| `src/chords.js` | Chord grouping (`25 ms` window) into per-hand finger maps. No Three.js import. |
+| `src/fingering.js` | Hand split, `12 ms` cross-track deduplication, biomechanical crossing/span costs, fast repeated-note rotation, and beam-search finger assignment. No Three.js import. |
 | `src/motion.js` | Tempo-adaptive Fritsch-Carlson cubic Hermite wrist splines, ballistic finger strike/release envelopes, and held-key anchoring. No Three.js import. |
 | `src/renderer.js` | Three.js r187 `WebGPURenderer` bootstrap with automatic WebGL 2 fallback. |
 | `src/postfx.js` | Opt-in selective MRT bloom (`?bloom=1`) via `RenderPipeline`. |
