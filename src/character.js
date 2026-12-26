@@ -83,9 +83,10 @@ export class CharacterManager {
     );
     this.suppressesStandaloneHands = mode.suppressStandaloneHands;
     if (!this.hands) return;
-    if (typeof this.hands.setMeshSuppressed === 'function') {
-      this.hands.setMeshSuppressed(mode.suppressStandaloneHands);
-    } else if (!mode.suppressStandaloneHands && typeof this.hands.setVisible === 'function') {
+    if (mode.suppressStandaloneHands) {
+      if (this.hands.L?.root) this.hands.L.root.visible = false;
+      if (this.hands.R?.root) this.hands.R.root.visible = false;
+    } else if (typeof this.hands.setVisible === 'function') {
       this.hands.setVisible(this.hands.visible);
     }
   }

@@ -19,10 +19,10 @@ describe('characterbones normalization and facing', () => {
     assert.equal(normalizeHumanoidBoneName('unknownBone'), null);
   });
 
-  it('rotates VRM 0.x by PI and leaves VRM 1.0 at 0 to face the keyboard (-Z)', () => {
-    assert.equal(vrmFacingYaw('vrm0'), Math.PI);
-    assert.equal(vrmFacingYaw('vrm1'), 0);
-    assert.equal(vrmFacingYaw('name-fallback'), 0);
+  it('leaves VRM 0.x at 0 and rotates VRM 1.0 / glTF by PI to face the keyboard (-Z)', () => {
+    assert.equal(vrmFacingYaw('vrm0'), 0);
+    assert.equal(vrmFacingYaw('vrm1'), Math.PI);
+    assert.equal(vrmFacingYaw('name-fallback'), Math.PI);
   });
 });
 

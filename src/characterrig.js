@@ -151,6 +151,8 @@ export class CharacterRig {
     this.modelRoot = gltf.scene;
     this.materials = normalizeCharacterMaterials(this.modelRoot);
 
+    // Resolve GLTF node indices to Three.js Object3D instances synchronously
+    // when available via parser associations, falling back to name lookup.
     const nodeCache = new Map();
     const associations = gltf.parser?.associations;
     if (associations && typeof associations.forEach === 'function') {
@@ -180,11 +182,13 @@ export class CharacterRig {
     this.hasArmChain = this.rigInfo.hasArmChain;
     this.hasFingers = this.rigInfo.hasFingers;
 
+    // Estimate standing height in metres from head/hips/foot rest positions.
     this.modelRoot.updateMatrixWorld(true);
     const heightM = this._measureHeightM(preset?.defaultHeightM || 1.65);
     this.heightM = heightM;
     this.anchor = seatedAnchor(pianoModel, heightM);
 
+    // Build pivot holding the scaled + oriented VRM model.
     this.avatarPivot = new THREE.Group();
     this.avatarPivot.name = 'character-avatar-pivot';
     this.avatarPivot.scale.setScalar(this.anchor.scale);
@@ -192,9 +196,11 @@ export class CharacterRig {
     this.avatarPivot.add(this.modelRoot);
     this.root.add(this.avatarPivot);
 
+    // Procedural piano bench aligned to piano model.
     this.bench = buildPianoBench(this.anchor);
     this.root.add(this.bench.group);
 
+    // Capture bind-pose quaternions and segment lengths before posing.
     this._restQuats = new Map();
     this._restDirs = new Map();
     this._armLengths = {
@@ -205,6 +211,7 @@ export class CharacterRig {
     };
     this._captureBindPose();
 
+    // Position the avatar so its hips sit directly on anchor.pelvisPos.
     this._hipsOffsetLocal = new THREE.Vector3();
     this._calibrateSeatedRoot();
 
@@ -232,6 +239,7 @@ export class CharacterRig {
     this._camArr = [0, 36, 103];
     this._headArr = [0, 14, 22];
 
+    // Smoothed kinematic state
     this._smoothLeanX = 0;
     this._smoothLeanZ = -0.6;
     this._smoothYaw = 0;
@@ -286,6 +294,7 @@ export class CharacterRig {
       if (Number.isFinite(worldLen) && worldLen > 1) {
         this._armLengths[lenKey] = worldLen;
       }
+      // Direction from parent to child expressed in parent bone's local rest frame.
       pBone.getWorldQuaternion(qInv).invert();
       const localDir = p2.clone().sub(p1).normalize().applyQuaternion(qInv);
       if (localDir.lengthSq() > 0.01) {
@@ -349,9 +358,11 @@ export class CharacterRig {
     if (this._vB.lengthSq() < 1e-6) return;
     this._vB.normalize();
 
+    // Transform desired world direction into parent's local coordinate frame.
     bone.parent.getWorldQuaternion(this._qParentInv).invert();
     this._vC.copy(this._vB).applyQuaternion(this._qParentInv).normalize();
 
+    // Rotate restDir (expressed in bone local frame) to align with desired dir in parent frame.
     const restQuat = this._restQuats.get(boneKey);
     this._vD.copy(restDir).applyQuaternion(restQuat).normalize();
     this._qA.setFromUnitVectors(this._vD, this._vC);
@@ -396,7 +407,9 @@ export class CharacterRig {
     if (!this.hasFingers || !handCtrl?.curls) return;
     const sidePrefix = side === 'L' ? 'left' : 'right';
     const curls = handCtrl.curls;
-    const curlSign = side === 'L' ? -1 : 1;
+    // In VRM 0.x T-pose (facing -Z), left fingers extend along -X (curl down = +Z)
+    // and right fingers along +X (curl down = -Z); VRM 1.0 (facing +Z) flips X/Z.
+    const curlSign = (side === 'L' ? 1 : -1) * (this.format === 'vrm0' ? 1 : -1);
 
     for (let f = 1; f <= 5; f++) {
       const fCurls = curls[f];
@@ -429,6 +442,7 @@ export class CharacterRig {
 
     const policy = characterVisibilityPolicy(presetName, this._camArr, this._headArr);
 
+    // Hide head cleanly via bone scale when top/close/near-head would occlude keys.
     const hideHead = !policy.showHead;
     if (hideHead !== this._headHidden && this.bones.head) {
       this._headHidden = hideHead;
@@ -465,6 +479,7 @@ export class CharacterRig {
     this._wristRArr[1] = posR ? posR.y : 1.5;
     this._wristRArr[2] = posR ? posR.z : 5.5;
 
+    // 1. Torso sway & seated pelvis placement
     const sway = torsoSway(this._wristLArr[0], this._wristRArr[0], energy, this._swayOut);
     this._smoothLeanX += (sway.leanX - this._smoothLeanX) * alpha;
     this._smoothLeanZ += (sway.leanZ - this._smoothLeanZ) * alpha;
@@ -472,34 +487,56 @@ export class CharacterRig {
     this._smoothPitch += (sway.spinePitch - this._smoothPitch) * alpha;
     this._smoothRoll += (sway.chestRoll - this._smoothRoll) * alpha;
 
+    // After GLTFLoader, VRM 0.x local forward is -Z (yaw 0) while VRM 1.0 / glTF
+    // local forward is +Z (rotated PI around Y). `forwardSign` aligns local X/Z
+    // rotations (torso pitch/roll, thigh/knee/ankle flexion, gaze pitch) for both.
+    const forwardSign = this.format === 'vrm0' ? 1 : -1;
+
     this._applyRootPosition(this._smoothLeanX, this._smoothLeanZ);
-    this._applyDeltaEuler('spine', this._smoothPitch * 0.55, this._smoothYaw * 0.55, this._smoothRoll * 0.5);
-    this._applyDeltaEuler('chest', this._smoothPitch * 0.45, this._smoothYaw * 0.45, this._smoothRoll * 0.5);
+    this._applyDeltaEuler(
+      'spine',
+      -forwardSign * this._smoothPitch * 0.55,
+      this._smoothYaw * 0.55,
+      forwardSign * this._smoothRoll * 0.5,
+    );
+    this._applyDeltaEuler(
+      'chest',
+      -forwardSign * this._smoothPitch * 0.45,
+      this._smoothYaw * 0.45,
+      forwardSign * this._smoothRoll * 0.5,
+    );
 
+    // 2. Seated legs + pedal ankle articulation
+    // Positive X-pitch swings a -Y thigh toward -Z (VRM 0.x forward); negative
+    // X-pitch swings it toward +Z (VRM 1.0 forward). Knees counter-rotate so shins
+    // drop vertically toward the pedals.
     const foot = pedalFootAngles(pedals, this._pedalOut);
-    const legSign = this.format === 'vrm0' ? 1 : -1;
-    this._applyDeltaEuler('leftUpperLeg', legSign * -1.45, 0.08, -0.06);
-    this._applyDeltaEuler('rightUpperLeg', legSign * -1.45, -0.08, 0.06);
-    this._applyDeltaEuler('leftLowerLeg', legSign * 1.42, 0, 0);
-    this._applyDeltaEuler('rightLowerLeg', legSign * 1.42, 0, 0);
-    this._applyDeltaEuler('leftFoot', legSign * foot.leftAnklePitch, 0, 0);
-    this._applyDeltaEuler('rightFoot', legSign * foot.rightAnklePitch, 0, 0);
+    this._applyDeltaEuler('leftUpperLeg', forwardSign * 1.45, 0, 0);
+    this._applyDeltaEuler('rightUpperLeg', forwardSign * 1.45, 0, 0);
+    this._applyDeltaEuler('leftLowerLeg', forwardSign * -1.42, 0, 0);
+    this._applyDeltaEuler('rightLowerLeg', forwardSign * -1.42, 0, 0);
+    this._applyDeltaEuler('leftFoot', forwardSign * -foot.leftAnklePitch, 0, 0);
+    this._applyDeltaEuler('rightFoot', forwardSign * -foot.rightAnklePitch, 0, 0);
 
+    // 3. Head gaze tracking the active playing region
     const gaze = headGazeTarget(this._wristLArr, this._wristRArr, 0.5, this._gazeOut);
     this._smoothGazeYaw += (gaze.yaw - this._smoothGazeYaw) * alpha;
     this._smoothGazePitch += (gaze.pitch - this._smoothGazePitch) * alpha;
-    this._applyDeltaEuler('neck', -this._smoothGazePitch * 0.35, this._smoothGazeYaw * 0.4, 0);
-    this._applyDeltaEuler('head', -this._smoothGazePitch * 0.65, this._smoothGazeYaw * 0.6, 0);
+    this._applyDeltaEuler('neck', forwardSign * this._smoothGazePitch * 0.35, this._smoothGazeYaw * 0.4, 0);
+    this._applyDeltaEuler('head', forwardSign * this._smoothGazePitch * 0.65, this._smoothGazeYaw * 0.6, 0);
 
+    // 4. 2-bone arm IK locked onto live wrist positions from hands.js
     this.root.updateMatrixWorld(true);
     if (this.hasArmChain) {
       if (posL) this._poseArm('L', posL, this._poleL);
       if (posR) this._poseArm('R', posR, this._poleR);
     }
 
+    // 5. Finger articulation from RiggedHand curls
     if (hands?.L) this._poseFingers('L', hands.L);
     if (hands?.R) this._poseFingers('R', hands.R);
 
+    // 6. Camera-preset occlusion & near-head protection
     this._applyVisibilityPolicy(preset, camera);
   }
 

@@ -123,10 +123,11 @@ function traverseNodes(root, visit) {
 /**
  * Determine root Y-rotation needed so the character faces `-Z` (toward the
  * piano keyboard from the seated bench at `+Z`).
- * VRM 0.x models face `+Z` in bind pose; VRM 1.0 models face `-Z`.
+ * After GLTFLoader, VRM 0.x models already face `-Z` in bind pose; VRM 1.0
+ * and standard glTF 2.0 rigs face `+Z` and need a `Math.PI` Y-rotation.
  */
 export function vrmFacingYaw(format) {
-  return format === 'vrm0' ? Math.PI : 0;
+  return format === 'vrm0' ? 0 : Math.PI;
 }
 
 /**
