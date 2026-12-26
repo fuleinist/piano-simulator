@@ -2,7 +2,7 @@
 
 <img src="public/brand/logo.png" alt="Piano Simulator logo" width="128" />
 
-A browser piano visualizer for practice and video recording. It loads a MIDI file, draws all 88 keys, and animates two hands that play the piece. Colored bars glide from far behind the piano toward the keys to show each note before it sounds. A sampled grand piano plays the audio.
+A browser piano visualizer for practice and video recording. It loads a MIDI file, draws all 88 keys, and animates two hands that play the piece. Colored bars glide from far behind the piano toward the keys to show each note before it sounds. A multi-velocity sampled piano with a mastering DSP chain and convolution reverb plays the audio.
 
 ![Performance view](docs/screenshots/perform.png)
 
@@ -11,7 +11,13 @@ A browser piano visualizer for practice and video recording. It loads a MIDI fil
 ### Full 88-key keyboard and 3D piano
 The keyboard spans A0 to C8. It holds 52 white keys and 36 black keys. Each key uses the correct width and offset, with beveled white-key overhang lips, tapered satin-ebony black keys, and a crimson backrail felt strip. A key dips when a note sounds and glows in the color of its hand.
 
-Two procedural 3D piano bodies are available in the **Piano** panel, built to real-world proportions (`1 unit = 23.5 mm`, key tops `729 mm` above the floor): **Grand** (Yamaha C3X-class ~1490 × 1860 × 1830 mm open: raised open beveled S-curved top lid with folded front flap hinged along the bass spine, dark-wood underside, treble prop stick, brass spine hinges, arched concert music desk, curved open fallboard, S-curved cheek arms, bentwood rim with lower molding, exposed Sitka spruce soundboard, cast-iron harp, overstrung strings, tuning pins, hammers, three tapered square legs with curved capitals & brass casters, and a 3-pedal lyre) and **Upright** (Yamaha U1-class ~1530 × 620 × 1235 mm: full lower and upper framed cabinet, open fallboard and music desk ledge, sculpted S-curved cheek arms, beveled overhanging top lid, brass hinges, tapered console legs on side toe-block runners with casters, and 3 recessed brass pedals). Six curated finishes (**Ebony Gloss**, **Pearl White**, **Polished Walnut**, **Mahogany**, **Satin Oak**, **Midnight Blue**) and a custom body colour picker update the case material live without stalling playback. Both models animate all three brass pedals from the piece's MIDI pedal state, and the falling note bars render as a foreground overlay so they stay unobstructed across all five camera presets. Press `G` to switch between Grand and Upright.
+Three display modes are available in the **Piano** panel, with both 3D bodies built to real-world proportions (`1 unit = 23.5 mm`, key tops `729 mm` above the floor):
+
+- **Grand** (Yamaha C3X-class ~1490 × 1860 × 1830 mm open): raised open beveled S-curved top lid with folded front flap hinged along the bass spine, dark-wood underside, treble prop stick, brass spine hinges, curved open fallboard, S-curved cheek arms, bentwood rim with lower molding, exposed Sitka spruce soundboard, cast-iron harp, trichord and bichord overstrung strings with agraffes, felt braids, hitch pins, and tuning pins, 88 live-animated sculpted natural-wood hammers seated flush against the strings at rest, three tapered square legs with curved capitals & brass casters, and a 3-pedal lyre. The music desk is omitted so the harp, strings, and hammers remain clearly visible.
+- **Upright** (Yamaha U1-class ~1530 × 620 × 1235 mm): open-front upper acoustic bay exposing the Sitka spruce soundboard, gilded cast-iron harp and section struts, vertical steel treble trichords, diagonally overstrung copper bass strings, pressure bar, dark tuning pins, felt braids, wooden hammer rest rail, lower action sticker rods, and 88 live-animated sculpted hammers, paired with the lower framed cabinet, open fallboard, beveled overhanging top lid, brass hinges, tapered console legs on side toe-block runners with casters, and 3 recessed brass pedals.
+- **Keys**: hides the 3D piano body while keeping all 88 keys, key dips, hand animations, falling bars, and key effects rendered.
+
+Every struck key drives an 88-slot escapement hammer physics bank (`src/piano/hammerpolicy.js`): velocity-scaled throw (18–38 ms), immediate string-impact rebound, backcheck catch at ~28% travel while held, smooth return on release, and una corda (CC67) lateral hammer shift on the Grand or rest-rail tilt on the Upright. Case surfaces, interior wood, hammer felt, and keys use procedural WebGPU/TSL `MeshPhysicalNodeMaterial` shading (with `MeshPhysicalMaterial` fallback), with satin-ebony black-key reflectance tuned so black keys stay deep and readable even from high top-down angles. Six curated finishes (**Ebony Gloss**, **Pearl White**, **Polished Walnut**, **Mahogany**, **Satin Oak**, **Midnight Blue**) and a custom body colour picker update the case material live without stalling playback. Both 3D bodies animate all three brass pedals from the piece's MIDI pedal state, and the falling note bars render as a foreground overlay so they stay unobstructed across all five camera presets. Press `G` to cycle through Grand, Upright, and Keys.
 
 | Concert Grand (Ebony Gloss) | Upright (Polished Walnut) |
 |---|---|
@@ -31,15 +37,15 @@ A MIDI file can carry the piano pedals as control changes. CC64 is the damper pe
 
 | Pedal | CC | Color | Effect |
 |---|---|---|---|
-| Damper (sustain) | 64 | Teal | A tone rings after its key lifts, until the pedal lifts. |
-| Sostenuto | 66 | Violet | The pedal holds the tones that sound as it goes down. |
-| Soft (una corda) | 67 | Amber | New tones start at 60% of their velocity. |
+| Damper (sustain) | 64 | Teal | Continuous half-pedaling (`0.25`–`0.75`); rings after key release until the pedal lifts. |
+| Sostenuto | 66 | Violet | Holds the tones that are already sounding as the pedal goes down. |
+| Soft (una corda) | 67 | Amber | Scales new note velocity to 60%, darkens tone via a low-pass filter (`16 kHz → 3.6 kHz`), and shifts the 3D hammer action. |
 
 A span rides in with the note bars, so a pedal press reaches the strike line at the moment it sounds. A lane is empty until its pedal goes down. The transport shows the pedals that are down, for example `Pedal: damper`.
 
 The player lifts every pedal at the end of a piece, so the last chord rings out and then stops. A piece with no pedal events shows no lane and no readout.
 
-Fifteen of the 18 built-in pieces carry the damper pedal. Three of them also carry the soft pedal, and the Nutcracker Andante carries all three pedals. The other three pieces carry no pedal event at all. The soft pedal changes the level only. A sampler cannot move its hammers, so the tone does not darken.
+Eighteen of the 21 built-in pieces carry the damper pedal, three also carry the soft pedal, and two carry all three pedals: the Nutcracker Andante and the Bach WTC II Prelude. The other three carry no pedal event at all. In addition to reducing attack velocity to 60%, CC67 engages a low-pass tone filter (`16 kHz → 3.6 kHz`) to darken high harmonics and shifts the Grand hammer rail laterally (or tilts the Upright rest rail forward).
 
 ### Sheet music
 A translucent white band sits over the top of the stage and scrolls the piece past a fixed amber marker. The band is 60% transparent, so the falling note bars stay visible behind it. The right hand takes the upper staff and the left hand takes the lower staff. A note outside its staff draws ledger lines. A note that sounds turns green.
@@ -67,7 +73,7 @@ The paper is an HTML layer, not part of the WebGL scene. A recording captures th
 ![Sheet music over the stage](docs/screenshots/score.png)
 
 ### Two rigged hands
-Each hand is a skinned mesh with 25 joints, the WebXR hand skeleton. The mesh comes from the `generic-hand` profile of the WebXR Input Profiles, which is the asset Three.js uses for hand tracking. A rig module poses the bones, and a contact solve places the wrist so the playing fingertips meet their keys.
+Each hand is a skinned mesh with 25 joints, the WebXR hand skeleton. The mesh comes from the `generic-hand` profile of the WebXR Input Profiles, which is the asset Three.js uses for hand tracking. A rig module poses the bones, and a contact solve places the wrist so the playing fingertips meet their keys. Each hand extends into a tapered black concert-pianist suit sleeve with four outer cuff buttons and a soft cuff fade (`src/handpolicy.js`), shaded with procedural TSL skin, warm knuckle highlights, and glossy fingernails (`src/handmaterial.js`) under a tighter keyboard-scoped shadow frustum for crisp fingertip contact shadows.
 
 ![Both hands on the keys](docs/screenshots/hands.png)
 
@@ -77,11 +83,11 @@ A finger fans at its knuckle, not across the palm. Each metacarpal holds its bin
 
 Each key has its own strike depth. A black key ends about 17 mm before the white strike line, so the solve aims a black-key finger at the black key. Each chord also gets a depth range, because the thumb reaches about 80 mm less far forward than the fingers.
 
-A hand also travels between chords instead of teleporting. Each chord gets a window in song time, sized from the distance the wrist covers and bounded by the gap since the previous chord, because a finger that still holds its key must not be dragged off it. Across that window the fingers fan and the palm rolls, with an ease that starts and ends at rest. The window closes on the note, so the spread the solve placed is the spread the strike uses, and a seek lands mid-travel instead of snapping to the chord. Measured over two 20-second runs of Für Elise, the largest single-frame change to a finger's spread fell from 31° to 12°.
+Hands travel smoothly between chords in song time instead of teleporting (`src/motion.js`). A tempo-adaptive Fritsch-Carlson cubic Hermite wrist spline interpolates chord waypoints with precomputed per-chord waypoint velocities, speed-scaled timing, small-shift arc suppression, and world-space anchoring (with smooth release ramps) for sustaining fingers so held keys are not dragged off. Individual fingers follow gap-clamped ballistic strike and pre-lift envelopes so rapid passages stay crisp. At the phrase level (`src/handpolicy.js`), 250 ms wrist-Z stabilization eliminates depth chatter while respecting key strike ranges, paired with shoulder-anchored wrist yaw, black-key wrist pitch, and phrase-smoothed bidirectional forearm pronation/supination with inertia damping.
 
 The solve trims the curl of each finger until its tip meets its own key. It fans each finger at its knuckle to reach a wide chord, and it lifts the wrist when a chord lies beyond the reach of the hand. Between notes the resting fingers straighten and hover above the keys. On a strike they curl to the key surface. When the thumb still misses, the solve turns the palm about its forward axis, which dips the thumb side.
 
-A fingering engine assigns the fingers. It groups notes into chords, splits them between the hands, and searches for a comfortable assignment. A beam search limits the hand span and prefers small shifts. The hand split follows the score rule that the lower staff is the left hand and the upper staff is the right hand, whatever the pitch: a track that names its hand, such as "Piano left", keeps all of its notes on that hand. Only a track with no name falls back to middle C. The layout, fingering, and rig modules import no Three.js, so you can test them in Node.
+A fingering engine (`src/fingering.js`) assigns the fingers. It groups notes with a tight `25 ms` chord window and `12 ms` cross-track deduplication, splits them between the hands, and runs a beam search with biomechanical thumb-under/finger-over crossing costs, comfortable pair-span limits, and fast repeated-note finger rotation (for gaps under `140 ms`). The hand split follows the score rule that the lower staff is the left hand and the upper staff is the right hand, whatever the pitch: a track that names its hand, such as "Piano left", keeps all of its notes on that hand. Only a track with no name falls back to middle C. The layout, chord, fingering, motion, hand policy, and rig modules import no Three.js, so you can test them in Node.
 
 The original primitive hands remain as a fallback. Add `?hands=procedural` to the URL to use them, or `?hands=debug` to draw the skeletons.
 
@@ -119,8 +125,10 @@ Save keeps the file in the local library, so it joins **My MIDI files**. Load pl
 
 The Internet Archive allows a browser to call its search API, but not its file download. A small Worker route, `/api/midi`, adds the missing CORS header. The route accepts only `https` downloads from `archive.org` or its storage hosts, refuses a foreign origin, caps a file at 8 MB, caches a download for a day, and limits each client to 60 requests a minute. A development server runs the same handler as middleware, so the feature works without a deploy.
 
-### Sampled audio
-A Tone.js sampler plays the Salamander grand piano set. The set holds 30 samples across the range. A freeverb adds room tone. The browser needs one click before it can start audio.
+### Sampled audio and Sound presets
+A progressive multi-velocity Tone.js sampler bank (`src/samplerbank.js`, `src/audiopolicy.js`) plays the Salamander Grand piano across four velocity layers (`pp`, `mp`, `mf`, `ff` — `v3`, `v7`, `v11`, `v15`) with per-layer felt-hammer brightness filters, three acoustic register zones (bass, mid, and undamped top treble MIDI 90–108 with stereo bench panning), and a convex hammer velocity curve (`0.08` floor, `1.55` exponent, plus melody voicing lift). Audio runs through a mastering DSP chain (28 Hz high-pass filter, 3-band EQ, compressor, `-1 dB` limiter) and a procedural stereo concert-hall convolution reverb synthesized at startup with zero external impulse-response files.
+
+The **Sound** panel exposes three **Voice** presets (**Grand**, **Upright**, **Studio**), four **Room** acoustic presets (**Dry**, **Studio**, **Hall**, **Cathedral**), and a **Match backdrop** toggle that automatically pairs the room acoustics to the active backdrop scene. The browser needs one click before it can start audio.
 
 ### Playback that survives a hidden tab
 The piece keeps its own time. The player reads the time from the audio clock, which the browser runs for the sound it plays. A frame that arrives late, or not at all, therefore cannot slow the piece. The notes are placed on that clock two seconds ahead, so the rhythm holds while the page draws no frames. A background tab, a minimised window, or a locked phone continues to play. Only the transport controls stop or slow the piece.
@@ -147,7 +155,7 @@ The scenes move. The clouds drift with the wind and their shapes evolve as they 
 |---|---|---|
 | ![Clouds drifting](docs/screenshots/backdrop-clouds.gif) | ![Stars turning](docs/screenshots/backdrop-stars.gif) | ![Sand blowing](docs/screenshots/backdrop-dunes.gif) |
 
-The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. Press B to cycle through the eleven. A change cross-fades over 0.6 seconds. Each scene is procedural, so nothing is downloaded and the scenes are the same size on every device. Every scene shader is precompiled at startup so switching themes mid-playback never stalls.
+The **Backdrop** buttons in the panel pick a scene, and **Off** returns to the plain stage. You can also load a local video file with **Choose video…** to project it onto the backdrop plate (`src/backdropvideo.js`). Press `B` to cycle through the eleven backdrop options, including **Off**. A change cross-fades over 0.6 seconds. Each procedural scene downloads nothing and stays the same size on every device, and every scene shader is precompiled at startup so switching themes mid-playback never stalls.
 
 For per-world object lists, tier 0 / tier 2 triangle budgets, MIDI bindings, fog colours, and screenshots, see [docs/backdrops.md](docs/backdrops.md). The Blackhole world adapts the design of [ibra-kdbra/black-hole](https://github.com/ibra-kdbra/black-hole) (MIT License).
 
@@ -227,6 +235,9 @@ A 16:9 frame holds the whole keyboard from the default view, so a landscape capt
 
 A recording stops by itself when the piece ends. It keeps rolling for 2 seconds after the last note, so the final chord and its room tone stay in the file. Press Stop to end a recording early. The loop toggle cancels the automatic stop, because a looped piece never ends.
 
+### Multilingual interface
+The UI supports six languages — **English**, **中文**, **日本語**, **한국어**, **Français**, and **Deutsch** (`src/i18n.js`, `src/i18nui.js`) — covering all controls, dialogs, piano models, sound presets, backdrops, and status readouts.
+
 ## Screenshots
 
 All images show the first piece at about 59 seconds. Both hands play a three-note chord at that moment.
@@ -254,11 +265,11 @@ On a phone the header takes three rows and the transport takes two, so the seek 
 | Library | Version | Role |
 |---|---|---|
 | [Three.js](https://threejs.org/) | 0.187.0 | 3D rendering, materials, and controls |
-| [Tone.js](https://tonejs.github.io/) | 15.1.22 | Audio sampler, reverb, and transport |
+| [Tone.js](https://tonejs.github.io/) | 15.1.22 | Multi-velocity sampler bank, DSP mastering chain, convolution reverb, and transport |
 | [@tonejs/midi](https://github.com/Tonejs/Midi) | 2.0.28 | MIDI parsing |
 | [Vite](https://vite.dev/) | 7 | Dev server and static build |
 
-The renderer uses ACES filmic tone mapping and soft shadows. The hand material uses `MeshPhysicalMaterial` with sheen to approximate skin. The build output is about 299 kB gzipped.
+The renderer boots Three.js r187's `WebGPURenderer` (with automatic WebGL 2 fallback), ACES filmic tone mapping, and soft shadows. Piano surfaces, hand skin/nails, and Key FX use procedural WebGPU/TSL `MeshPhysicalNodeMaterial`, `MeshStandardNodeMaterial`, and `MeshBasicNodeMaterial` shaders with standard-material fallbacks. The build output is about 628 kB gzipped.
 
 ## Quick start
 
@@ -303,7 +314,7 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 
 | Control | Action |
 |---|---|
-| Piece picker | Search the 18 built-in pieces by title or composer, then pick one. |
+| Piece picker | Search the 21 built-in pieces by title or composer, then pick one. |
 | Load MIDI | Open any standard MIDI file from your disk. The file stays in the library. |
 | Library | List the stored files. Load, rename, or delete one. |
 | Find music | Search the Internet Archive. Load a result, or save it to the library. |
@@ -315,11 +326,13 @@ Add them with `gh secret set CLOUDFLARE_API_TOKEN` and `gh secret set CLOUDFLARE
 | Sheet music | Show or hide the score over the stage. Press M to toggle it. |
 | Key labels | Show a note letter and a finger-number badge on each sounding key. Press K to toggle them. |
 | View buttons | Switch between top, perform, front, side, and close views. |
-| Piano model buttons | Switch live between Concert Grand and Upright bodies. Press G to toggle between them. |
+| Piano model buttons | Switch live between **Grand**, **Upright**, and **Keys** (keys-only). Press `G` to cycle through them. |
 | Piano finish swatches & colour | Pick one of six lacquer or wood-grain finishes, or choose any custom body colour. |
-| Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, beach, lake, forest, stars, dunes, impasto, blackhole, or stage. Press B to cycle through them. |
+| Backdrop buttons | Pick the scene under the piano: off, clouds, ocean, beach, lake, forest, stars, dunes, impasto, blackhole, or stage. Press `B` to cycle through them. |
+| Video backdrop | Choose a local video file to play on the backdrop plate, or clear it. |
 | Key FX buttons | Pick the effect on a struck key: off, fire, sparkle, lighting, oil painting, or quantum. Press F to cycle through them. |
 | FX colour | Set the main colour of the current effect. |
+| Sound Voice & Room | Pick a piano voice (**Grand**, **Upright**, **Studio**), room acoustics (**Dry**, **Studio**, **Hall**, **Cathedral**), or enable **Match backdrop**. |
 | Mouse drag | Rotate the camera. |
 | Mouse wheel | Zoom in and out. |
 | Right drag | Move the view left and right along the keys. |
@@ -345,24 +358,36 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 | File | Role |
 |---|---|
 | `src/layout.js` | Key geometry for all 88 keys. No Three.js import. |
-| `src/fingering.js` | Hand split, chord grouping, and finger assignment. No Three.js import. |
-| `src/scene.js` | Renderer, lights, camera presets, the camera anchor, and OrbitControls. |
-| `src/backdroppolicy.js` | The backdrop scenes with their colours, the plate's depth and size, the camera's far plane, the wind, the sky's turn, the quality tiers, and the tier step. No Three.js import. |
-| `src/backdropglsl.js` | The backdrop shaders, as strings. No import. |
-| `src/backdrop.js` | The offscreen target, the ground plane, the cross-fade quad, the shadow layer, and the tier clock. |
-| `src/pianopolicy.js` | Piano body models, finish presets, hex colour normalisation, pure geometry proportions, and budget ceilings. No Three.js import. |
-| `src/piano.js` | Procedural 3D piano controller: 88-key assembly, live Grand/Upright body switching, finish/colour updates, live 3-pedal animation, and disposal. |
-| `src/piano/` | Procedural piano helpers: PBR material and CanvasTexture generators (`materials.js`), key profiles and shared keybed (`keys.js`), Concert Grand body (`grand.js`), and Upright body (`upright.js`). |
+| `src/chords.js` | Chord grouping (`25 ms` window) into per-hand finger maps. No Three.js import. |
+| `src/fingering.js` | Hand split, `12 ms` cross-track deduplication, biomechanical crossing/span costs, fast repeated-note rotation, and beam-search finger assignment. No Three.js import. |
+| `src/motion.js` | Tempo-adaptive Fritsch-Carlson cubic Hermite wrist splines, ballistic finger strike/release envelopes, and held-key anchoring. No Three.js import. |
+| `src/renderer.js` | Three.js r187 `WebGPURenderer` bootstrap with automatic WebGL 2 fallback. |
+| `src/postfx.js` | Opt-in selective MRT bloom (`?bloom=1`) via `RenderPipeline`. |
+| `src/midibus.js`, `src/midibuspolicy.js` | 88×1 `DataTexture` MIDI state bus feeding shaders and backdrops. |
+| `src/scene.js` | Renderer, warm-cool stage lighting, camera presets, keyboard-scoped shadows, camera anchor, and OrbitControls. |
+| `src/backdroppolicy.js` | The backdrop scenes with their colours, plate depth/size, camera far plane, wind, sky turn, quality tiers, and tier step. No Three.js import. |
+| `src/backdrop.js`, `src/backdropcommon.js`, `src/backdropsky.js` | Backdrop manager, shared TSL/sky helpers, 0.6 s cross-fade, budget guard, and tier clock. |
+| `src/backdrops/` | Eleven procedural backdrop world modules (`off`, `clouds`, `ocean`, `beach`, `lake`, `forest`, `stars`, `dunes`, `impasto`, `blackhole`, `stage`). |
+| `src/backdropvideo.js`, `src/videopolicy.js` | Local video file backdrop loader and playback policy. |
+| `src/pianopolicy.js` | Piano body models (`grand`, `upright`, `keys`), finish presets, hex colour normalisation, opacity clamping, pure geometry proportions, and budget ceilings. No Three.js import. |
+| `src/piano.js` | Procedural 3D piano controller: 88-key assembly, live Grand/Upright/Keys switching, finish/colour updates, hammer bank stepping, live 3-pedal animation, and disposal. |
+| `src/piano/` | Procedural piano helpers: WebGPU/TSL wood, felt, and key materials (`materials.js`), key profiles and keybed (`keys.js`), Concert Grand body (`grand.js`), open-front Upright body (`upright.js`), sculpted hammer geometry (`hammers.js`), and escapement hammer physics (`hammerpolicy.js`). |
 | `src/bars.js` | The depth-travelling note bars and the pedal lanes. |
 | `src/fxpolicy.js` | The key press effects: the effect cycle, the colours, the size scale, the 3D descriptors of a strike and of a bridge, and the strike light. No Three.js import. |
 | `src/fx.js` | The effect draw layer: the instanced 3D meshes, the TSL node materials, the key-top glows, the bridges, and the light pool. |
 | `src/keylabelspolicy.js` | Key-label policy: the pitch-class names, the active-note selection, the anchor geometry, the colours, and the pool cap. No Three.js import. |
 | `src/keylabels.js` | The key-label overlay: the cached glyph textures, the fixed mesh pool, and the visibility toggle. |
 | `src/pedals.js` | Pedal parsing, the hold state, and the lane geometry. No Three.js import. |
-| `src/hands.js` | The hand models and the motion controller. |
+| `src/hands.js` | The rigged hand models, forearm sleeve, and motion controller. |
+| `src/handpolicy.js` | Hand ergonomics: shoulder-anchored wrist yaw, black-key pitch, phrase-level wrist-Z stabilization, damped forearm pronation/supination, and tailored suit sleeve/cuff policy. No Three.js import. |
+| `src/handmaterial.js`, `src/handmaterialpolicy.js` | Procedural TSL skin/nail shading and keyboard shadow frustum policy. |
 | `src/handprocedural.js` | The primitive fallback hands, built from capsules and boxes. |
 | `src/handrig.js` | Rig math: bind-pose calibration, finger pose, and key contact. No Three.js import. |
-| `src/player.js` | MIDI parsing, the Tone.js sampler, and the transport. |
+| `src/audiopolicy.js` | Mastering DSP chain, procedural hall IR synthesis, non-linear velocity curve, 4 velocity layers, register zones, continuous CC64 half-pedaling, and Voice/Room presets. No Tone.js import. |
+| `src/samplerbank.js` | Progressive multi-velocity Tone.js sampler bank and register-zone routing. |
+| `src/clock.js`, `src/schedule.js` | Audio-clock timebase and 2-second lookahead note scheduler for hidden-tab playback. |
+| `src/player.js` | MIDI parsing, sampler bank integration, pedal state, and transport. |
+| `src/i18n.js`, `src/i18nui.js` | Six-language UI dictionaries (EN/ZH/JA/KO/FR/DE), locale resolution, and DOM bindings. |
 | `src/speed.js` | The speed knob: the mapping from the knob to the tempo, the ends, and the clamp. No DOM import. |
 | `src/frames.js` | The two recording shapes and the fit maths. No Three.js import. |
 | `src/score.js` | Sheet layout: staff position, key signature, ledger lines, bar lines, and scroll speed. No DOM import. |
@@ -388,7 +413,7 @@ The code separates pure logic from rendering. You can test the logic in Node wit
 npm test
 ```
 
-`npm test` runs twenty-seven unit suites and the smoke test. The piano test checks the pure piano policy, finish presets, colour normalisation, white/black key profiles, headless Grand and Upright builds, triangle and draw-call budgets, Grand open-lid, prop-stick, and music-desk bounds, Upright upper-cabinet bounds, note-bar overlay rendering, live model/finish/colour/pedal updates, WGSL material compilation, and idempotent disposal. The speed test checks the knob mapping: 1.00x at the centre, 0.10x and 2.00x at the ends, a steady step on each half, and the label format. The backdrop test checks the scene table, the horizon rule, the plate's depth and size against the camera's far plane, the sky's horizon share, the wind and the sky's turn, the tier choice per device, the tier step on frame time, the target size, the draw cadence, and the shader structure. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. It also checks that the speed knob spans a symmetric track and that a drag changes the tempo once, when the drag ends. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 21 MIDIs, and runs the fingering engine on all 21 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 21 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 21 pieces pass.
+`npm test` runs 32 unit suites and the smoke test. The piano and hammer-policy tests check the pure piano policy, finish presets, colour normalisation, white/black key profiles (including high-angle satin-ebony reflectance), headless Grand, Upright, and Keys-only builds, triangle and draw-call budgets, escapement hammer physics, Grand open-lid/prop-stick and open-front Upright internal string/hammer bounds, procedural TSL materials, note-bar overlay rendering, live model/finish/colour/pedal updates, WGSL material compilation, and idempotent disposal. Additional suites cover the audio DSP chain, procedural hall IR, velocity layers, Voice/Room presets, and half-pedaling (`audio.test.mjs`), fast-passage fingering and Hermite/ballistic hand motion (`fingering.test.mjs`, `motion.test.mjs`, `handpolicy.test.mjs`, `handmaterial.test.mjs`), WebGPU renderer and selective PostFx (`renderer.test.mjs`, `postfx.test.mjs`), 88-key MidiBus (`midibus.test.mjs`), all eleven backdrop worlds (`backdrops.test.mjs`), and six-language i18n parity (`i18n.test.mjs`). The speed test checks the knob mapping: 1.00x at the centre, 0.10x and 2.00x at the ends, a steady step on each half, and the label format. The backdrop test checks the scene table, the horizon rule, the plate's depth and size against the camera's far plane, the sky's horizon share, the wind and the sky's turn, the tier choice per device, the tier step on frame time, the target size, the draw cadence, and the shader structure. The source test checks the licence labels, the result shape, the fan-out timeout, and the partial-failure rule. The proxy test checks the address allowlist, the origin check, the size cap, the rate limit, and the cache. The search test checks filtering, ranking, and the highlight ranges. The library test checks the content hash, the record shape, the sort order, and the quota-error test. The rig test checks the hand calibration, finger proportions, knuckle fan, and key contact against the bind pose in `tests/fixtures/`. The frames test checks the two video shapes and the fit maths. The key-light and chord tests check the key glow and the chord window. The bars test checks the length of a bar against its note, the stop at the next note on the same key, and the drawn instances in the scene. The fingering test checks the hand split against the staff rule, including a left-hand octave that sounds with the right hand. The pedal test checks the three control numbers, the span parsing, and the hold rule of each pedal. The score test checks the staff position of a pitch, the ledger-line rule, the chord grouping, and the bar-line times across a tempo change. It also checks the marks of a key signature, the spelling of a note in its key, and the key that a piece without a signature takes. The page wiring has its own check. It also checks that the speed knob spans a symmetric track and that a drag changes the tempo once, when the drag ends. The page test checks the pan pad, the view presets, and the camera anchor rule. The smoke test checks the key layout, reads the pedal spans of all 21 MIDIs, and runs the fingering engine on all 21 MIDIs. It asserts that no hand span exceeds 19 semitones. It also lays out the score of all 21 MIDIs and asserts that every note stays on the paper. It reads the key signature of every piece and asserts that the marks and the noteheads agree. It reads the bar length of every note and asserts that no bar runs past the next note on its key. All 21 pieces pass.
 
 `node tools/key-report.mjs` holds a second reader for the key signature. It walks the MIDI chunks itself, takes the meta event as a signed byte pair, and pairs the note events from the running status. It then checks the sheet against that read. All 14 pieces that name a key pass.
 
@@ -419,7 +444,6 @@ npm run fixtures
 - The rig cannot reach every chord with one curl set. About 11% of chords land more than 5 mm from their keys, and the worst land 56 mm away. The contact solve reports that gap rather than bending the hand further. A fan at the knuckle keeps the palm rigid, so it reaches less far than a metacarpal swing would.
 - The rig hand spans about 158 mm, against about 193 mm for an adult hand. All 16 right-hand tenth stretches therefore miss their keys by more than 10 mm.
 - The resting thumb dips up to 7 mm below the key top on some pinky-only chords. The wrist cannot rise further without lifting the playing pinky off its key.
-- Skin is a single material with no texture maps. The mesh carries no nails, pores, or creases.
 - The remote search needs the Worker route for a download. A plain static host serves the search but not the files.
 - The Internet Archive metadata is user-contributed. A result may be a poor rendition of the piece its title names.
 - The local library depends on browser storage. A private window, or a browser under storage pressure, may remove it.
