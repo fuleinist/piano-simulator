@@ -37,6 +37,11 @@ const MOUNTAIN_RADIUS = 455;
 const MOUNTAIN_BASE_Z = -4.0;
 const MOUNTAIN_HEIGHT = 52.0;
 
+/** Slow, coherent directional water-flow parameters for the mirror lake surface. */
+export const LAKE_FLOW_DIR = Object.freeze({ x: 0.82, y: 0.57 });
+export const LAKE_FLOW_SPEED = 0.38;
+export const LAKE_RIPPLE_SPEED = 0.62;
+
 /** Real geometry detail per quality tier (objects stay constant; triangles scale down). */
 const LAKE_TIERS = Object.freeze([
   { surfaceSegments: 160, mountainSegments: 160 },
@@ -304,14 +309,35 @@ function buildLakeVertex(_ctx, u, vLakeNormal, vCrustMask, vViewDepth) {
   const worldBase = vec3(pos.x, float(PLATE_Y), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
   const nearAtten = float(1.0).sub(smoothstep(35.0, 180.0, camDist));
+  const flowAtten = float(1.0).sub(smoothstep(45.0, 320.0, camDist));
   const crust = evalSaltCrustMask(pos.xy);
+  const openWater = float(1.0).sub(crust);
 
-  // Ambient capillary ripples on open water so reflections shimmer visibly while keeping mirror clarity.
-  const pA = pos.x.mul(0.14).add(pos.y.mul(0.22)).sub(t.mul(0.95));
-  const pB = pos.x.mul(-0.19).add(pos.y.mul(0.16)).add(t.mul(0.78));
-  const waterH = sin(pA).mul(0.14).add(cos(pB).mul(0.10)).mul(nearAtten).mul(float(1.0).sub(crust));
-  const dWaterDx = cos(pA).mul(0.14 * 0.14).add(sin(pB).mul(0.10 * 0.19)).mul(nearAtten).mul(float(1.0).sub(crust));
-  const dWaterDy = cos(pA).mul(0.14 * 0.22).sub(sin(pB).mul(0.10 * 0.16)).mul(nearAtten).mul(float(1.0).sub(crust));
+  // Coherent slowly-flowing wave trains advecting along LAKE_FLOW_DIR so the mirror lake
+  // glides gently across the frame while preserving crisp sky and mountain reflections.
+  const k1x = 0.085 * LAKE_FLOW_DIR.x;
+  const k1y = 0.085 * LAKE_FLOW_DIR.y;
+  const k2x = 0.145 * 0.94;
+  const k2y = 0.145 * 0.34;
+  const k3x = 0.21 * 0.56;
+  const k3y = 0.21 * 0.83;
+
+  const pA = pos.x.mul(k1x).add(pos.y.mul(k1y)).sub(t.mul(LAKE_FLOW_SPEED));
+  const pB = pos.x.mul(k2x).add(pos.y.mul(k2y)).sub(t.mul(LAKE_FLOW_SPEED * 1.32)).add(1.4);
+  const pC = pos.x.mul(k3x).add(pos.y.mul(k3y)).sub(t.mul(LAKE_RIPPLE_SPEED)).add(2.7);
+
+  const waterH = sin(pA).mul(0.13)
+    .add(sin(pB).mul(0.085))
+    .add(cos(pC).mul(0.045))
+    .mul(flowAtten).mul(openWater);
+  const dWaterDx = cos(pA).mul(0.13 * k1x)
+    .add(cos(pB).mul(0.085 * k2x))
+    .sub(sin(pC).mul(0.045 * k3x))
+    .mul(flowAtten).mul(openWater);
+  const dWaterDy = cos(pA).mul(0.13 * k1y)
+    .add(cos(pB).mul(0.085 * k2y))
+    .sub(sin(pC).mul(0.045 * k3y))
+    .mul(flowAtten).mul(openWater);
 
   // Low-relief 3D sculpted wet salt-crust ridges in the foreground shallows.
   const cA = pos.x.mul(0.26).add(pos.y.mul(0.34));
@@ -352,28 +378,42 @@ function buildLakeFragment(
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.lake.fog));
 
   const nearDetail = float(1.0).sub(smoothstep(22.0, 145.0, viewDist));
+  const flowDetail = float(1.0).sub(smoothstep(30.0, 280.0, viewDist));
   const V = normalize(positionWorld.sub(cameraPosition));
 
-  // Fine wet salt-crust granular relief & ultra-calm capillary micro-ripple field.
+  // Fine wet salt-crust granular relief (static on emergent flats).
   const crustDetail = ctx.fbm(ROT.mul(vec2(px.mul(0.46), py.mul(0.52))));
   const crustAA = float(1.0).sub(smoothstep(0.65, 2.2, fwidth(px.mul(0.46)).add(fwidth(py.mul(0.52)))));
-  const microRipple = sin(py.mul(1.95).sub(t.mul(2.15)).add(crustDetail.mul(2.6)))
-    .mul(0.5).add(0.5).mul(nearDetail);
+
+  // Slowly advecting directional current ripples along LAKE_FLOW_DIR (zero extra noise calls).
+  const flowAlong = px.mul(LAKE_FLOW_DIR.x).add(py.mul(LAKE_FLOW_DIR.y));
+  const flowCross = px.mul(-LAKE_FLOW_DIR.y).add(py.mul(LAKE_FLOW_DIR.x));
+  const flowAA = float(1.0).sub(smoothstep(0.85, 2.8, fwidth(flowAlong.mul(0.55)).add(fwidth(flowCross.mul(0.32)))));
+
+  const flowPhase1 = flowAlong.mul(0.52).sub(t.mul(LAKE_RIPPLE_SPEED * 1.05))
+    .add(sin(flowCross.mul(0.18).sub(t.mul(0.16))).mul(1.15));
+  const flowPhase2 = flowAlong.mul(0.96).add(flowCross.mul(0.28)).sub(t.mul(LAKE_RIPPLE_SPEED * 1.48))
+    .add(cos(flowCross.mul(0.24).add(t.mul(0.12))).mul(0.85));
+  const flowStreak = sin(flowCross.mul(0.34).add(sin(flowAlong.mul(0.09).sub(t.mul(LAKE_FLOW_SPEED * 0.55))).mul(1.4)));
+
+  const flowSlopeAlong = cos(flowPhase1).mul(0.028).add(cos(flowPhase2).mul(0.018)).mul(flowDetail).mul(flowAA);
+  const flowSlopeCross = sin(flowPhase1).mul(0.012).add(flowStreak.mul(0.014)).mul(flowDetail).mul(flowAA);
 
   // Foreground wet salt-crust emergence mask (leaves glassy water puddles between crusts).
   const rawCrust = evalSaltCrustMask(vec2(px, py));
   const crustPatch = smoothstep(0.42, 0.66, crustDetail.mul(0.78).add(rawCrust.mul(0.52)));
   const emergentCrust = clamp(rawCrust.mul(crustPatch).mul(1.25), 0.0, 1.0);
+  const openWater = float(1.0).sub(emergentCrust);
 
-  // Mirror normal with live capillary ripple motion on open lake; crisp granular bump on emergent salt crust.
+  // Mirror normal with slow directional water flow on open lake; crisp granular bump on emergent salt crust.
   const vN = normalize(vLakeNormal);
-  const waterPerturb = float(0.026).mul(nearDetail);
   const crustPerturb = float(0.28).mul(emergentCrust).mul(nearDetail).mul(crustAA);
-  const perturb = waterPerturb.add(crustPerturb);
+  const flowNx = flowSlopeAlong.mul(LAKE_FLOW_DIR.x).sub(flowSlopeCross.mul(LAKE_FLOW_DIR.y)).mul(openWater);
+  const flowNz = flowSlopeAlong.mul(-LAKE_FLOW_DIR.y).sub(flowSlopeCross.mul(LAKE_FLOW_DIR.x)).mul(openWater);
   const N = normalize(vec3(
-    vN.x.add(crustDetail.sub(0.5).mul(perturb)).add(microRipple.sub(0.5).mul(0.032).mul(float(1.0).sub(emergentCrust))),
+    vN.x.add(crustDetail.sub(0.5).mul(crustPerturb)).add(flowNx),
     vN.y,
-    vN.z.add(crustDetail.sub(0.5).mul(perturb.mul(0.9))).add(microRipple.sub(0.5).mul(0.044).mul(float(1.0).sub(emergentCrust))),
+    vN.z.add(crustDetail.sub(0.5).mul(crustPerturb.mul(0.9))).add(flowNz),
   ));
 
   // Reflected ray into the synchronized golden-hour sky + clouds + sun.
