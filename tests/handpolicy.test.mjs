@@ -21,6 +21,8 @@ import {
   stabilizePhraseWristZ,
   forearmRotation,
   smoothForearmRoll,
+  rotateWristOffset,
+  wristRotationCompensation,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -185,4 +187,26 @@ test('Phase 4: smoothForearmRoll damps note-rate roll flips and keeps slow phras
   assert.ok(Math.abs(isolated[0] - 0.15) < 1e-9, 'phrase before the rest keeps its roll');
   assert.ok(Math.abs(isolated[2]) < 1e-9, 'phrase after the rest starts from zero');
   assert.deepEqual(smoothForearmRoll([], []), []);
+});
+
+test('rotateWristOffset and wristRotationCompensation cancel post-solve yaw, pitch, and roll tip drift', () => {
+  const tip = [1.2, -2.1, -6.5];
+  // Identity rotation leaves vector unchanged.
+  assert.deepEqual(rotateWristOffset(tip, 0, 0, 0), tip);
+
+  // Positive yaw (right hand left of shoulder) swings a forward tip (-Z) toward -X;
+  // compensation shifts the wrist +X by the exact opposite amount so the tip stays pinned.
+  const yaw = 0.20;
+  const pitch = 0.05;
+  const roll = -0.18;
+  const rot = rotateWristOffset(tip, yaw, pitch, roll);
+  assert.ok(rot[0] < tip[0] - 1.0, `uncompensated yaw+roll drifts tip left (dx=${(rot[0] - tip[0]).toFixed(2)})`);
+
+  const comp = wristRotationCompensation([tip], [rot]);
+  assert.ok(Math.abs((rot[0] + comp[0]) - tip[0]) < 1e-12, 'X drift cancelled exactly');
+  assert.ok(Math.abs((rot[1] + comp[1]) - tip[1]) < 1e-12, 'Y drift cancelled exactly');
+  assert.ok(Math.abs((rot[2] + comp[2]) - tip[2]) < 1e-12, 'Z drift cancelled exactly');
+
+  // Empty inputs return zero vector cleanly.
+  assert.deepEqual(wristRotationCompensation([], []), [0, 0, 0]);
 });
