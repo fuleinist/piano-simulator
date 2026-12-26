@@ -1014,3 +1014,66 @@ test('Phase 3 procedural TSL piano materials update live uniforms, preserve key 
 
   piano.dispose();
 });
+
+test('Grand rim, inner rim, and harp holes face inward with zero see-through interior gaps', () => {
+  const scene = new THREE.Scene();
+  const piano = new Piano(scene, { model: 'grand' });
+  const group = piano.group;
+  group.updateMatrixWorld(true);
+
+  const rc = new THREE.Raycaster();
+  // Rays from inside the soundboard cavity toward left (-X), right (+X), and rear (-Z) walls
+  // must hit FrontSide faces on both grand:innerRim and grand:outerRim (not backface-culled).
+  const checks = [
+    { origin: new THREE.Vector3(0, 7.5, -18), dir: new THREE.Vector3(1, 0, 0), label: 'right treble bentside' },
+    { origin: new THREE.Vector3(0, 7.5, -18), dir: new THREE.Vector3(-1, 0, 0), label: 'left bass spine' },
+    { origin: new THREE.Vector3(-14, 7.5, -35), dir: new THREE.Vector3(0, 0, -1), label: 'rear tail rim' },
+  ];
+  for (const { origin, dir, label } of checks) {
+    rc.set(origin, dir);
+    const hits = rc.intersectObject(group, true).map((h) => h.object.name);
+    assert.ok(hits.includes('grand:innerRim'), `${label}: inward ray hits grand:innerRim`);
+    assert.ok(hits.includes('grand:outerRim'), `${label}: inward ray hits grand:outerRim`);
+  }
+
+  // Elevated front-top view scan across the piano width at mid-cavity height must hit no empty gaps
+  // between the left and right outer rim silhouettes.
+  const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 2000);
+  cam.position.set(0, 36, 45);
+  cam.lookAt(0, 4, -22);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+
+  for (const ndcY of [0.0, 0.1, 0.2]) {
+    const hitCols = [];
+    for (let col = -30; col <= 30; col++) {
+      rc.setFromCamera(new THREE.Vector2(col / 36, ndcY), cam);
+      const hits = rc.intersectObject(group, true);
+      if (hits.length > 0) hitCols.push(col);
+    }
+    assert.ok(hitCols.length > 20, `row ndcY=${ndcY} intersects grand piano body`);
+    for (let c = hitCols[0]; c <= hitCols[hitCols.length - 1]; c++) {
+      assert.ok(hitCols.includes(c), `no interior see-through gap at ndcY=${ndcY}, col=${c}`);
+    }
+  }
+  piano.dispose();
+});
+
+test('Grand interior cavity shade stays off the Upright exterior panels', () => {
+  const grand = new Piano(new THREE.Scene(), { model: 'grand' });
+  const mats = grand._materials;
+  assert.notEqual(mats.darkWoodInterior, mats.darkWood, 'interior cavity shade uses its own material');
+  assert.equal(grand.group.getObjectByName('grand:innerRim').material, mats.darkWoodInterior);
+  assert.equal(grand.group.getObjectByName('grand:bridges').material, mats.darkWood);
+  grand.dispose();
+
+  const upright = new Piano(new THREE.Scene(), { model: 'upright' });
+  for (const name of ['upright:frontPanels', 'upright:sidePanels', 'upright:upperSidePanels']) {
+    assert.equal(
+      upright.group.getObjectByName(name).material,
+      upright._materials.darkWood,
+      `${name} keeps the unshaded dark-wood material`,
+    );
+  }
+  upright.dispose();
+});

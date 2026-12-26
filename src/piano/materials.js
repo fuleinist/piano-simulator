@@ -254,7 +254,7 @@ function createHammerFeltMaterial(woodTex, woodBumpTex) {
  * Create the interior dark-wood material (hammer rail, recessed panels, action rods)
  * with subtle TSL cavity depth darkening in the recessed upright bay and under-lid area.
  */
-function createDarkWoodMaterial(woodTex) {
+function createDarkWoodMaterial(woodTex, { cavityShade = false } = {}) {
   const baseParams = {
     color: 0x1b1411,
     map: woodTex,
@@ -269,12 +269,18 @@ function createDarkWoodMaterial(woodTex) {
     const wp = positionWorld;
     const lp = positionLocal;
 
-    // Gentle vertical and depth cavity AO deeper inside the cabinet (-Z) and under upper overhangs.
+    // Vertical and depth cavity shading deeper inside the rim/cabinet (-Z, low Y) and under upper overhangs.
     const depthAo = smoothstep(float(-22.0), float(-6.0), wp.z).mul(0.24).add(0.76);
+    // Opt-in: a world-Y darkening multiplies every exterior panel built from this material
+    // (the Upright front and side accents reach down to y = -24). Only the Grand interior
+    // rim walls pass the flag, so the Upright exterior keeps its finish.
+    const verticalShade = cavityShade
+      ? smoothstep(float(3.4), float(9.4), wp.y).mul(0.42).add(0.58)
+      : float(1.0);
     const overhangAo = float(1.0).sub(smoothstep(float(14.5), float(19.5), wp.y).mul(0.18));
     const grain = sin(lp.x.mul(1.8).add(lp.y.mul(0.7))).mul(0.5).add(0.5);
 
-    mat.colorNode = color(0x1f1713).mul(depthAo).mul(overhangAo).mul(grain.mul(0.14).add(0.92));
+    mat.colorNode = color(0x1f1713).mul(depthAo).mul(verticalShade).mul(overhangAo).mul(grain.mul(0.14).add(0.92));
     mat.roughnessNode = clamp(float(0.44).add(grain.sub(0.5).mul(0.06)), float(0.32), float(0.62));
     mat.mrtNode = null;
     return mat;
@@ -413,6 +419,7 @@ export function createPianoMaterials() {
   });
 
   const darkWood = createDarkWoodMaterial(woodTex);
+  const darkWoodInterior = createDarkWoodMaterial(woodTex, { cavityShade: true });
 
   const felt = new THREE.MeshStandardMaterial({
     color: 0x7d0d1a,
@@ -464,7 +471,7 @@ export function createPianoMaterials() {
   const { whiteKeyBase, blackKeyBase } = createKeyBaseMaterials();
 
   const allMaterials = [
-    body, nameboard, keybedDark, darkWood, felt, spruce, harp,
+    body, nameboard, keybedDark, darkWood, darkWoodInterior, felt, spruce, harp,
     brass, steelString, copperString, bluedSteel, hammerFelt, whiteKeyBase, blackKeyBase,
   ];
   for (const mat of allMaterials) mat.mrtNode = null;
@@ -474,6 +481,7 @@ export function createPianoMaterials() {
     nameboard,
     keybedDark,
     darkWood,
+    darkWoodInterior,
     felt,
     spruce,
     harp,
