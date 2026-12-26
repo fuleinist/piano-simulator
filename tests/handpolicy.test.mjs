@@ -20,6 +20,7 @@ import {
   FOREARM_ROT_FAST_GAP_S,
   stabilizePhraseWristZ,
   forearmRotation,
+  smoothForearmRoll,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -155,4 +156,33 @@ test('Phase 3: forearmRotation pronates on brisk thumb strikes, supinates on pin
 
   // Middle finger alone with no prior swing is neutral.
   assert.equal(forearmRotation({ 3: {} }, { 3: {} }, 0.09, false), 0);
+});
+
+test('Phase 4: smoothForearmRoll damps note-rate roll flips and keeps slow phrase rocking', () => {
+  // 100 ms alternation of opposite full-amplitude roll targets.
+  const times = Array.from({ length: 8 }, (_, i) => i * 0.1);
+  const rolls = times.map((_, i) => (i % 2 ? -0.22 : 0.22));
+  const out = smoothForearmRoll(rolls, times);
+  const maxIn = 0.22;
+  const maxOut = Math.max(...out.map(Math.abs));
+  assert.ok(maxOut < maxIn * 0.45, `alternation amplitude cut (${maxOut.toFixed(3)} vs ${maxIn})`);
+  assert.ok(maxOut > 0.02, `roll still moves (${maxOut.toFixed(3)})`);
+
+  let maxStepIn = 0;
+  let maxStepOut = 0;
+  for (let i = 1; i < rolls.length; i++) {
+    maxStepIn = Math.max(maxStepIn, Math.abs(rolls[i] - rolls[i - 1]));
+    maxStepOut = Math.max(maxStepOut, Math.abs(out[i] - out[i - 1]));
+  }
+  assert.ok(maxStepOut < maxStepIn * 0.6, `note-rate step reduced (${maxStepOut.toFixed(3)} vs ${maxStepIn.toFixed(3)})`);
+
+  // A steady nonzero roll holds its value exactly.
+  const steady = smoothForearmRoll([0.12, 0.12, 0.12, 0.12], [0, 0.1, 0.2, 0.3]);
+  for (const v of steady) assert.ok(Math.abs(v - 0.12) < 1e-12, `steady roll preserved (${v})`);
+
+  // A long rest isolates neighbouring phrases.
+  const isolated = smoothForearmRoll([0.15, 0.15, 0, 0], [0, 0.1, 5, 5.1]);
+  assert.ok(Math.abs(isolated[0] - 0.15) < 1e-9, 'phrase before the rest keeps its roll');
+  assert.ok(Math.abs(isolated[2]) < 1e-9, 'phrase after the rest starts from zero');
+  assert.deepEqual(smoothForearmRoll([], []), []);
 });

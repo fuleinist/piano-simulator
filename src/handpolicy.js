@@ -319,3 +319,58 @@ export function forearmRotation(fingers, prevFingers = null, gapSeconds = Infini
   const raw = (leverage * 0.11 + swing * 0.12) * tempoWeight;
   return clamp(raw, -FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD) || 0;
 }
+
+/** Time constant (seconds) of the zero-phase forearm roll phrase smoother. */
+export const FOREARM_ROLL_SMOOTH_TAU_S = 0.14;
+
+/** Inertia (rad/s) of the critically damped forearm roll follower. */
+export const FOREARM_ROLL_OMEGA = 10;
+
+/**
+ * Zero-phase phrase smoother for per-chord forearm roll targets.
+ *
+ * `forearmRotation` returns one value per chord, and on brisk alternations the
+ * value flips sign every note. Feeding that step signal straight into the
+ * blend makes the wrist rock at the note rate. This exponential-kernel average
+ * filters the sequence in song time: note-rate flips cancel out, and slower
+ * phrase-level rocking keeps its shape. A rest longer than the kernel window
+ * isolates neighbouring phrases.
+ *
+ * @param {number[]} rolls raw per-chord roll targets (radians)
+ * @param {number[]} times per-chord onset times (seconds, ascending)
+ * @param {number} [tau] smoother time constant in seconds
+ * @returns {number[]} smoothed roll targets, clamped to +/-FOREARM_ROT_MAX_RAD
+ */
+export function smoothForearmRoll(rolls, times, tau = FOREARM_ROLL_SMOOTH_TAU_S) {
+  if (!Array.isArray(rolls) || rolls.length === 0) return [];
+  const n = rolls.length;
+  const out = new Array(n);
+  if (!(Number.isFinite(tau) && tau > 0)) {
+    for (let i = 0; i < n; i++) out[i] = clamp(Number(rolls[i]) || 0, -FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD);
+    return out;
+  }
+  const window = tau * 4;
+  for (let i = 0; i < n; i++) {
+    const ti = Number.isFinite(times?.[i]) ? times[i] : i;
+    let wSum = 1;
+    let vSum = Number(rolls[i]) || 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const tj = Number.isFinite(times?.[j]) ? times[j] : j;
+      const dt = ti - tj;
+      if (!(dt >= 0) || dt > window) break;
+      const w = Math.exp(-dt / tau);
+      wSum += w;
+      vSum += (Number(rolls[j]) || 0) * w;
+    }
+    for (let j = i + 1; j < n; j++) {
+      const tj = Number.isFinite(times?.[j]) ? times[j] : j;
+      const dt = tj - ti;
+      if (!(dt >= 0) || dt > window) break;
+      const w = Math.exp(-dt / tau);
+      wSum += w;
+      vSum += (Number(rolls[j]) || 0) * w;
+    }
+    out[i] = clamp(vSum / wSum, -FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD);
+  }
+  return out;
+}
