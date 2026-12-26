@@ -23,9 +23,9 @@ import {
 } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import {
-  REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
+  CHAINS, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
 } from '../src/handrig.js';
-import { keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
+import { keyX, keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
 // The ramp export only exists after the issue #109 fix, so importing it here
 // makes this regression test fail outright against the old hard-release code.
 import { RiggedHand, sustainingAnchorWeight } from '../src/hands.js';
@@ -927,4 +927,68 @@ test('Phase 4: RiggedHand forearm roll damps note-rate alternation and keeps slo
   assert.ok(maxRoll * 180 / Math.PI > 1.0, `forearm roll still rocks on alternation (${(maxRoll * 180 / Math.PI).toFixed(2)} deg)`);
   assert.ok(maxRoll * 180 / Math.PI < 8.0, `roll amplitude damped (${(maxRoll * 180 / Math.PI).toFixed(2)} deg)`);
   assert.ok(maxRate * 180 / Math.PI < 60, `roll rate damped (${(maxRate * 180 / Math.PI).toFixed(1)} deg/s)`);
+});
+
+test('RiggedHand keeps rendered fingertips aligned with target keys across full keyboard under yaw, pitch, and roll', () => {
+  const buildFixtureGltf = (file) => {
+    const fixture = JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
+    const root = new THREE.Group();
+    const bonesByName = new Map();
+    for (const j of fixture.joints) {
+      const b = new THREE.Bone();
+      b.name = j.name;
+      b.position.fromArray(j.translation);
+      b.quaternion.fromArray(j.rotation);
+      bonesByName.set(j.name, b);
+    }
+    for (const j of fixture.joints) {
+      const b = bonesByName.get(j.name);
+      if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+      else root.add(b);
+    }
+    return { scene: root };
+  };
+
+  const tipWorld = new THREE.Vector3();
+
+  // Right-hand C#4 (finger 4) + E4 (finger 5) sits well left of the right shoulder
+  // (large positive shoulderWristYaw + black-key pitch). Both fingertips must land
+  // squarely on their keys rather than drifting 1+ white keys left.
+  const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+  rh.load([
+    { midi: 61, time: 0.5, duration: 0.4, end: 0.9, velocity: 0.8, hand: 'R', finger: 4 },
+    { midi: 64, time: 0.5, duration: 0.4, end: 0.9, velocity: 0.8, hand: 'R', finger: 5 },
+  ], 'R');
+  rh.seek(0.5);
+  rh.update(0.5, 0);
+  for (const [f, midi] of [[4, 61], [5, 64]]) {
+    const tipBone = CHAINS[f][CHAINS[f].length - 1];
+    rh.bones[tipBone].getWorldPosition(tipWorld);
+    const dx = Math.abs(tipWorld.x - keyX(midi));
+    assert.ok(dx < 0.25, `RH C#4+E4 finger ${f} lands on key (|dx|=${dx.toFixed(3)} keys)`);
+  }
+
+  // Sweep single-note strikes across extreme low and high octaves for both hands
+  // (where shoulderWristYaw hits MAX_WRIST_YAW). Every fingertip must land within 0.15 keys.
+  for (const [side, file] of [['L', './fixtures/hand-left.json'], ['R', './fixtures/hand-right.json']]) {
+    const hand = new RiggedHand(side, buildFixtureGltf(file));
+    const notes = [36, 48, 60, 72, 84, 96].map((midi, i) => ({
+      midi,
+      time: 0.5 + i * 0.5,
+      duration: 0.3,
+      end: 0.8 + i * 0.5,
+      velocity: 0.8,
+      hand: side,
+      finger: 3,
+    }));
+    hand.load(notes, side);
+    for (const n of notes) {
+      hand.seek(n.time);
+      hand.update(n.time, 0);
+      const tipBone = CHAINS[3][CHAINS[3].length - 1];
+      hand.bones[tipBone].getWorldPosition(tipWorld);
+      const dx = Math.abs(tipWorld.x - keyX(n.midi));
+      assert.ok(dx < 0.15, `${side} midi=${n.midi} tip aligns with key (|dx|=${dx.toFixed(3)} keys)`);
+    }
+  }
 });
