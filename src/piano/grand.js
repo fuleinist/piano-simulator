@@ -115,6 +115,16 @@ function grandRimShape(inset = 0, frontWorldZ = null) {
   return s;
 }
 
+/**
+ * Opposite-winding (CCW) hole path matching `grandRimShape(inset)` so
+ * `ExtrudeGeometry` generates inward-facing interior vertical walls instead
+ * of backface-culling them when viewed from inside the piano cavity.
+ */
+function grandRimHole(inset, curveSegments = 28) {
+  const pts = grandRimShape(inset).getPoints(curveSegments).reverse();
+  return new THREE.Path(pts);
+}
+
 /** Sample the world `-Z` depth along the inner bentside/tail curve at world X. */
 function makeBentsideSampler(inset) {
   const pts = grandRimShape(inset).getPoints(36);
@@ -287,7 +297,7 @@ export function buildGrandBody(materials) {
   const rimBevel = 0.12;
   const rimDepth = d.rimTopY - d.rimBottomY - rimBevel * 2;
   const outerRim = grandRimShape(0);
-  outerRim.holes.push(grandRimShape(d.rimWallThickness));
+  outerRim.holes.push(grandRimHole(d.rimWallThickness, 28));
   const rimMainGeo = new THREE.ExtrudeGeometry(outerRim, {
     depth: rimDepth,
     bevelEnabled: true,
@@ -300,7 +310,7 @@ export function buildGrandBody(materials) {
   rimMainGeo.translate(0, d.rimBottomY + rimBevel, 0);
 
   const lowerMoldingShape = grandRimShape(-0.20);
-  lowerMoldingShape.holes.push(grandRimShape(d.rimWallThickness));
+  lowerMoldingShape.holes.push(grandRimHole(d.rimWallThickness, 28));
   const rimMoldingGeo = new THREE.ExtrudeGeometry(lowerMoldingShape, {
     depth: 1.45,
     bevelEnabled: true,
@@ -403,7 +413,7 @@ export function buildGrandBody(materials) {
 
   // 2. Stepped inner rim ledge and solid belly floor closing the underside (merged: 1 draw call).
   const innerRim = grandRimShape(d.rimWallThickness - 0.06);
-  innerRim.holes.push(grandRimShape(d.rimWallThickness + 1.45));
+  innerRim.holes.push(grandRimHole(d.rimWallThickness + 1.45, 24));
   const innerRimGeo = new THREE.ExtrudeGeometry(innerRim, {
     depth: d.rimTopY - d.soundboardY - 1.1,
     bevelEnabled: false,
@@ -487,7 +497,7 @@ export function buildGrandBody(materials) {
 
   // 7. Gilded cast-iron harp perimeter flange.
   const harpOuter = grandRimShape(d.rimWallThickness + 1.1);
-  harpOuter.holes.push(grandRimShape(d.rimWallThickness + 4.4));
+  harpOuter.holes.push(grandRimHole(d.rimWallThickness + 4.4, 24));
   const harpFrame = addMesh(
     new THREE.ExtrudeGeometry(harpOuter, {
       depth: 0.56,

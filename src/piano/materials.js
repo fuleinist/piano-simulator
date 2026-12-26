@@ -269,12 +269,13 @@ function createDarkWoodMaterial(woodTex) {
     const wp = positionWorld;
     const lp = positionLocal;
 
-    // Gentle vertical and depth cavity AO deeper inside the cabinet (-Z) and under upper overhangs.
+    // Vertical and depth cavity shading deeper inside the rim/cabinet (-Z, low Y) and under upper overhangs.
     const depthAo = smoothstep(float(-22.0), float(-6.0), wp.z).mul(0.24).add(0.76);
+    const cavityShade = smoothstep(float(3.4), float(9.4), wp.y).mul(0.42).add(0.58);
     const overhangAo = float(1.0).sub(smoothstep(float(14.5), float(19.5), wp.y).mul(0.18));
     const grain = sin(lp.x.mul(1.8).add(lp.y.mul(0.7))).mul(0.5).add(0.5);
 
-    mat.colorNode = color(0x1f1713).mul(depthAo).mul(overhangAo).mul(grain.mul(0.14).add(0.92));
+    mat.colorNode = color(0x1f1713).mul(depthAo).mul(cavityShade).mul(overhangAo).mul(grain.mul(0.14).add(0.92));
     mat.roughnessNode = clamp(float(0.44).add(grain.sub(0.5).mul(0.06)), float(0.32), float(0.62));
     mat.mrtNode = null;
     return mat;
