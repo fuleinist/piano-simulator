@@ -32,6 +32,7 @@ import {
   SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
   shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
   stabilizePhraseWristZ, forearmRotation, smoothForearmRoll, FOREARM_ROLL_OMEGA,
+  rotateWristOffset, wristRotationCompensation,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -570,6 +571,7 @@ export class RiggedHand {
       c.solve = solve;
       c.sustained = {};
       for (const [f, info] of Object.entries(sustained)) c.sustained[f] = info.note;
+      c.hasSustained = Object.keys(c.sustained).length > 0;
 
       // Each tip clears its OWN key, not the highest key of the chord: a
       // thumb on a white key must not be lifted to the height of a black one.
@@ -604,16 +606,40 @@ export class RiggedHand {
           wristZ += dz;
         }
       }
-      c.wrist = new THREE.Vector3(solve.wrist[0], base + lift, wristZ);
+      const baseWrist = [solve.wrist[0], base + lift, wristZ];
+      c._baseWrist = baseWrist;
       // The strike pose the solve settled on, so the rendered curl matches it.
       c.strikeCurls = solve.curls;
       // Resting fingers straighten to hover above the keys beneath them.
       c.idleCurls = solve.idleCurls;
       // Shoulder-anchored radial/ulnar wrist yaw and subtle black-key pitch.
-      c.wristYaw = shoulderWristYaw(c.wrist.x, this.side);
+      c.wristYaw = shoulderWristYaw(baseWrist[0], this.side);
       let blackCount = 0;
       for (const e of entries) if (isBlack(e.midi)) blackCount++;
       c.wristPitch = blackKeyWristPitch(entries.length ? blackCount / entries.length : 0);
+
+      // Compensate wrist position for post-solve yaw/pitch so rotating the
+      // hand around the wrist keeps the fingertips anchored on their keys.
+      const unrolledOffsets = entries.map((e) => {
+        const curls = (solve.curls && solve.curls[e.finger]) || e.curls;
+        return fingerTip(this.rig, e.finger, curls, solve.spread[e.finger] || 0, 0);
+      });
+      const solvedOffsets = entries.map((e) => {
+        const curls = (solve.curls && solve.curls[e.finger]) || e.curls;
+        return fingerTip(this.rig, e.finger, curls, solve.spread[e.finger] || 0, solve.roll || 0);
+      });
+      c._unrolledOffsets = unrolledOffsets;
+      c._solvedOffsets = solvedOffsets;
+      const initRotOffsets = unrolledOffsets.map((off) =>
+        rotateWristOffset(off, c.wristYaw, c.wristPitch, (solve.roll || 0) * this.rig.rollSign),
+      );
+      const initComp = wristRotationCompensation(solvedOffsets, initRotOffsets);
+      c.wrist = new THREE.Vector3(
+        baseWrist[0] + initComp[0],
+        baseWrist[1] + initComp[1],
+        baseWrist[2] + initComp[2],
+      );
+
       // Pre-compute chord velocity & black-key profile for key-dip tracking.
       const chordNotes = Object.values(c.fingers);
       const velSum = chordNotes.reduce((acc, n) => acc + (Number.isFinite(n.velocity) ? n.velocity : 0.8), 0);
@@ -621,12 +647,11 @@ export class RiggedHand {
       c.allBlack = chordNotes.length > 0 && chordNotes.every((n) => isBlack(n.midi));
       c.pressDip = Math.max(TIP_PAD, keyDipDepth(c.avgVelocity, c.allBlack) * 0.55);
 
-      // Record exact struck world-space fingertip anchors for sustain pinning.
+      // Record preliminary world-space fingertip anchors for Loop 1 sustain Z alignment.
       tmpYaw.setFromAxisAngle(UP_AXIS, c.wristYaw || 0);
       tmpPitch.setFromAxisAngle(RIGHT_AXIS, c.wristPitch || 0);
       tmpRoll.setFromAxisAngle(FORWARD_AXIS, (solve.roll || 0) * this.rig.rollSign);
       tmpExtra.copy(tmpYaw).multiply(tmpPitch).multiply(tmpRoll);
-      c.tipAnchors = {};
       for (const [f, n] of Object.entries(c.fingers)) {
         const fn = Number(f);
         const scale = velocityStrikeScale(n.velocity);
@@ -640,20 +665,17 @@ export class RiggedHand {
           c.wrist.y - c.pressDip + tmpVec.y,
           c.wrist.z + tmpVec.z,
         ];
-        c.tipAnchors[fn] = anchor;
         activeNotes.set(fn, { note: n, anchorWorld: anchor });
-      }
-      for (const [f, info] of Object.entries(sustained)) {
-        c.tipAnchors[Number(f)] = info.anchorWorld;
       }
     }
 
-    // Phase 3: phrase-level wrist-Z stabilization (250 ms window) and
-    // bidirectional forearm pronation/supination on brisk alternations.
+    // Phase 3 & 4: bidirectional forearm pronation/supination (phrase-smoothed),
+    // exact wrist-pivot compensation for (yaw, pitch, totalRoll), and
+    // phrase-level wrist-Z stabilization (250 ms window).
     // Computed before Hermite waypoint velocities so Z tangents match the
     // stabilized plane and update()/_pose() allocate nothing per frame.
     if (this.chords.length) {
-      const zDescriptors = this.chords.map((c, i) => {
+      const pinZFlags = this.chords.map((c, i) => {
         const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
         let sustainsNext = false;
         if (next) {
@@ -661,47 +683,95 @@ export class RiggedHand {
             if (noteEndForFade(n) > next.time + 0.015) { sustainsNext = true; break; }
           }
         }
-        const hasSustained = Object.keys(c.sustained || {}).length > 0 || sustainsNext;
-        let hasBlack = false;
-        for (const e of c.entries) if (isBlack(e.midi)) { hasBlack = true; break; }
-        return {
-          time: c.time,
-          wristX: c.wrist.x,
-          wristZ: c.wrist.z,
-          entries: c.entries,
-          tips: c.solve.tips,
-          hasBlack,
-          pinZ: hasSustained,
-        };
+        return Object.keys(c.sustained || {}).length > 0 || sustainsNext;
       });
 
-      const stableZ = stabilizePhraseWristZ(zDescriptors, keyStrikeRange);
       const rawRoll = new Array(this.chords.length);
       const rollTimes = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
         const c = this.chords[i];
         const prev = i > 0 ? this.chords[i - 1] : null;
-        const dz = stableZ[i] - c.wrist.z;
-        if (Math.abs(dz) > 1e-9) {
-          c.wrist.z = stableZ[i];
-          if (c.tipAnchors) {
-            for (const f of Object.keys(c.fingers)) {
-              const anc = c.tipAnchors[Number(f)];
-              if (anc) anc[2] += dz;
-            }
-          }
-        }
         const gap = prev ? (c.time - prev.time) : Infinity;
-        rawRoll[i] = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, zDescriptors[i].pinZ);
+        rawRoll[i] = forearmRotation(c.fingers, prev ? prev.fingers : null, gap, pinZFlags[i]);
         rollTimes[i] = c.time;
       }
       // Phase 4: filter the per-chord roll targets in song time so note-rate
       // alternations do not rock the wrist at the note rate.
       const stableRoll = smoothForearmRoll(rawRoll, rollTimes);
+
+      const zDescriptors = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
         const c = this.chords[i];
         c.forearmRoll = stableRoll[i];
         c.totalRoll = Math.max(-0.36, Math.min(0.36, (c.solve.roll || 0) + c.forearmRoll));
+
+        // Compensate c.wrist for the final combined (wristYaw, wristPitch, totalRoll)
+        // rotation so active fingertips stay locked on their solved key contacts.
+        const rotOffsets = c._unrolledOffsets.map((off) =>
+          rotateWristOffset(off, c.wristYaw, c.wristPitch, c.totalRoll * this.rig.rollSign),
+        );
+        const comp = wristRotationCompensation(c._solvedOffsets, rotOffsets);
+        c.wrist.set(
+          c._baseWrist[0] + comp[0],
+          c._baseWrist[1] + comp[1],
+          c._baseWrist[2] + comp[2],
+        );
+
+        let hasBlack = false;
+        for (const e of c.entries) if (isBlack(e.midi)) { hasBlack = true; break; }
+        const rotatedTips = rotOffsets.map((off) => [
+          c.wrist.x + off[0],
+          c.wrist.y + off[1],
+          c.wrist.z + off[2],
+        ]);
+        zDescriptors[i] = {
+          time: c.time,
+          wristX: c.wrist.x,
+          wristZ: c.wrist.z,
+          entries: c.entries,
+          tips: rotatedTips,
+          hasBlack,
+          pinZ: pinZFlags[i],
+        };
+      }
+
+      const stableZ = stabilizePhraseWristZ(zDescriptors, keyStrikeRange);
+      const finalActiveAnchors = new Map();
+      for (let i = 0; i < this.chords.length; i++) {
+        const c = this.chords[i];
+        c.wrist.z = stableZ[i];
+
+        // Compute final struck world-space fingertip anchors using the
+        // compensated, Z-stabilized wrist and final totalRoll.
+        tmpYaw.setFromAxisAngle(UP_AXIS, c.wristYaw || 0);
+        tmpPitch.setFromAxisAngle(RIGHT_AXIS, c.wristPitch || 0);
+        tmpRoll.setFromAxisAngle(FORWARD_AXIS, (c.totalRoll || 0) * this.rig.rollSign);
+        tmpExtra.copy(tmpYaw).multiply(tmpPitch).multiply(tmpRoll);
+        c.tipAnchors = {};
+        for (const [f, n] of Object.entries(c.fingers)) {
+          const fn = Number(f);
+          const scale = velocityStrikeScale(n.velocity);
+          const rest = (c.idleCurls && c.idleCurls[fn]) || REST_CURLS[fn];
+          const baseStrike = (c.strikeCurls && c.strikeCurls[fn]) || rest.map((v, i) => v + STRIKE_CURL[fn][i]);
+          const strikeCurl = baseStrike.map((v, i) => rest[i] + (v - rest[i]) * scale);
+          const tipLocal = fingerTip(this.rig, fn, strikeCurl, c.solve.spread[fn] || 0, 0);
+          tmpVec.fromArray(tipLocal).applyQuaternion(tmpExtra);
+          const anchor = [
+            c.wrist.x + tmpVec.x,
+            c.wrist.y - c.pressDip + tmpVec.y,
+            c.wrist.z + tmpVec.z,
+          ];
+          c.tipAnchors[fn] = anchor;
+          finalActiveAnchors.set(fn, anchor);
+        }
+        for (const f of Object.keys(c.sustained || {})) {
+          const fn = Number(f);
+          if (finalActiveAnchors.has(fn)) c.tipAnchors[fn] = finalActiveAnchors.get(fn);
+        }
+
+        delete c._baseWrist;
+        delete c._unrolledOffsets;
+        delete c._solvedOffsets;
       }
     }
 
@@ -832,10 +902,12 @@ export class RiggedHand {
     // Smoothly bank the wrist off analytical travel velocity and ease gently
     // during strikes (no binary snaps at chord boundaries).
     // Computed before `_pose()` so sustaining-tip IK accounts for `this.tilt` exactly.
-    const tiltScale = active ? 0.45 : 1.0;
-    const targetTiltY = THREE.MathUtils.clamp(this.vel.x * 0.015, -0.15, 0.15) * this.side * tiltScale;
+    const hasSustained = Boolean(tr.to.hasSustained);
+    const travelEnv = (tr.lead > 0 && tr.s > 0 && tr.s < 1) ? Math.sin(Math.PI * tr.s) : 0;
+    const tiltScale = travelEnv * ((active || hasSustained) ? 0.35 : 1.0);
+    const targetTiltY = THREE.MathUtils.clamp(this.vel.x * 0.005, -0.05, 0.05) * this.side * tiltScale;
     const targetTiltZ = THREE.MathUtils.clamp(-this.vel.x * 0.02, -0.18, 0.18) * this.side * tiltScale;
-    const tiltRate = dt > 0 ? Math.min(1, dt * 12) : 1;
+    const tiltRate = dt > 0 ? Math.min(1, dt * (tiltScale < 0.25 ? 24 : 12)) : 1;
     this._tiltY += (targetTiltY - this._tiltY) * tiltRate;
     this._tiltZ += (targetTiltZ - this._tiltZ) * tiltRate;
     this._tiltEuler.set(0, this._tiltY, this._tiltZ);
@@ -975,12 +1047,11 @@ export class RiggedHand {
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, (this.roll || 0) * this.rig.rollSign);
     this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
     this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
-    this._sceneTilt.copy(this.calibration).multiply(this.tilt).multiply(this._invCalibration);
     this._extraQuat
       .copy(this._yawQuat)
       .multiply(this._pitchQuat)
       .multiply(this.rollQuat)
-      .multiply(this._sceneTilt);
+      .multiply(this.tilt);
     this._invExtraQuat.copy(this._extraQuat).invert();
 
     this._lastAnchorChord = tr.to;
@@ -1092,8 +1163,8 @@ export class RiggedHand {
       .copy(this._yawQuat)
       .multiply(this._pitchQuat)
       .multiply(this.rollQuat)
-      .multiply(this.calibration)
-      .multiply(this.tilt);
+      .multiply(this.tilt)
+      .multiply(this.calibration);
     this._offset.copy(this.wristModel).applyQuaternion(q);
     this.root.position.copy(this.pos).sub(this._offset);
     // Flush world transforms and skeleton bone matrices every frame so

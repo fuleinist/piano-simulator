@@ -374,3 +374,81 @@ export function smoothForearmRoll(rolls, times, tau = FOREARM_ROLL_SMOOTH_TAU_S)
   }
   return out;
 }
+
+/**
+ * Apply scene-space wrist rotations in the exact order used by `RiggedHand._place()`:
+ *   R_y(yaw) * R_x(pitch) * R_z(rollRad) * offset
+ * where `rollRad` is already signed by `rig.rollSign`.
+ *
+ * @param {number[]} offset scene-space vector `[x, y, z]` relative to wrist
+ * @param {number} [yaw] rotation around scene +Y (radians)
+ * @param {number} [pitch] rotation around scene +X (radians)
+ * @param {number} [rollRad] signed rotation around scene +Z (radians)
+ * @returns {[number, number, number]}
+ */
+export function rotateWristOffset(offset, yaw = 0, pitch = 0, rollRad = 0) {
+  let x = Number(offset?.[0]) || 0;
+  let y = Number(offset?.[1]) || 0;
+  let z = Number(offset?.[2]) || 0;
+
+  if (Number.isFinite(rollRad) && rollRad !== 0) {
+    const cr = Math.cos(rollRad);
+    const sr = Math.sin(rollRad);
+    const nx = x * cr - y * sr;
+    const ny = x * sr + y * cr;
+    x = nx;
+    y = ny;
+  }
+  if (Number.isFinite(pitch) && pitch !== 0) {
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const ny = y * cp - z * sp;
+    const nz = y * sp + z * cp;
+    y = ny;
+    z = nz;
+  }
+  if (Number.isFinite(yaw) && yaw !== 0) {
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const nx = x * cy + z * sy;
+    const nz = -x * sy + z * cy;
+    x = nx;
+    z = nz;
+  }
+  return [x, y, z];
+}
+
+/**
+ * Compute the wrist translation offset `[dx, dy, dz]` that keeps the mean
+ * active fingertip position anchored on its solved key contacts when post-solve
+ * wrist rotations (`yaw`, `pitch`, `totalRoll`) are applied around the wrist.
+ *
+ * Without this compensation, rotating around the wrist swings fingertips
+ * (6-7.5 white keys forward of the wrist) sideways by up to +/-1.55 white keys
+ * from shoulder yaw and +/-0.48 white keys from forearm roll.
+ *
+ * @param {number[][]} solvedOffsets scene-space tip offsets at `solve.roll` (yaw=0, pitch=0)
+ * @param {number[][]} rotatedOffsets scene-space tip offsets after `(yaw, pitch, totalRoll)`
+ * @returns {[number, number, number]} translation to add to wrist position
+ */
+export function wristRotationCompensation(solvedOffsets, rotatedOffsets) {
+  if (!Array.isArray(solvedOffsets) || !Array.isArray(rotatedOffsets) || solvedOffsets.length === 0) {
+    return [0, 0, 0];
+  }
+  const n = Math.min(solvedOffsets.length, rotatedOffsets.length);
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const s = solvedOffsets[i];
+    const r = rotatedOffsets[i];
+    if (!s || !r) continue;
+    dx += (Number(s[0]) || 0) - (Number(r[0]) || 0);
+    dy += (Number(s[1]) || 0) - (Number(r[1]) || 0);
+    dz += (Number(s[2]) || 0) - (Number(r[2]) || 0);
+    count++;
+  }
+  if (count === 0) return [0, 0, 0];
+  return [dx / count, dy / count, dz / count];
+}
