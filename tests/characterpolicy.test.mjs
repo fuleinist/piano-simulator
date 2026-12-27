@@ -19,6 +19,7 @@ import {
   cycleCharacterPreset,
   characterModelUrls,
   seatedAnchor,
+  handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
   headGazeTarget,
@@ -76,6 +77,17 @@ describe('seatedAnchor', () => {
     assert.equal(keysOnly.showBench, false);
     assert.ok(upright.pelvisPos[2] < grand.pelvisPos[2], 'upright sits slightly closer');
     assert.ok(grand.shoulderY > 0, 'seated shoulders are above white key surface (y=0)');
+
+    const petite = seatedAnchor('grand', 1.42);
+    assert.ok(petite.pelvisPos[2] < grand.pelvisPos[2] - 2.0, 'petite avatars sit closer so arm IK stays un-clamped');
+  });
+
+  it('computes bounded wrist target offsets for shorter VRM hands', () => {
+    const shortHand = handTargetOffset(2.4, 2.85);
+    assert.ok(shortHand[1] < 0, 'lowers wrist slightly for shorter fingers');
+    assert.ok(shortHand[2] < -1.0, 'advances wrist forward so fingertips reach key strike depth');
+    const longHand = handTargetOffset(3.5, 3.6);
+    assert.ok(Math.abs(longHand[2]) < Math.abs(shortHand[2]), 'longer hands need less forward shift');
   });
 });
 

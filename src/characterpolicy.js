@@ -137,10 +137,36 @@ export function characterModelUrls(presetOrId) {
  * given piano body (`'grand'`, `'upright'`, or `'keys'`) and character standing
  * height in metres.
  */
+// Reference RiggedHand (public/hands/left.glb) strike fingertip offset from wrist
+// in scene units: middle finger strikes ~6.47 u forward (-Z) and ~2.33 u below wrist.
+export const RIGGED_HAND_TIP_Y = -2.33;
+export const RIGGED_HAND_TIP_Z = -6.47;
+
+/**
+ * Compute bounded `(dy, dz)` wrist target offset in scene units so a VRM hand
+ * whose palm/finger dimensions differ from `RiggedHand` still places its
+ * fingertips on the piano keybed surface and strike depth.
+ */
+export function handTargetOffset(vrmPalmLen, vrmFingerLen, out = null) {
+  const res = out || [0, 0, 0];
+  const palm = clamp(Number(vrmPalmLen) || 3.2, 1.5, 6.0);
+  const finger = clamp(Number(vrmFingerLen) || 3.4, 1.5, 6.0);
+  // Curled piano strike pose projects forward ~72% of finger length and drops ~56%.
+  const vrmTipZ = -(palm + finger * 0.72);
+  const vrmTipY = -(finger * 0.56);
+  res[0] = 0;
+  res[1] = clamp(RIGGED_HAND_TIP_Y - vrmTipY, -2.0, 1.5);
+  res[2] = clamp(RIGGED_HAND_TIP_Z - vrmTipZ, -3.2, 2.0);
+  return res;
+}
+
 export function seatedAnchor(pianoModel = 'grand', heightM = 1.65) {
   const h = clamp(Number(heightM) || 1.65, 1.2, 2.2);
-  // Subtle seat-distance tweak: uprights sit slightly closer than concert grands.
-  const zOffset = pianoModel === 'upright' ? -1.0 : 0.0;
+  // Subtle seat-distance tweak: uprights sit slightly closer than concert grands,
+  // and petite avatars (< 1.65 m) sit proportionally closer so arm IK stays un-clamped.
+  const uprightOffset = pianoModel === 'upright' ? -1.0 : 0.0;
+  const heightOffset = h < 1.65 ? clamp((h - 1.65) * 14.0, -3.8, 0.0) : 0.0;
+  const zOffset = uprightOffset + heightOffset;
   const pelvisZ = SEATED_PELVIS_Z + zOffset;
   const shoulderZ = SHOULDER_Z + zOffset;
   const scale = SCENE_UNITS_PER_METER;
