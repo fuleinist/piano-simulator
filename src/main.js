@@ -482,6 +482,9 @@ function setViewPreset(name) {
   activeViewPreset = name;
   scene.setPreset(name);
 }
+// A drag, wheel or pan leaves the preset. The character must come back opaque
+// with its head once the user orbits away from `top` or `close`.
+scene.controls.addEventListener('start', () => { activeViewPreset = 'free'; });
 document.querySelectorAll('[data-view]').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('[data-view]').forEach((x) => x.classList.remove('active'));
