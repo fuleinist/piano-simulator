@@ -365,23 +365,27 @@ export function pedalFootAngles(pedals = null, out = null) {
  * Camera-preset occlusion policy so the character never blocks the keyboard in
  * overhead (`top`) or close-up (`close`) camera views, or when the user orbits
  * the camera right into the character's head.
+ *
+ * The character stays opaque everywhere: fading every material to 0.25 made a
+ * freshly loaded avatar read as missing or ghosted, and translucent VRM skin
+ * drew with sorting artefacts. Only the head is hidden when it would cover the
+ * keys. Any other preset name (for example the free-orbit `free` state) shows
+ * the whole character.
  */
 export function characterVisibilityPolicy(presetName, cameraPos = null, headPos = null) {
   const preset = typeof presetName === 'string' ? presetName.toLowerCase() : 'perform';
 
   let showHead = true;
   let showTorso = true;
-  let opacity = 1.0;
+  const opacity = 1.0;
 
   if (preset === 'top') {
     // Overhead view needs an unobstructed view of all 88 keys.
     showHead = false;
     showTorso = false;
-    opacity = 0.25;
   } else if (preset === 'close') {
     showHead = false;
     showTorso = false;
-    opacity = 0.85;
   }
 
   // Distance-based near-clip protection during free orbit.

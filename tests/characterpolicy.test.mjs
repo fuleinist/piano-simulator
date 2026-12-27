@@ -183,9 +183,15 @@ describe('camera occlusion and hand replacement policy', () => {
     const top = characterVisibilityPolicy('top', [0, 60, 0], [0, 14, 22]);
     assert.equal(top.showHead, false);
     assert.equal(top.showTorso, false);
+    assert.equal(top.opacity, 1.0, 'top view must not fade the character to a ghost');
 
     const close = characterVisibilityPolicy('close', [6, 16, 20], [0, 14, 22]);
     assert.equal(close.showHead, false);
+    assert.equal(close.opacity, 1.0);
+
+    const free = characterVisibilityPolicy('free', [0, 40, 60], [0, 14, 22]);
+    assert.equal(free.showHead, true);
+    assert.equal(free.opacity, 1.0);
 
     const nearHead = characterVisibilityPolicy('perform', [1, 15, 25], [0, 14, 22]);
     assert.equal(nearHead.showHead, false);
