@@ -299,3 +299,128 @@ describe('CharacterRig facing yaw and seated leg orientation', () => {
     });
   }
 });
+
+describe('CharacterRig hand orientation and calibrated finger flexion', () => {
+  for (const format of ['vrm0', 'vrm1']) {
+    it(`aligns palm flat over keys (-Z forward, +Y up) and curls fingers downward for ${format}`, () => {
+      const gltf = buildSyntheticVrmGltf(format);
+      // Add arm + hand + finger bones to the synthetic skeleton.
+      // For vrm1, mimic Seed-san's 90-deg Blender bone roll (+Y along bone) to prove roll invariance.
+      const { scene, parser } = gltf;
+      const nodes = parser.json.nodes;
+      const associations = parser.associations;
+      const chest = scene.getObjectByName('chest');
+
+      const addBone = (name, parent, x, y, z, quat = null) => {
+        const b = new THREE.Bone();
+        b.name = name;
+        b.position.set(x, y, z);
+        if (quat) b.quaternion.fromArray(quat);
+        parent.add(b);
+        const idx = nodes.length;
+        nodes.push({ name });
+        associations.set(b, { nodes: idx });
+        return { bone: b, idx };
+      };
+
+      const isVrm0 = format === 'vrm0';
+      const lSign = isVrm0 ? -1 : 1; // local left X direction
+      const fwdZ = isVrm0 ? -1 : 1;  // local forward Z direction
+      const added = {};
+
+      for (const side of ['left', 'right']) {
+        const sx = side === 'left' ? lSign : -lSign;
+        const upArm = addBone(`${side}UpperArm`, chest, sx * 0.14, 0.14, 0);
+        const loArm = addBone(`${side}LowerArm`, upArm.bone, sx * 0.25, 0, 0);
+        // Give vrm1 hand a 90-deg local Y rotation (like Blender/Seed-san)
+        const handQ = !isVrm0 ? [0, side === 'left' ? 0.7071 : -0.7071, 0, 0.7071] : null;
+        const hand = addBone(`${side}Hand`, loArm.bone, sx * 0.24, 0, 0, handQ);
+        added[`${side}UpperArm`] = upArm.idx;
+        added[`${side}LowerArm`] = loArm.idx;
+        added[`${side}Hand`] = hand.idx;
+
+        // Place fingers along local palm axis (for vrm0: sx*X; for vrm1 rotated +/-90Y: along local Z)
+        const fSpecs = [
+          ['Thumb', 0.02, -0.01, -0.025],
+          ['Index', 0.06, 0, -0.02],
+          ['Middle', 0.062, 0, 0],
+          ['Ring', 0.06, 0, 0.02],
+          ['Little', 0.056, 0, 0.038],
+        ];
+        for (const [fName, dist, yOff, acrossOff] of fSpecs) {
+          const px = isVrm0 ? sx * dist : acrossOff * (side === 'left' ? -1 : 1);
+          const pz = isVrm0 ? -fwdZ * acrossOff : dist;
+          const stepX = isVrm0 ? sx * 0.026 : 0;
+          const stepZ = isVrm0 ? 0 : 0.026;
+          const p1 = addBone(`${side}${fName}Proximal`, hand.bone, px, yOff, pz);
+          const p2 = addBone(`${side}${fName}Intermediate`, p1.bone, stepX, 0, stepZ);
+          const p3 = addBone(`${side}${fName}Distal`, p2.bone, stepX, 0, stepZ);
+          added[`${side}${fName}Proximal`] = p1.idx;
+          added[`${side}${fName}Intermediate`] = p2.idx;
+          added[`${side}${fName}Distal`] = p3.idx;
+        }
+      }
+
+      if (isVrm0) {
+        for (const [bone, node] of Object.entries(added)) {
+          parser.json.extensions.VRM.humanoid.humanBones.push({ bone, node });
+        }
+      } else {
+        for (const [bone, node] of Object.entries(added)) {
+          parser.json.extensions.VRMC_vrm.humanoid.humanBones[bone] = { node };
+        }
+      }
+
+      const rig = new CharacterRig(gltf, { preset: { id: format, defaultHeightM: 1.60 }, pianoModel: 'grand' });
+      assert.equal(rig.hasArmChain, true);
+      assert.equal(rig.hasFingers, true);
+
+      const mockHands = {
+        L: {
+          pos: new THREE.Vector3(-8.5, 2.2, 6.2),
+          wristYaw: 0,
+          wristPitch: 0,
+          roll: 0,
+          curls: { 1: [0.3, 0.3, 0.2], 2: [0.6, 0.7, 0.4], 3: [0.1, 0.1, 0.1], 4: [0.1, 0.1, 0.1], 5: [0.1, 0.1, 0.1] },
+          abduction: { 1: 0, 2: 0.1, 3: 0, 4: 0, 5: -0.1 },
+        },
+        R: {
+          pos: new THREE.Vector3(6.5, 2.2, 6.2),
+          wristYaw: 0,
+          wristPitch: 0,
+          roll: 0,
+          curls: { 1: [0.3, 0.3, 0.2], 2: [0.1, 0.1, 0.1], 3: [0.6, 0.7, 0.4], 4: [0.1, 0.1, 0.1], 5: [0.1, 0.1, 0.1] },
+          abduction: { 1: 0, 2: -0.1, 3: 0, 4: 0, 5: 0.1 },
+        },
+      };
+
+      for (let i = 0; i < 30; i++) {
+        rig.update(0.016, { hands: mockHands, pedals: { unaCorda: 0, sostenuto: 0, damper: 0 }, preset: 'perform' });
+      }
+      rig.root.updateMatrixWorld(true);
+
+      const pos = (k) => { const v = new THREE.Vector3(); rig.bones[k].getWorldPosition(v); return v; };
+      const lHand = pos('leftHand');
+      const lMidP = pos('leftMiddleProximal');
+      const lIdxP = pos('leftIndexProximal');
+      const lLitP = pos('leftLittleProximal');
+      const lIdxD = pos('leftIndexDistal');
+      const lMidD = pos('leftMiddleDistal');
+
+      const palmFwd = lMidP.clone().sub(lHand).normalize();
+      const palmAcross = lLitP.clone().sub(lIdxP).normalize();
+      const palmUp = new THREE.Vector3().crossVectors(palmFwd, palmAcross).normalize();
+
+      // Palm must point straight forward (-Z) and lie flat (+Y dorsal up, zero sideways roll).
+      assert.ok(palmFwd.z < -0.98, `${format} palmFwd.z=${palmFwd.z} must point along -Z`);
+      assert.ok(Math.abs(palmFwd.y) < 0.08, `${format} palmFwd.y=${palmFwd.y} must be level`);
+      assert.ok(palmUp.y > 0.98, `${format} palmUp.y=${palmUp.y} must face +Y (flat palm, no sideways roll)`);
+      assert.ok(palmAcross.x < -0.95, `${format} palmAcross.x=${palmAcross.x} must point toward -X (pinky left)`);
+
+      // Struck index finger (high curl) must dip noticeably lower in Y than relaxed middle finger.
+      assert.ok(lIdxD.y < lMidD.y - 0.3, `${format} struck index (${lIdxD.y}) must curl downward below relaxed middle (${lMidD.y})`);
+
+      rig.dispose();
+    });
+  }
+});

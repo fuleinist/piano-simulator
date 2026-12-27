@@ -6,6 +6,7 @@ import {
   SCENE_UNITS_PER_METER,
   FLOOR_Y,
   seatedAnchor,
+  handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
   headGazeTarget,
@@ -23,6 +24,9 @@ const FINGER_KEY_PREFIX = Object.freeze([
   'Little',
 ]);
 const PHALANX_SUFFIX = Object.freeze(['Proximal', 'Intermediate', 'Distal']);
+const WORLD_RIGHT = new THREE.Vector3(1, 0, 0);
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const WORLD_FORWARD_Z = new THREE.Vector3(0, 0, 1);
 
 /**
  * Normalize all character materials for Three.js r187 WebGPURenderer + PostFx
@@ -200,9 +204,13 @@ export class CharacterRig {
     this.bench = buildPianoBench(this.anchor);
     this.root.add(this.bench.group);
 
-    // Capture bind-pose quaternions and segment lengths before posing.
+    // Capture bind-pose quaternions, hand frames, finger axes, and segment lengths.
     this._restQuats = new Map();
     this._restDirs = new Map();
+    this._handCalib = { L: null, R: null };
+    this._wristOffsets = { L: [0, 0, 0], R: [0, 0, 0] };
+    this._fingerCurlAxes = new Map();
+    this._fingerAbdAxes = new Map();
     this._armLengths = {
       leftUpper: this.anchor.upperArmLen,
       leftLower: this.anchor.forearmLen,
@@ -222,6 +230,8 @@ export class CharacterRig {
     this._vD = new THREE.Vector3();
     this._qA = new THREE.Quaternion();
     this._qB = new THREE.Quaternion();
+    this._qC = new THREE.Quaternion();
+    this._qD = new THREE.Quaternion();
     this._qParentInv = new THREE.Quaternion();
     this._euler = new THREE.Euler(0, 0, 0, 'XYZ');
 
@@ -301,6 +311,135 @@ export class CharacterRig {
         this._restDirs.set(parentKey, localDir.normalize());
       }
     }
+
+    this._calibrateHandFrame('L');
+    this._calibrateHandFrame('R');
+  }
+
+  _calibrateHandFrame(side) {
+    const isLeft = side === 'L';
+    const prefix = isLeft ? 'left' : 'right';
+    const handBone = this.bones[`${prefix}Hand`];
+    if (!handBone) return;
+
+    const pHand = new THREE.Vector3();
+    handBone.getWorldPosition(pHand);
+
+    const midProx = this.bones[`${prefix}MiddleProximal`] || this.bones[`${prefix}IndexProximal`];
+    const midDist = this.bones[`${prefix}MiddleDistal`] || this.bones[`${prefix}IndexDistal`];
+    const idxProx = this.bones[`${prefix}IndexProximal`];
+    const litProx = this.bones[`${prefix}LittleProximal`];
+
+    // Forward direction along palm from wrist to middle knuckle (bind pose, world space).
+    const fwdW = new THREE.Vector3();
+    let palmLen = 3.2;
+    if (midProx) {
+      midProx.getWorldPosition(fwdW).sub(pHand);
+      const len = fwdW.length();
+      if (Number.isFinite(len) && len > 0.5) palmLen = len;
+    }
+    if (fwdW.lengthSq() < 1e-6) {
+      fwdW.set(isLeft ? -1 : 1, 0, 0);
+    } else {
+      fwdW.normalize();
+    }
+
+    // Measure finger length (knuckle -> distal * 1.32 for distal tip pad) for wrist offset.
+    let fingerLen = 3.4;
+    if (midProx && midDist) {
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      midProx.getWorldPosition(a);
+      midDist.getWorldPosition(b);
+      const d = a.distanceTo(b);
+      if (Number.isFinite(d) && d > 0.5) fingerLen = d * 1.32;
+    }
+    handTargetOffset(palmLen, fingerLen, this._wristOffsets[side]);
+
+    // Ulnar across-palm vector (index -> pinky). In posed flat-over-keys orientation:
+    // Left across = -X, fwd = -Z => fwd x across = +Y (dorsal up).
+    // Right across = +X, fwd = -Z => across x fwd = +Y (dorsal up).
+    const acrossW = new THREE.Vector3();
+    if (idxProx && litProx) {
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      idxProx.getWorldPosition(a);
+      litProx.getWorldPosition(b);
+      acrossW.copy(b).sub(a);
+    }
+    if (acrossW.lengthSq() < 1e-6) {
+      acrossW.set(0, 0, 1);
+    } else {
+      acrossW.normalize();
+    }
+
+    const upW = new THREE.Vector3();
+    if (isLeft) {
+      upW.crossVectors(fwdW, acrossW);
+    } else {
+      upW.crossVectors(acrossW, fwdW);
+    }
+    if (upW.lengthSq() < 1e-6) {
+      upW.set(0, 1, 0);
+    } else {
+      upW.normalize();
+    }
+    const downW = upW.clone().negate();
+
+    // Build orthonormal bind-pose palm basis [X_b, Y_b, Z_b] matching canonical
+    // posed frame [+X right, +Y dorsal up, -Z fingers forward].
+    const zBasis = fwdW.clone().negate().normalize();
+    const xBasis = new THREE.Vector3().crossVectors(upW, zBasis).normalize();
+    const yBasis = new THREE.Vector3().crossVectors(zBasis, xBasis).normalize();
+    const bindBasisMat = new THREE.Matrix4().makeBasis(xBasis, yBasis, zBasis);
+    const qBindBasis = new THREE.Quaternion().setFromRotationMatrix(bindBasisMat);
+    const qHandWorld = new THREE.Quaternion();
+    handBone.getWorldQuaternion(qHandWorld);
+    // Constant calibration: Q_desiredHandWorld = Q_targetPalmWorld * Q_offset.
+    this._handCalib[side] = qBindBasis.invert().multiply(qHandWorld);
+
+    // Calibrate per-finger local curl (flexion toward palmDown) and abduction axes
+    // directly from bind-pose world geometry so VRM 0.x (identity rolls) and
+    // VRM 1.0 / Blender (+Y along bone) rigs behave identically.
+    const defaultCurlW = new THREE.Vector3().crossVectors(fwdW, downW).normalize();
+    const qBoneInv = new THREE.Quaternion();
+    const boneDirW = new THREE.Vector3();
+    const boneCurlW = new THREE.Vector3();
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+
+    for (let f = 1; f <= 5; f++) {
+      const fName = FINGER_KEY_PREFIX[f];
+      const proxBone = this.bones[`${prefix}${fName}Proximal`];
+      const distBone = this.bones[`${prefix}${fName}Distal`] || this.bones[`${prefix}${fName}Intermediate`];
+      if (f === 1 && proxBone && distBone) {
+        proxBone.getWorldPosition(pA);
+        distBone.getWorldPosition(pB);
+        boneDirW.copy(pB).sub(pA);
+        if (boneDirW.lengthSq() > 1e-6) {
+          boneDirW.normalize();
+          boneCurlW.crossVectors(boneDirW, downW);
+          if (boneCurlW.lengthSq() > 1e-6) {
+            boneCurlW.normalize();
+          } else {
+            boneCurlW.copy(defaultCurlW);
+          }
+        } else {
+          boneCurlW.copy(defaultCurlW);
+        }
+      } else {
+        boneCurlW.copy(defaultCurlW);
+      }
+
+      for (let p = 0; p < 3; p++) {
+        const key = `${prefix}${fName}${PHALANX_SUFFIX[p]}`;
+        const bone = this.bones[key];
+        if (!bone) continue;
+        bone.getWorldQuaternion(qBoneInv).invert();
+        this._fingerCurlAxes.set(key, boneCurlW.clone().applyQuaternion(qBoneInv).normalize());
+        this._fingerAbdAxes.set(key, downW.clone().applyQuaternion(qBoneInv).normalize());
+      }
+    }
   }
 
   _calibrateSeatedRoot() {
@@ -370,7 +509,33 @@ export class CharacterRig {
     bone.updateMatrixWorld(true);
   }
 
-  _poseArm(side, wristPos, poleDir) {
+  _orientHand(side, handCtrl) {
+    const handKey = side === 'L' ? 'leftHand' : 'rightHand';
+    const handBone = this.bones[handKey];
+    const calib = this._handCalib[side];
+    if (!handBone || !calib || !handBone.parent) return;
+
+    const yaw = Number(handCtrl?.wristYaw) || 0;
+    const pitch = Number(handCtrl?.wristPitch) || 0;
+    const rollSign = handCtrl?.rig?.rollSign ?? (side === 'L' ? -1 : 1);
+    const roll = (Number(handCtrl?.roll) || 0) * rollSign;
+
+    // Target palm orientation in world space: flat over keys (-Z forward, +Y dorsal up)
+    // modulated by RiggedHand's solved wristYaw, wristPitch, and forearm roll.
+    this._qA.setFromAxisAngle(WORLD_UP, yaw);
+    this._qB.setFromAxisAngle(WORLD_RIGHT, pitch);
+    this._qC.setFromAxisAngle(WORLD_FORWARD_Z, roll);
+    this._qD.copy(this._qA).multiply(this._qB).multiply(this._qC).multiply(calib);
+
+    handBone.parent.updateWorldMatrix(true, false);
+    handBone.parent.getWorldQuaternion(this._qParentInv).invert();
+    handBone.quaternion.copy(this._qParentInv).multiply(this._qD);
+    handBone.updateMatrixWorld(true);
+  }
+
+  _poseArm(side, handCtrl, poleDir) {
+    const wristPos = handCtrl?.pos;
+    if (!wristPos) return;
     const isLeft = side === 'L';
     const upperKey = isLeft ? 'leftUpperArm' : 'rightUpperArm';
     const lowerKey = isLeft ? 'leftLowerArm' : 'rightLowerArm';
@@ -383,9 +548,10 @@ export class CharacterRig {
     this._shoulderArr[1] = this._vA.y;
     this._shoulderArr[2] = this._vA.z;
 
-    this._targetArr[0] = wristPos.x;
-    this._targetArr[1] = wristPos.y;
-    this._targetArr[2] = wristPos.z;
+    const wOff = this._wristOffsets[side];
+    this._targetArr[0] = wristPos.x + wOff[0];
+    this._targetArr[1] = wristPos.y + wOff[1];
+    this._targetArr[2] = wristPos.z + wOff[2];
 
     const L1 = isLeft ? this._armLengths.leftUpper : this._armLengths.rightUpper;
     const L2 = isLeft ? this._armLengths.leftLower : this._armLengths.rightLower;
@@ -401,28 +567,41 @@ export class CharacterRig {
 
     this._aimBoneTowardWorld(upperKey, ik.elbow[0], ik.elbow[1], ik.elbow[2]);
     this._aimBoneTowardWorld(lowerKey, ik.target[0], ik.target[1], ik.target[2]);
+    this._orientHand(side, handCtrl);
   }
 
   _poseFingers(side, handCtrl) {
     if (!this.hasFingers || !handCtrl?.curls) return;
     const sidePrefix = side === 'L' ? 'left' : 'right';
     const curls = handCtrl.curls;
-    // In VRM 0.x T-pose (facing -Z), left fingers extend along -X (curl down = +Z)
-    // and right fingers along +X (curl down = -Z); VRM 1.0 (facing +Z) flips X/Z.
-    const curlSign = (side === 'L' ? 1 : -1) * (this.format === 'vrm0' ? 1 : -1);
+    const abduction = handCtrl.abduction;
 
     for (let f = 1; f <= 5; f++) {
       const fCurls = curls[f];
       if (!fCurls) continue;
       const fName = FINGER_KEY_PREFIX[f];
+      const abd = Number(abduction?.[f]) || 0;
+      const curlScale = f === 1 ? 0.65 : 1.0;
+
       for (let p = 0; p < 3; p++) {
         const key = `${sidePrefix}${fName}${PHALANX_SUFFIX[p]}`;
-        const c = Number(fCurls[p]) || 0;
-        if (f === 1) {
-          this._applyDeltaEuler(key, 0, curlSign * c * 0.45, curlSign * c * 0.35);
-        } else {
-          this._applyDeltaEuler(key, 0, 0, curlSign * c * 0.85);
+        const bone = this.bones[key];
+        const rest = this._restQuats.get(key);
+        const curlAxis = this._fingerCurlAxes.get(key);
+        if (!bone || !rest || !curlAxis) continue;
+
+        const c = Math.max(-0.4, Math.min(1.5, (Number(fCurls[p]) || 0) * curlScale));
+        this._qA.setFromAxisAngle(curlAxis, c);
+
+        if (p === 0 && Math.abs(abd) > 1e-4) {
+          const abdAxis = this._fingerAbdAxes.get(key);
+          if (abdAxis) {
+            this._qB.setFromAxisAngle(abdAxis, Math.max(-0.6, Math.min(0.6, abd)));
+            bone.quaternion.copy(rest).multiply(this._qB).multiply(this._qA);
+            continue;
+          }
         }
+        bone.quaternion.copy(rest).multiply(this._qA);
       }
     }
   }
@@ -528,8 +707,8 @@ export class CharacterRig {
     // 4. 2-bone arm IK locked onto live wrist positions from hands.js
     this.root.updateMatrixWorld(true);
     if (this.hasArmChain) {
-      if (posL) this._poseArm('L', posL, this._poleL);
-      if (posR) this._poseArm('R', posR, this._poleR);
+      if (hands?.L?.pos) this._poseArm('L', hands.L, this._poleL);
+      if (hands?.R?.pos) this._poseArm('R', hands.R, this._poleR);
     }
 
     // 5. Finger articulation from RiggedHand curls
