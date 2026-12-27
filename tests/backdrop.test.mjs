@@ -6,7 +6,7 @@ import {
   nextBackdrop, initialTier, nextTier, targetSize, dueThisFrame, timeScale, meanMs,
   FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, PLATE_DROP, cameraFar, plateSize,
   WIND, CLOUD_DRIFT, CLOUD_SCALE, cloudDrift, STARS_PERIOD_S, starsSpinRate, SKY_HORIZON, skyShare,
-  MAX_BUDGET, WORLD_BUDGETS, budgetFor, fitsBudget,
+  MAX_BUDGET, WORLD_BUDGETS, budgetFor, fitsBudget, environmentProbeSpec,
 } from '../src/backdroppolicy.js';
 import { worldFor } from '../src/backdrops/index.js';
 import { Backdrop } from '../src/backdrop.js';
@@ -577,4 +577,36 @@ test('every backdrop defines a localized warm treble accent light for warm-right
     assert.ok(spec.treble.intensity > 0, `${id} treble intensity is positive`);
     assert.ok(Array.isArray(spec.treble.pos) && spec.treble.pos[0] > 0, `${id} treble sits on upper/right side`);
   }
+});
+
+test('environmentProbeSpec provides glare-safe, world-matched IBL probes for every backdrop', () => {
+  for (const id of [...BACKDROP_ORDER, 'video']) {
+    const spec = environmentProbeSpec(id);
+    assert.equal(spec.id, id);
+    assert.ok(spec.zenithScale <= 0.08, `${id} zenithScale must stay restrained to prevent black-key glare`);
+    assert.ok(spec.environmentIntensity >= 0.42 && spec.environmentIntensity <= 0.85, `${id} intensity out of bounds`);
+    assert.ok(spec.blurSigma > 0 && spec.blurSigma <= 0.25, `${id} blurSigma out of bounds`);
+    assert.ok(Number.isInteger(spec.horizonColor) && spec.horizonColor >= 0);
+    assert.ok(Number.isInteger(spec.keyStripColor) && spec.keyStripColor >= 0);
+    assert.ok(Number.isInteger(spec.rimStripColor) && spec.rimStripColor >= 0);
+  }
+
+  // Unknown backdrop falls back safely to 'off'.
+  assert.equal(environmentProbeSpec('nonexistent').id, 'off');
+
+  // Distinct worlds produce distinct reflection palettes and intensities.
+  const clouds = environmentProbeSpec('clouds');
+  const blackhole = environmentProbeSpec('blackhole');
+  const ocean = environmentProbeSpec('ocean');
+  assert.notEqual(clouds.horizonColor, ocean.horizonColor);
+  assert.notEqual(blackhole.rimStripColor, ocean.rimStripColor);
+  assert.ok(blackhole.environmentIntensity < clouds.environmentIntensity);
+});
+
+test('scene.js caches dynamic backdrop PMREM probes and disposes render targets cleanly', () => {
+  const sceneSrc = readFileSync(new URL('../src/scene.js', import.meta.url), 'utf8');
+  assert.match(sceneSrc, /environmentProbeSpec\(/, 'Scene should derive IBL probe params from backdroppolicy');
+  assert.match(sceneSrc, /this\._envCache/, 'Scene should cache PMREM probes per backdrop');
+  assert.match(sceneSrc, /this\._applyEnvironment\(/, 'Scene should swap scene.environment on backdrop change');
+  assert.match(sceneSrc, /disposeEnvironments\s*\(/, 'Scene should expose PMREM render-target disposal');
 });
