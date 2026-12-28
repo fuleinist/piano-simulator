@@ -20,6 +20,7 @@ import {
   roomPresetFor,
   toneCutoffHz,
   generateHallIRSamples,
+  DamperTimeline,
 } from './audiopolicy.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
@@ -59,6 +60,7 @@ export class Player {
     this.active = new Map(); // midi -> releaseTime of the key, for the view
     this.pedalSpans = { damper: [], sostenuto: [], soft: [] };
     this.pedalState = new PedalState();
+    this._damperTimeline = new DamperTimeline();
     this.ready = false;
     this.title = '';
     this.barlines = [];
@@ -114,6 +116,9 @@ export class Player {
         this.ready = true;
         this._applyVoicePreset(this.voice, 0);
         this._emit();
+        if (typeof window !== 'undefined' && typeof bank.hydrateFromManifestUrl === 'function') {
+          bank.hydrateFromManifestUrl().catch(() => {});
+        }
       },
     });
     this.zones = this.samplerBank.zones;
@@ -297,6 +302,7 @@ export class Player {
     Tone.start();
     this.playing = true;
     this.clock.play();
+    this._damperTimeline.clear();
     this._syncToneFilterNow(this.pedalState.down.soft);
     if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
     this._emit();
@@ -346,6 +352,7 @@ export class Player {
   }
 
   update(dt) {
+    this._flushDamperTimeline();
     if (this.playing) {
       if (this.time >= this.duration) {
         if (this.loop) this.seek(0);
@@ -374,6 +381,7 @@ export class Player {
    * music must not wait for one.
    */
   pump() {
+    this._flushDamperTimeline();
     if (!this.playing || !this.notes.length) return;
     const until = Math.min(this.time + LOOKAHEAD_S * this.speed, this.duration);
     this.schedule.pump(until, this.sink);
@@ -413,8 +421,17 @@ export class Player {
       return;
     }
     if (name === 'damper' && this.samplerBank) {
-      this.samplerBank.setDamperDepth(depth);
+      const now = Tone.getContext().currentTime;
+      const at = Math.max(now, this.clock.clockFor(time));
+      this._damperTimeline.schedule(at, depth);
+      this._flushDamperTimeline(now);
     }
+  }
+
+  _flushDamperTimeline(now = Tone.getContext().currentTime) {
+    if (!this.samplerBank || !this._damperTimeline || this._damperTimeline.size === 0) return;
+    const dueDepth = this._damperTimeline.flush(now);
+    if (dueDepth !== null) this.samplerBank.setDamperDepth(dueDepth);
   }
 
   _syncToneFilterNow(soft) {
@@ -426,6 +443,7 @@ export class Player {
 
   /** Stop every tone at once, as a pause or a seek does. */
   _stopTones() {
+    if (this._damperTimeline) this._damperTimeline.clear();
     if (this.toneFilter) this._syncToneFilterNow(false);
     if (!this.ready || !this.samplerBank) return;
     this.samplerBank.setDamperDepth(0);

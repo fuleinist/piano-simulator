@@ -10,12 +10,15 @@
 import * as Tone from 'tone';
 import { noteName } from './layout.js';
 import {
+  DEFAULT_SAMPLE_MANIFEST_URL,
   MASTERING_CHAIN,
   REGISTER_ZONES,
   VELOCITY_LAYERS,
   zoneForMidi,
   velocityLayerFor,
   halfPedalRelease,
+  restrikeMaskTime,
+  normaliseSampleManifest,
 } from './audiopolicy.js';
 
 export const SAMPLE_NOTES = Object.freeze([
@@ -60,9 +63,10 @@ export class SamplerBank {
       this.zones.set(zone.id, { zone, panner, layers, sampler: null });
     }
 
-    // Track which (zone, layer) currently owns each active MIDI pitch so
-    // releases always land on the exact sampler that triggered the attack.
-    this._activeLayer = new Map();
+    // Track active (zone, layer) entries per MIDI pitch so rapid re-strikes
+    // across mixed velocities cleanly self-mask prior voices without orphaning
+    // releases or stacking phasing duplicates on the same string.
+    this._activeLayers = new Map();
     this._coreUrls = {};
     for (const n of SAMPLE_NOTES) this._coreUrls[n.replace('s', '#')] = `${n}.mp3`;
 
@@ -107,30 +111,45 @@ export class SamplerBank {
     const layer = velocityLayerFor(velocity);
     const layerEntry = this.zones.get(zone.id)?.layers.get(layer.id);
     if (!layerEntry?.sampler) return;
-    this._activeLayer.set(midi, layerEntry);
-    layerEntry.sampler.triggerAttack(noteName(midi), time, velocity);
+    const name = noteName(midi);
+    let activeSet = this._activeLayers.get(midi);
+    if (activeSet && activeSet.size > 0) {
+      const maskAt = restrikeMaskTime(time, Tone.getContext().currentTime);
+      for (const prev of activeSet) {
+        if (prev?.sampler) prev.sampler.triggerRelease(name, maskAt);
+      }
+      activeSet.clear();
+    } else if (!activeSet) {
+      activeSet = new Set();
+      this._activeLayers.set(midi, activeSet);
+    }
+    activeSet.add(layerEntry);
+    layerEntry.sampler.triggerAttack(name, time, velocity);
   }
 
-  /** Release a sounding note on the exact velocity layer that triggered it. */
+  /** Release a sounding note on every velocity layer currently holding that pitch. */
   triggerRelease(midi, time) {
     if (!this.ready) return;
-    const active = this._activeLayer.get(midi);
-    this._activeLayer.delete(midi);
-    if (active?.sampler) {
-      active.sampler.triggerRelease(noteName(midi), time);
+    const name = noteName(midi);
+    const activeSet = this._activeLayers.get(midi);
+    if (activeSet && activeSet.size > 0) {
+      for (const prev of activeSet) {
+        if (prev?.sampler) prev.sampler.triggerRelease(name, time);
+      }
+      activeSet.clear();
       return;
     }
     const zone = zoneForMidi(midi);
     const entry = this.zones.get(zone.id);
     if (!entry) return;
     for (const layerEntry of entry.layers.values()) {
-      if (layerEntry.sampler) layerEntry.sampler.triggerRelease(noteName(midi), time);
+      if (layerEntry.sampler) layerEntry.sampler.triggerRelease(name, time);
     }
   }
 
   /** Release every voice across all register zones and velocity layers. */
   releaseAll(time) {
-    this._activeLayer.clear();
+    for (const activeSet of this._activeLayers.values()) activeSet.clear();
     if (!this.ready) return;
     for (const entry of this.zones.values()) {
       for (const layerEntry of entry.layers.values()) {
@@ -212,6 +231,31 @@ export class SamplerBank {
       } catch {
         // Keep Tier-0 core buffers active if any optional layer fails to fetch.
       }
+    }
+  }
+
+  /**
+   * Non-blocking progressive hydration entry point. Checks an optional inline
+   * override (`window.__PIANO_SAMPLE_MANIFEST__`) or fetches `manifestUrl`
+   * silently, staying on Tier-0 buffers if no multi-velocity manifest is hosted.
+   */
+  async hydrateFromManifestUrl(manifestUrl = DEFAULT_SAMPLE_MANIFEST_URL) {
+    try {
+      const inline = typeof globalThis !== 'undefined' ? globalThis.__PIANO_SAMPLE_MANIFEST__ : null;
+      const inlineManifest = normaliseSampleManifest(inline);
+      if (inlineManifest) {
+        await this.hydrateLayers(inlineManifest);
+        return true;
+      }
+      if (!manifestUrl || typeof fetch !== 'function') return false;
+      const res = await fetch(manifestUrl);
+      if (!res || !res.ok) return false;
+      const manifest = normaliseSampleManifest(await res.json());
+      if (!manifest) return false;
+      await this.hydrateLayers(manifest);
+      return true;
+    } catch {
+      return false;
     }
   }
 }
