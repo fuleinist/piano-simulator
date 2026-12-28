@@ -588,3 +588,78 @@ export function environmentProbeSpec(id) {
     blurSigma: 0.16,
   });
 }
+
+// ── Adaptive per-camera-preset directional shadow frustums (#168) ──────────
+
+/**
+ * Per-camera-preset orthographic shadow frustums for the primary directional
+ * key light. Tightening bounds in `close` and `top` views concentrates the
+ * 2048x2048 shadow map onto the visible keys and fingers (~2.5x–3.5x higher
+ * effective texel density), while `perform`, `front`, and `side` retain full
+ * piano-case and floor shadow coverage.
+ */
+export const PRESET_SHADOW_FRUSTUMS = Object.freeze({
+  close: Object.freeze({
+    left: -18,
+    right: 18,
+    top: 14,
+    bottom: -14,
+    near: 8,
+    far: 95,
+    bias: -0.00025,
+    normalBias: 0.025,
+    radius: 2.2,
+  }),
+  top: Object.freeze({
+    left: -30,
+    right: 30,
+    top: 18,
+    bottom: -18,
+    near: 10,
+    far: 115,
+    bias: -0.0003,
+    normalBias: 0.03,
+    radius: 2.5,
+  }),
+  perform: Object.freeze({
+    left: -46,
+    right: 46,
+    top: 40,
+    bottom: -40,
+    near: 10,
+    far: 145,
+    bias: -0.0004,
+    normalBias: 0.04,
+    radius: 3.0,
+  }),
+  front: Object.freeze({
+    left: -46,
+    right: 46,
+    top: 40,
+    bottom: -40,
+    near: 10,
+    far: 145,
+    bias: -0.0004,
+    normalBias: 0.04,
+    radius: 3.0,
+  }),
+  side: Object.freeze({
+    left: -46,
+    right: 46,
+    top: 40,
+    bottom: -40,
+    near: 10,
+    far: 145,
+    bias: -0.0004,
+    normalBias: 0.04,
+    radius: 3.0,
+  }),
+});
+
+/** Return the directional shadow frustum config for a camera preset (falls back to `'top'`). */
+export function shadowFrustumForPreset(presetName) {
+  if (typeof presetName === 'string' && Object.prototype.hasOwnProperty.call(PRESET_SHADOW_FRUSTUMS, presetName)) {
+    return PRESET_SHADOW_FRUSTUMS[presetName];
+  }
+  return PRESET_SHADOW_FRUSTUMS.top;
+}
