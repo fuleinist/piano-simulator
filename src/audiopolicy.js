@@ -638,20 +638,6 @@ export const SOUNDBOARD_IMAGING = Object.freeze({
   }),
 });
 
-// ── Procedural key-off, hammer-felt & pedal mechanical noise policy (#164) ──
-
-/** Voice-preset mechanical presence scaling and strict headroom ceilings. */
-export const MECHANICAL_NOISE_CONFIG = Object.freeze({
-  maxGain: 0.14,
-  maxActiveVoices: 6,
-  bufferDurationS: 0.12,
-  voiceScale: Object.freeze({
-    grand: 1.0,
-    studio: 0.78,
-    upright: 1.25,
-  }),
-});
-
 /**
  * Smooth mono-bass pan anchor multiplier in [0.28, 1.0].
  * Low bass fundamentals (A0–C3) pull closer to stereo center to preserve
@@ -682,62 +668,4 @@ export function soundboardImagingFor({ voice = DEFAULT_VOICE, lid = DEFAULT_LID 
     highShelfDb: lidSpec.highShelfDb,
     monoBassCrossoverMidi: SOUNDBOARD_IMAGING.monoBassCrossoverMidi,
   });
-}
-
-/**
- * Compute procedural key-off damper thump parameters for a released MIDI note.
- * Returns `null` for undamped upper-treble keys (MIDI >= UNDAMPED_MIDI) or
- * out-of-range pitches, matching real acoustic grand piano mechanics.
- */
-export function keyReleaseThumpSpec(midi, heldSeconds = 0.25, { voice = DEFAULT_VOICE } = {}) {
-  const m = Math.round(midi);
-  if (!Number.isFinite(m) || m < MIDI_MIN || m >= UNDAMPED_MIDI) return null;
-  const vScale = MECHANICAL_NOISE_CONFIG.voiceScale[voice] ?? MECHANICAL_NOISE_CONFIG.voiceScale[DEFAULT_VOICE];
-  const held = clamp(Number.isFinite(heldSeconds) ? heldSeconds : 0.25, 0, 4);
-  const regNorm = clamp((m - MIDI_MIN) / (UNDAMPED_MIDI - MIDI_MIN), 0, 1);
-  // Heavier bass felt dampers thump lower and slightly louder than treble dampers.
-  const cutoffHz = Math.round(170 + regNorm * 230);
-  const heldFactor = 0.65 + 0.35 * Math.min(1, held / 0.8);
-  const regWeight = 1.0 - 0.32 * regNorm;
-  const gain = clamp(0.052 * heldFactor * regWeight * vScale, 0, MECHANICAL_NOISE_CONFIG.maxGain);
-  const durationS = 0.048 - 0.014 * regNorm;
-  return { gain, cutoffHz, durationS, q: 1.4 };
-}
-
-/**
- * Compute procedural pedal mechanism noise parameters (damper felt-bar lift/drop,
- * soft shift, or sostenuto latch). Returns `null` for unknown pedal names.
- */
-export function pedalNoiseSpec(name, down, { voice = DEFAULT_VOICE } = {}) {
-  if (name !== 'damper' && name !== 'soft' && name !== 'sostenuto') return null;
-  const vScale = MECHANICAL_NOISE_CONFIG.voiceScale[voice] ?? MECHANICAL_NOISE_CONFIG.voiceScale[DEFAULT_VOICE];
-  const isDamper = name === 'damper';
-  const baseGain = isDamper ? (down ? 0.068 : 0.056) : (down ? 0.036 : 0.028);
-  const cutoffHz = isDamper ? (down ? 185 : 145) : (down ? 240 : 195);
-  const durationS = isDamper ? (down ? 0.075 : 0.055) : 0.045;
-  return {
-    gain: clamp(baseGain * vScale, 0, MECHANICAL_NOISE_CONFIG.maxGain),
-    cutoffHz,
-    durationS,
-    q: isDamper ? 1.15 : 1.35,
-  };
-}
-
-/**
- * Compute subtle hammer-felt onset click parameters for assertive key strikes.
- * Returns `null` below velocity 0.45 so pianissimo passages remain pure and silky.
- */
-export function hammerOnsetSpec(velocity, { voice = DEFAULT_VOICE } = {}) {
-  const v = clamp(velocity, 0, 1);
-  if (v < 0.45) return null;
-  const vScale = MECHANICAL_NOISE_CONFIG.voiceScale[voice] ?? MECHANICAL_NOISE_CONFIG.voiceScale[DEFAULT_VOICE];
-  const excess = (v - 0.45) / 0.55;
-  const gain = clamp(0.046 * (excess * excess) * vScale, 0, MECHANICAL_NOISE_CONFIG.maxGain);
-  if (gain < 0.002) return null;
-  return {
-    gain,
-    cutoffHz: Math.round(1250 + excess * 1550),
-    durationS: 0.018 + excess * 0.008,
-    q: 0.9,
-  };
 }
