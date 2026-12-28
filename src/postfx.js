@@ -1,6 +1,8 @@
 import { RenderPipeline } from 'three/webgpu';
-import { mrt, output, pass, vec4 } from 'three/tsl';
+import { metalness, mrt, normalView, output, pass, roughness, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { reflectionConfigForTier } from './reflectionpolicy.js';
 
 // Opt-in selective MRT bloom wrapper around three.js r187's RenderPipeline.
 //
@@ -37,12 +39,14 @@ function rendererBackend(renderer) {
 }
 
 export class PostFx {
-  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom } = {}) {
+  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, ssrFn = ssr } = {}) {
     this.renderer = renderer;
     this._PipelineClass = PipelineClass;
     this._bloomFn = bloomFn;
+    this._ssrFn = ssrFn;
     this._backdrop = null;
     this._enabled = false;
+    this._effects = { bloom: false, ssr: false };
     this._failed = false;
     this._warned = false;
     this._tier = 0;
@@ -51,6 +55,7 @@ export class PostFx {
     this._scenePass = null;
     this._emissivePass = null;
     this._bloomPass = null;
+    this._ssrPass = null;
     this._scene = null;
     this._camera = null;
     this._cachedWorld = null;
@@ -93,16 +98,25 @@ export class PostFx {
     return this._enabled;
   }
 
-  /** Enable a named effect (`'bloom'`). Off by default; stays off if backend failed. */
+  /** Enable a named effect (`'bloom'` or `'ssr'`). Off by default; stays off if backend failed. */
   enable(effect = 'bloom') {
-    if (effect !== 'bloom') return this._enabled;
-    return this.setEnabled(true);
+    if (effect !== 'bloom' && effect !== 'ssr') return this._enabled;
+    if (this._failed) return false;
+    const changed = !this._effects[effect];
+    this._effects[effect] = true;
+    this._enabled = true;
+    if (changed) this._teardown();
+    return this._enabled;
   }
 
-  /** Disable a named effect (`'bloom'`). */
+  /** Disable a named effect (`'bloom'` or `'ssr'`). */
   disable(effect = 'bloom') {
-    if (effect !== 'bloom') return this._enabled;
-    return this.setEnabled(false);
+    if (effect !== 'bloom' && effect !== 'ssr') return this._enabled;
+    const changed = this._effects[effect];
+    this._effects[effect] = false;
+    this._enabled = this._effects.bloom || this._effects.ssr;
+    if (changed) this._teardown();
+    return this._enabled;
   }
 
   _ensurePipeline(scene, camera) {
@@ -112,37 +126,76 @@ export class PostFx {
     this._teardown();
 
     const scenePass = pass(scene, camera);
+    const reflCfg = reflectionConfigForTier({ backend: rendererBackend(this.renderer), tier: this._tier });
+    const useSsr = this._effects.ssr && reflCfg.mode === 'ssr';
+    const useBloom = this._effects.bloom;
+
+    if (useSsr) {
+      scenePass.setMRT(mrt({ output, normal: normalView, metalrough: vec4(metalness, roughness, 0, 1) }));
+    }
+
     const scenePassColor = scenePass.getTextureNode('output');
-    const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
+    let composite = scenePassColor;
+
+    let ssrPass = null;
+    if (useSsr) {
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const scenePassNormal = scenePass.getTextureNode('normal');
+      const scenePassMetalRough = scenePass.getTextureNode('metalrough');
+      ssrPass = this._ssrFn(
+        scenePassColor,
+        scenePassDepth,
+        scenePassNormal,
+        scenePassMetalRough.r,
+        scenePassMetalRough.g,
+        camera,
+      );
+      if (ssrPass) {
+        if (typeof ssrPass.setResolutionScale === 'function') {
+          ssrPass.setResolutionScale(reflCfg.resolutionScale);
+        }
+        if (ssrPass.maxDistance && 'value' in ssrPass.maxDistance) ssrPass.maxDistance.value = reflCfg.maxDistance;
+        if (ssrPass.thickness && 'value' in ssrPass.thickness) ssrPass.thickness.value = reflCfg.thickness;
+        if (ssrPass.opacity && 'value' in ssrPass.opacity) ssrPass.opacity.value = reflCfg.opacity;
+        composite = composite.add(ssrPass);
+      }
+    }
 
     let emissivePass = null;
     let emissiveTex = null;
-    if (this._backdrop && this._backdrop.planeScene) {
-      // Selective MRT pass over the 3D backdrop world only (tier-scaled reduced resolution).
-      emissivePass = pass(this._backdrop.planeScene, camera);
-      emissivePass.setMRT(mrtSpec);
-      emissivePass.setResolutionScale(this._resolutionScale);
-      emissiveTex = emissivePass.getTextureNode('bloomEmissive');
-    } else {
-      scenePass.setMRT(mrtSpec);
-      emissiveTex = scenePass.getTextureNode('bloomEmissive');
+    let bloomPass = null;
+    if (useBloom) {
+      const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
+      if (this._backdrop && this._backdrop.planeScene) {
+        // Selective MRT pass over the 3D backdrop world only (tier-scaled reduced resolution).
+        emissivePass = pass(this._backdrop.planeScene, camera);
+        emissivePass.setMRT(mrtSpec);
+        emissivePass.setResolutionScale(this._resolutionScale);
+        emissiveTex = emissivePass.getTextureNode('bloomEmissive');
+      } else {
+        scenePass.setMRT(mrtSpec);
+        emissiveTex = scenePass.getTextureNode('bloomEmissive');
+      }
+
+      bloomPass = this._bloomFn(
+        emissiveTex,
+        DEFAULT_BLOOM.strength,
+        DEFAULT_BLOOM.radius,
+        DEFAULT_BLOOM.threshold,
+      );
+      // Add calibrated HDR linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
+      composite = composite.add(bloomPass);
     }
 
-    const bloomPass = this._bloomFn(
-      emissiveTex,
-      DEFAULT_BLOOM.strength,
-      DEFAULT_BLOOM.radius,
-      DEFAULT_BLOOM.threshold,
-    );
     const pipeline = new this._PipelineClass(this.renderer);
-    // Add calibrated HDR linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
-    pipeline.outputNode = scenePassColor.add(bloomPass);
+    pipeline.outputNode = composite;
 
     this._scene = scene;
     this._camera = camera;
     this._scenePass = scenePass;
     this._emissivePass = emissivePass;
     this._bloomPass = bloomPass;
+    this._ssrPass = ssrPass;
     this._pipeline = pipeline;
     return pipeline;
   }
@@ -172,6 +225,8 @@ export class PostFx {
       console.warn('PostFx selective bloom unavailable on this backend; falling back to direct render:', err);
     }
     this._enabled = false;
+    this._effects.bloom = false;
+    this._effects.ssr = false;
     this._failed = true;
     this._teardown();
   }
@@ -233,6 +288,10 @@ export class PostFx {
       if (typeof this._bloomPass.dispose === 'function') this._bloomPass.dispose();
       this._bloomPass = null;
     }
+    if (this._ssrPass) {
+      if (typeof this._ssrPass.dispose === 'function') this._ssrPass.dispose();
+      this._ssrPass = null;
+    }
     if (this._emissivePass) {
       if (typeof this._emissivePass.dispose === 'function') this._emissivePass.dispose();
       this._emissivePass = null;
@@ -250,6 +309,8 @@ export class PostFx {
 
   dispose() {
     this._enabled = false;
+    this._effects.bloom = false;
+    this._effects.ssr = false;
     this._teardown();
   }
 }
