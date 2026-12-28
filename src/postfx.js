@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { mrt, normalView, output, pass, vec4 } from 'three/tsl';
+import { mrt, normalView, output, pass, screenUV, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import {
@@ -188,7 +188,9 @@ export class PostFx {
         }
         if (gtaoPass.scale && 'value' in gtaoPass.scale) gtaoPass.scale.value = cfg.scale;
         const aoTex = typeof gtaoPass.getTextureNode === 'function' ? gtaoPass.getTextureNode() : gtaoPass;
-        composite = composite.mul(aoTex);
+        // GTAO writes a single red channel; sample it at the screen UV (as the
+        // three.js GTAO example does) or the multiply reads one constant texel.
+        composite = composite.mul(typeof aoTex.sample === 'function' ? aoTex.sample(screenUV).r : aoTex);
       }
     }
 
