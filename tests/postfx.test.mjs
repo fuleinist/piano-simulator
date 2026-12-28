@@ -204,14 +204,16 @@ test('PostFx wires SSRNode on WebGPU Tier 0 and disposes cleanly on disable()', 
     dispose() {}
   }
   const ssrCalls = [];
-  const fakeSsr = (color, depth, normal, metal, rough, camera) => {
-    ssrCalls.push({ color, depth, normal, metal, rough, camera });
+  const fakeSsr = (color, depth, normal, options) => {
+    ssrCalls.push({ color, depth, normal, options });
     return {
       isNode: true,
+      resolutionScale: 1,
       maxDistance: { value: 0 },
       thickness: { value: 0 },
-      opacity: { value: 0 },
-      setResolutionScale() {},
+      intensity: { value: 0 },
+      quality: { value: 0 },
+      getTextureNode() { return depth; },
       dispose() { ssrDisposed = true; },
     };
   };
@@ -223,6 +225,11 @@ test('PostFx wires SSRNode on WebGPU Tier 0 and disposes cleanly on disable()', 
   postfx.render(scene, camera);
 
   assert.equal(ssrCalls.length, 1, 'builds SSRNode pass on WebGPU Tier 0');
+  assert.equal(ssrCalls[0].options.reflectNonMetals, true, 'dielectric lacquer reflects (reflectNonMetals)');
+  assert.ok(ssrCalls[0].options.metalnessNode && ssrCalls[0].options.roughnessNode, 'passes MRT metalness and roughness nodes');
+  assert.equal(ssrCalls[0].options.camera, camera, 'passes the render camera in options');
+  assert.equal(postfx._ssrPass.resolutionScale, 0.5, 'sets SSRNode resolutionScale property');
+  assert.equal(postfx._ssrPass.intensity.value, 0.48, 'maps policy opacity to SSRNode intensity');
   assert.ok(capturedOutput && capturedOutput.isNode, 'composites SSR onto scene output');
 
   postfx.disable('ssr');

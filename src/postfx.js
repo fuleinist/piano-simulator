@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { metalness, mrt, normalView, output, pass, roughness, vec4 } from 'three/tsl';
+import { clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { reflectionConfigForTier } from './reflectionpolicy.js';
@@ -126,12 +126,27 @@ export class PostFx {
     this._teardown();
 
     const scenePass = pass(scene, camera);
-    const reflCfg = reflectionConfigForTier({ backend: rendererBackend(this.renderer), tier: this._tier });
+    if (this._backdrop && Number.isFinite(this._backdrop.tier)) {
+      this._tier = Math.max(0, Math.min(2, this._backdrop.tier | 0));
+    }
+    const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
+    const reflCfg = reflectionConfigForTier({ backend: rendererBackend(this.renderer), tier: this._tier, search });
     const useSsr = this._effects.ssr && reflCfg.mode === 'ssr';
     const useBloom = this._effects.bloom;
+    // Lacquer-only mask mirroring materialReflectionMask(): glossy body/nameboard
+    // (roughness <= 0.30, clearcoat >= 0.70) pass; satin black keys and matte felt skip.
+    const lacquerMask = roughness.lessThanEqual(0.30)
+      .and(clearcoat.greaterThanEqual(0.70))
+      .select(float(1), float(0));
+    const ssrMrt = mrt({
+      output,
+      normal: normalView,
+      metalrough: vec4(metalness, roughness, 0, 1),
+      lacquer: vec4(lacquerMask, 0, 0, 1),
+    });
 
     if (useSsr) {
-      scenePass.setMRT(mrt({ output, normal: normalView, metalrough: vec4(metalness, roughness, 0, 1) }));
+      scenePass.setMRT(ssrMrt);
     }
 
     const scenePassColor = scenePass.getTextureNode('output');
@@ -142,22 +157,33 @@ export class PostFx {
       const scenePassDepth = scenePass.getTextureNode('depth');
       const scenePassNormal = scenePass.getTextureNode('normal');
       const scenePassMetalRough = scenePass.getTextureNode('metalrough');
+      const scenePassLacquer = scenePass.getTextureNode('lacquer');
       ssrPass = this._ssrFn(
         scenePassColor,
         scenePassDepth,
         scenePassNormal,
-        scenePassMetalRough.r,
-        scenePassMetalRough.g,
-        camera,
+        {
+          metalnessNode: scenePassMetalRough.r,
+          roughnessNode: scenePassMetalRough.g,
+          reflectNonMetals: true,
+          camera,
+        },
       );
       if (ssrPass) {
-        if (typeof ssrPass.setResolutionScale === 'function') {
-          ssrPass.setResolutionScale(reflCfg.resolutionScale);
-        }
+        if ('resolutionScale' in ssrPass) ssrPass.resolutionScale = reflCfg.resolutionScale;
         if (ssrPass.maxDistance && 'value' in ssrPass.maxDistance) ssrPass.maxDistance.value = reflCfg.maxDistance;
         if (ssrPass.thickness && 'value' in ssrPass.thickness) ssrPass.thickness.value = reflCfg.thickness;
-        if (ssrPass.opacity && 'value' in ssrPass.opacity) ssrPass.opacity.value = reflCfg.opacity;
-        composite = composite.add(ssrPass);
+        if (ssrPass.intensity && 'value' in ssrPass.intensity) ssrPass.intensity.value = reflCfg.opacity;
+        if (ssrPass.quality && 'value' in ssrPass.quality) ssrPass.quality.value = Math.min(1, (reflCfg.maxSteps || 16) / 64);
+        const rawSsr = typeof ssrPass.getTextureNode === 'function' ? ssrPass.getTextureNode() : ssrPass;
+        const ssrSample = rawSsr && typeof rawSsr.sample === 'function' ? rawSsr.sample(screenUV) : rawSsr;
+        const maskSample = scenePassLacquer && typeof scenePassLacquer.sample === 'function'
+          ? scenePassLacquer.sample(screenUV).r
+          : float(1);
+        if (ssrSample) {
+          const refl = ssrSample.mul(maskSample);
+          composite = composite.add(vec4(refl.r, refl.g, refl.b, 0.0));
+        }
       }
     }
 
@@ -173,7 +199,15 @@ export class PostFx {
         emissivePass.setResolutionScale(this._resolutionScale);
         emissiveTex = emissivePass.getTextureNode('bloomEmissive');
       } else {
-        scenePass.setMRT(mrtSpec);
+        scenePass.setMRT(useSsr
+          ? mrt({
+            output,
+            bloomEmissive: vec4(0, 0, 0, 1),
+            normal: normalView,
+            metalrough: vec4(metalness, roughness, 0, 1),
+            lacquer: vec4(lacquerMask, 0, 0, 1),
+          })
+          : mrtSpec);
         emissiveTex = scenePass.getTextureNode('bloomEmissive');
       }
 
