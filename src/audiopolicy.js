@@ -303,6 +303,7 @@ export function normaliseAudioSettings(raw) {
   return {
     voice: voicePresetFor(src.voice).id,
     room: roomPresetFor(src.room).id,
+    lid: soundboardImagingFor({ lid: src.lid }).lid,
     matchBackdrop: Boolean(src.matchBackdrop),
   };
 }

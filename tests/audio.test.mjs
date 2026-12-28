@@ -279,11 +279,13 @@ test('Voice and Room presets, backdrop mapping, and settings normalisation stay 
   assert.deepEqual(normaliseAudioSettings(null), {
     voice: DEFAULT_VOICE,
     room: DEFAULT_ROOM,
+    lid: DEFAULT_LID,
     matchBackdrop: false,
   });
-  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', matchBackdrop: 1 }), {
+  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', lid: 'closed', matchBackdrop: 1 }), {
     voice: 'upright',
     room: 'cathedral',
+    lid: 'closed',
     matchBackdrop: true,
   });
 });
@@ -517,4 +519,14 @@ test('SamplerBank wires mono-bass anchoring into live zone panners and triggerAt
     /panForMidi\s*\([^)]*monoBass\s*:\s*true/,
     'SamplerBank.triggerAttack must call panForMidi(..., { monoBass: true })',
   );
+});
+
+test('Sound panel exposes open/half/closed lid buttons wired to player.setLid()', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  for (const pos of LID_POSITIONS) {
+    assert.match(html, new RegExp(`data-sound-lid="${pos}"`), `index.html missing lid button for ${pos}`);
+  }
+  assert.match(mainSrc, /player\.setLid\s*\(/, 'src/main.js must wire lid buttons to player.setLid()');
 });
