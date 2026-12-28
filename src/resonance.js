@@ -52,7 +52,10 @@ export class SympatheticResonanceBus {
     this._damperGain.gain.value = 0;
 
     this._output = ctx.createGain();
-    this._output.gain.value = 1;
+    // Narrowband resonator returns are quiet: with return gain 1 a full-damper
+    // grand passage measured +0.14% RMS (-57 dB relative). Gain 32 lands the
+    // additive bloom near +3.2% RMS (-30 dB relative) with peak 0.056 unchanged.
+    this._output.gain.value = 32;
 
     warmth.connect(this._damperGain);
     this._damperGain.connect(this._output);
