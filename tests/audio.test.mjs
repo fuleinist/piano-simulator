@@ -507,3 +507,14 @@ test('player.js wires lid directivity and soundboardImagingFor into voice preset
   assert.match(src, /setLid\(/);
   assert.match(src, /imaging:\s*soundboardImagingFor\(/);
 });
+
+test('SamplerBank wires mono-bass anchoring into live zone panners and triggerAttack note path', async () => {
+  const fs = await import('node:fs');
+  const sbSrc = fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8');
+  assert.match(sbSrc, /monoBassPanScale\s*\(/, 'SamplerBank must apply monoBassPanScale to zone panners');
+  assert.match(
+    sbSrc,
+    /panForMidi\s*\([^)]*monoBass\s*:\s*true/,
+    'SamplerBank.triggerAttack must call panForMidi(..., { monoBass: true })',
+  );
+});

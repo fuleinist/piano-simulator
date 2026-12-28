@@ -17,6 +17,8 @@ import {
   zoneForMidi,
   velocityLayerFor,
   halfPedalRelease,
+  monoBassPanScale,
+  panForMidi,
   restrikeMaskTime,
   normaliseSampleManifest,
 } from './audiopolicy.js';
@@ -46,11 +48,13 @@ export class SamplerBank {
     this.ready = false;
     this.hydratedLayers = new Set();
 
-    // Register panners (bass left, mid center, treble right) feed the shared
-    // toneFilter destination.
+    // Register panners (bass left with mono-bass anchor, mid center, treble right)
+    // feed the shared toneFilter destination.
+    this._panWidth = 1.0;
     this.zones = new Map();
     for (const zone of REGISTER_ZONES) {
-      const panner = new Tone.Panner(zone.pan).connect(this.destination);
+      const midMidi = (zone.minMidi + zone.maxMidi) * 0.5;
+      const panner = new Tone.Panner(zone.pan * monoBassPanScale(midMidi)).connect(this.destination);
       const layers = new Map();
       for (const layer of VELOCITY_LAYERS) {
         const filter = new Tone.Filter({
@@ -109,8 +113,20 @@ export class SamplerBank {
     if (!this.ready) return;
     const zone = zoneForMidi(midi);
     const layer = velocityLayerFor(velocity);
-    const layerEntry = this.zones.get(zone.id)?.layers.get(layer.id);
+    const zoneEntry = this.zones.get(zone.id);
+    const layerEntry = zoneEntry?.layers.get(layer.id);
     if (!layerEntry?.sampler) return;
+    // Apply mono-bass anchored pianist-perspective pan per struck note so low
+    // fundamentals (A0–C3) stay centered and solid during live playback.
+    const panParam = zoneEntry.panner?.pan;
+    if (panParam) {
+      const targetPan = panForMidi(midi, 0.32 * this._panWidth, { monoBass: true });
+      const now = Tone.getContext().currentTime;
+      const at = Number.isFinite(time) ? Math.max(now, time) : now;
+      if (typeof panParam.rampTo === 'function') panParam.rampTo(targetPan, 0.012, at);
+      else if (typeof panParam.setTargetAtTime === 'function') panParam.setTargetAtTime(targetPan, at, 0.008);
+      else panParam.value = targetPan;
+    }
     const name = noteName(midi);
     let activeSet = this._activeLayers.get(midi);
     if (activeSet && activeSet.size > 0) {
@@ -158,11 +174,13 @@ export class SamplerBank {
     }
   }
 
-  /** Scale stereo pan width smoothly when switching Voice presets. */
+  /** Scale stereo pan width smoothly when switching Voice or Lid presets. */
   setPanWidth(scale, rampSeconds = 0.04) {
+    this._panWidth = Number.isFinite(scale) ? Math.max(0, Math.min(1, scale)) : 1;
     const now = Tone.getContext().currentTime;
     for (const entry of this.zones.values()) {
-      const target = entry.zone.pan * scale;
+      const midMidi = (entry.zone.minMidi + entry.zone.maxMidi) * 0.5;
+      const target = entry.zone.pan * monoBassPanScale(midMidi) * this._panWidth;
       if (entry.panner?.pan?.rampTo) entry.panner.pan.rampTo(target, rampSeconds, now);
     }
   }
