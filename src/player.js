@@ -488,7 +488,8 @@ export function loadAudioSettings() {
 
 export function saveAudioSettings(settings) {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(normaliseAudioSettings(settings)));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(normaliseAudioSettings(settings)));
+    }
   } catch { /* ignore storage restrictions */ }
 }
