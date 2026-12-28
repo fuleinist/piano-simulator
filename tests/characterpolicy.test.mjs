@@ -23,6 +23,7 @@ import {
   handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
+  torsoBreathing,
   headGazeTarget,
   pedalFootAngles,
   characterVisibilityPolicy,
@@ -186,6 +187,18 @@ describe('upper-body dynamics, gaze, and pedals', () => {
     assert.ok(gazeL.yaw > 0 && gazeR.yaw < 0);
     assert.ok(Math.abs(gazeL.yaw) <= 0.52);
     assert.ok(gazeL.pitch <= 0.12 && gazeL.pitch >= -0.55);
+  });
+
+  it('computes bounded breathing and chord-strike micro-motion without allocating', () => {
+    const out = { spinePitch: 0, chestPitch: 0 };
+    const calm = torsoBreathing(0, 0, 0, out);
+    assert.equal(calm, out);
+    assert.equal(calm.spinePitch, 0);
+    assert.equal(calm.chestPitch, 0);
+
+    const struck = torsoBreathing(1.0, 0.8, 1.0, out);
+    assert.ok(struck.chestPitch > 0.01 && struck.chestPitch <= 0.06);
+    assert.ok(struck.spinePitch > 0.01 && struck.spinePitch <= 0.06);
   });
 
   it('articulates ankles smoothly for damper, una corda, and sostenuto pedals', () => {

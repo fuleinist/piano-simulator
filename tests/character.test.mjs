@@ -461,3 +461,116 @@ describe('CharacterRig hand orientation and calibrated finger flexion', () => {
     });
   }
 });
+
+describe('CharacterRig spring-bone hair & bust physics integration', () => {
+  for (const format of ['vrm0', 'vrm1']) {
+    it(`simulates hair and bust gravity and survives top->free head-hide transitions for ${format}`, () => {
+      const gltf = buildSyntheticVrmGltf(format);
+      const { scene, parser } = gltf;
+      const nodes = parser.json.nodes;
+      const associations = parser.associations;
+      const head = scene.getObjectByName('head');
+      const chest = scene.getObjectByName('chest');
+
+      const addBone = (name, parent, x, y, z) => {
+        const b = new THREE.Bone();
+        b.name = name;
+        b.position.set(x, y, z);
+        parent.add(b);
+        const idx = nodes.length;
+        nodes.push({ name });
+        associations.set(b, { nodes: idx });
+        return { bone: b, idx };
+      };
+
+      const hair0 = addBone('J_Sec_Hair_01', head, 0.12, 0.06, 0);
+      const hair1 = addBone('J_Sec_Hair_02', hair0.bone, 0.14, 0, 0);
+      const bust0 = addBone('J_Sec_L_Bust1', chest, -0.08, 0.04, format === 'vrm0' ? -0.06 : 0.06);
+      const bust1 = addBone('J_Sec_L_Bust2', bust0.bone, 0, 0, format === 'vrm0' ? -0.08 : 0.08);
+
+      if (format === 'vrm0') {
+        parser.json.extensions.VRM.secondaryAnimation = {
+          colliderGroups: [],
+          boneGroups: [
+            {
+              comment: 'Hair',
+              stiffiness: 0.7,
+              gravityPower: 0.6,
+              gravityDir: { x: 0, y: -1, z: 0 },
+              dragForce: 0.35,
+              center: -1,
+              hitRadius: 0.02,
+              bones: [hair0.idx],
+              colliderGroups: [],
+            },
+            {
+              comment: 'Bust',
+              stiffiness: 1.2,
+              gravityPower: 0.45,
+              gravityDir: { x: 0, y: -1, z: 0 },
+              dragForce: 0.5,
+              center: -1,
+              hitRadius: 0.03,
+              bones: [bust0.idx],
+              colliderGroups: [],
+            },
+          ],
+        };
+      } else {
+        parser.json.extensions.VRMC_springBone = {
+          colliders: [],
+          colliderGroups: [],
+          springs: [
+            {
+              name: 'Hair',
+              joints: [
+                { node: hair0.idx, stiffness: 0.7, gravityPower: 0.6, gravityDir: [0, -1, 0], dragForce: 0.35, hitRadius: 0.02 },
+                { node: hair1.idx },
+              ],
+              colliderGroups: [],
+            },
+            {
+              name: 'Bust',
+              joints: [
+                { node: bust0.idx, stiffness: 1.2, gravityPower: 0.45, gravityDir: [0, -1, 0], dragForce: 0.5, hitRadius: 0.03 },
+                { node: bust1.idx },
+              ],
+              colliderGroups: [],
+            },
+          ],
+        };
+      }
+
+      const rig = new CharacterRig(gltf, { preset: { id: format, defaultHeightM: 1.62 }, pianoModel: 'grand' });
+      assert.equal(rig.hasSprings, true);
+
+      // Frame 1 seeds seated rest tails without whip; subsequent frames apply gravity & motion.
+      rig.update(0.016, { preset: 'perform', energy: 0.2 });
+      const initialHairQ = hair0.bone.quaternion.clone();
+      const initialBustQ = bust0.bone.quaternion.clone();
+
+      for (let i = 0; i < 30; i++) {
+        rig.update(0.016, { preset: 'perform', energy: i % 10 === 0 ? 0.9 : 0.3 });
+      }
+      assert.ok(hair0.bone.quaternion.angleTo(initialHairQ) > 0.01, `${format} hair spring should deflect under gravity`);
+      assert.ok(bust0.bone.quaternion.angleTo(initialBustQ) > 0.005, `${format} bust spring should deflect under gravity`);
+
+      // Hide head in top view (head.scale = 0.0001), then restore to free view without NaN or blow-up.
+      rig.update(0.016, { preset: 'top', energy: 0.5 });
+      rig.update(0.016, { preset: 'top', energy: 0.5 });
+      rig.update(0.016, { preset: 'free', energy: 0.5 });
+      rig.setPianoModel('upright');
+      rig.update(0.016, { preset: 'free', energy: 0.4 });
+
+      assert.ok(
+        Number.isFinite(hair0.bone.quaternion.x) &&
+        Number.isFinite(hair0.bone.quaternion.y) &&
+        Number.isFinite(bust0.bone.quaternion.x) &&
+        Number.isFinite(bust0.bone.quaternion.y),
+        `${format} spring bones must remain finite across visibility and piano-model switches`,
+      );
+
+      rig.dispose();
+    });
+  }
+});

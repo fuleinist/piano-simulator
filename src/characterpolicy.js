@@ -372,6 +372,27 @@ export function torsoSway(leftWristX, rightWristX, energy = 0, out = null) {
 }
 
 /**
+ * Compute subtle physiological breathing and chord-strike pitch micro-motion
+ * (radians) to keep spring-bone hair and chest physics responsive even during
+ * narrow-register passages.
+ */
+export function torsoBreathing(timeSec, energy = 0, energyImpulse = 0, out = null) {
+  const res = out || { spinePitch: 0, chestPitch: 0 };
+  const t = Number.isFinite(timeSec) ? timeSec : 0;
+  const e = clamp(Number(energy) || 0, 0, 1);
+  const imp = clamp(Number(energyImpulse) || 0, 0, 1);
+
+  // Calm ~15.5 breaths/min cycle (~0.26 Hz), subtly deeper when actively playing.
+  const breath = Math.sin(t * 1.62) * (0.012 + e * 0.008);
+  // Expressive forward dip on fresh chord attacks.
+  const strikeDip = imp * 0.032;
+
+  res.spinePitch = clamp(breath * 0.4 + strikeDip * 0.45, -0.05, 0.06);
+  res.chestPitch = clamp(breath * 0.6 + strikeDip * 0.55, -0.05, 0.06);
+  return res;
+}
+
+/**
  * Compute pianist head gaze target and bounded neck yaw/pitch looking toward
  * the active playing region on the keyboard.
  */
