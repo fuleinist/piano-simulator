@@ -1,26 +1,29 @@
 import { RenderPipeline } from 'three/webgpu';
-import { mrt, output, pass, vec4 } from 'three/tsl';
+import { mrt, normalView, output, pass, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import {
+  BLOOM_RESOLUTION_SCALES,
+  clampTier,
+  gtaoConfigForTier,
+  resolvePostFxPolicy,
+} from './postfxpolicy.js';
 
-// Opt-in selective MRT bloom wrapper around three.js r187's RenderPipeline.
+// Tiered RenderPipeline wrapper around three.js r187 supporting:
+//   - Selective MRT bloom (`'bloom'`) over `backdrop.planeScene`
+//   - Half-resolution WebGPU MRT contact ambient occlusion (`'gtao'`) via `GTAONode`
 //
-// Defaults to disabled (`enabled = false`): while disabled nothing is
-// constructed and `render(scene, camera)` delegates straight to
-// `renderer.render(scene, camera)` with zero overhead or visual change.
-//
-// When enabled via `?bloom=1` or `postfx.enable('bloom')`, builds a selective
-// MRT emissive pass (`bloomEmissive`) over the backdrop world at tier-scaled
-// reduced resolution so only bright world elements (lamp lenses, sun glitter,
-// blackhole photon ring, star glow) bloom, never the piano, hands, keys, sheet
-// panel, or UI. Adds calibrated HDR bloom in scene-linear space before
-// RenderPipeline's ACES tone fit & sRGB output transform.
-//
-// Caches the active world's MRT-capable materials per world instance so steady-
-// state frames perform zero scene traversals or heap allocations.
+// Direct instantiation (`new PostFx(renderer)`) starts with `enabled = false`
+// (zero overhead direct `renderer.render(scene, camera)`). `main.js` calls
+// `applyDefaults(window.location.search)` to promote tiered WebGPU Tier 0/1
+// devices onto GTAO + selective bloom by default while keeping Tier 2 and
+// WebGL 2 on the zero-overhead direct render path.
 //
 // If the pipeline cannot build or run on the current backend, logs one warning,
 // disables itself, and falls back to `renderer.render(scene, camera)` without
 // throwing or producing a black frame.
+
+export { BLOOM_RESOLUTION_SCALES };
 
 const DEFAULT_BLOOM = Object.freeze({
   strength: 0.55,
@@ -28,29 +31,30 @@ const DEFAULT_BLOOM = Object.freeze({
   threshold: 0.22,
 });
 
-/** Resolution scale for the selective MRT emissive pass per quality tier (0..2). */
-export const BLOOM_RESOLUTION_SCALES = Object.freeze([0.5, 0.35, 0.25]);
-
 function rendererBackend(renderer) {
   if (!renderer || !renderer.backend) return 'unknown';
   return renderer.backend.isWebGLBackend !== true ? 'webgpu' : 'webgl2';
 }
 
 export class PostFx {
-  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom } = {}) {
+  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao } = {}) {
     this.renderer = renderer;
     this._PipelineClass = PipelineClass;
     this._bloomFn = bloomFn;
+    this._gtaoFn = gtaoFn;
     this._backdrop = null;
     this._enabled = false;
+    this._effects = { bloom: false, gtao: false };
     this._failed = false;
     this._warned = false;
     this._tier = 0;
     this._resolutionScale = BLOOM_RESOLUTION_SCALES[0];
+    this._gtaoScale = gtaoConfigForTier(0).resolutionScale;
     this._pipeline = null;
     this._scenePass = null;
     this._emissivePass = null;
     this._bloomPass = null;
+    this._gtaoPass = null;
     this._scene = null;
     this._camera = null;
     this._cachedWorld = null;
@@ -71,15 +75,23 @@ export class PostFx {
     this._teardown();
   }
 
-  /** Adjust selective MRT emissive resolution scale to match the active backdrop quality tier (0..2). */
+  /** Adjust MRT emissive and GTAO resolution scales to match the active quality tier (0..2). */
   setTier(tier) {
-    const idx = Math.max(0, Math.min(BLOOM_RESOLUTION_SCALES.length - 1, tier | 0));
+    const idx = clampTier(tier);
     this._tier = idx;
     const nextScale = BLOOM_RESOLUTION_SCALES[idx];
-    if (nextScale === this._resolutionScale) return;
-    this._resolutionScale = nextScale;
-    if (this._emissivePass && typeof this._emissivePass.setResolutionScale === 'function') {
-      this._emissivePass.setResolutionScale(nextScale);
+    const nextGtao = gtaoConfigForTier(idx);
+    if (nextScale !== this._resolutionScale) {
+      this._resolutionScale = nextScale;
+      if (this._emissivePass && typeof this._emissivePass.setResolutionScale === 'function') {
+        this._emissivePass.setResolutionScale(nextScale);
+      }
+    }
+    if (nextGtao.resolutionScale !== this._gtaoScale) {
+      this._gtaoScale = nextGtao.resolutionScale;
+      if (this._gtaoPass && typeof this._gtaoPass.setResolutionScale === 'function') {
+        this._gtaoPass.setResolutionScale(nextGtao.resolutionScale);
+      }
     }
   }
 
@@ -89,20 +101,54 @@ export class PostFx {
     if (next && this._failed) return false;
     if (next === this._enabled) return this._enabled;
     this._enabled = next;
-    if (!next) this._teardown();
+    if (!next) {
+      this._effects.bloom = false;
+      this._effects.gtao = false;
+      this._teardown();
+    } else if (!this._effects.bloom && !this._effects.gtao) {
+      this._effects.bloom = true;
+    }
     return this._enabled;
   }
 
-  /** Enable a named effect (`'bloom'`). Off by default; stays off if backend failed. */
+  /** Enable a named effect (`'bloom'` or `'gtao'`). Stays off if backend failed. */
   enable(effect = 'bloom') {
-    if (effect !== 'bloom') return this._enabled;
-    return this.setEnabled(true);
+    if (effect !== 'bloom' && effect !== 'gtao') return this._enabled;
+    if (this._failed) return false;
+    const changed = !this._effects[effect];
+    this._effects[effect] = true;
+    this._enabled = true;
+    if (changed) this._teardown();
+    return this._enabled;
   }
 
-  /** Disable a named effect (`'bloom'`). */
+  /** Disable a named effect (`'bloom'` or `'gtao'`). */
   disable(effect = 'bloom') {
-    if (effect !== 'bloom') return this._enabled;
-    return this.setEnabled(false);
+    if (effect !== 'bloom' && effect !== 'gtao') return this._enabled;
+    const changed = this._effects[effect];
+    this._effects[effect] = false;
+    this._enabled = this._effects.bloom || this._effects.gtao;
+    if (changed) this._teardown();
+    return this._enabled;
+  }
+
+  /** Apply tiered WebGPU defaults and URL query overrides (`?postfx=0`, `?gtao=0`, `?bloom=1`). */
+  applyDefaults(search = '') {
+    if (this._failed) return false;
+    const policy = resolvePostFxPolicy({
+      backend: rendererBackend(this.renderer),
+      tier: this._tier,
+      search,
+    });
+    const prevBloom = this._effects.bloom;
+    const prevGtao = this._effects.gtao;
+    this._effects.bloom = policy.bloom;
+    this._effects.gtao = policy.gtao;
+    this._enabled = policy.bloom || policy.gtao;
+    if (prevBloom !== this._effects.bloom || prevGtao !== this._effects.gtao) {
+      this._teardown();
+    }
+    return this._enabled;
   }
 
   _ensurePipeline(scene, camera) {
@@ -112,37 +158,75 @@ export class PostFx {
     this._teardown();
 
     const scenePass = pass(scene, camera);
-    const scenePassColor = scenePass.getTextureNode('output');
-    const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
+    const useGtao = this._effects.gtao && rendererBackend(this.renderer) === 'webgpu';
+    const useBloom = this._effects.bloom;
 
     let emissivePass = null;
     let emissiveTex = null;
-    if (this._backdrop && this._backdrop.planeScene) {
-      // Selective MRT pass over the 3D backdrop world only (tier-scaled reduced resolution).
-      emissivePass = pass(this._backdrop.planeScene, camera);
-      emissivePass.setMRT(mrtSpec);
-      emissivePass.setResolutionScale(this._resolutionScale);
-      emissiveTex = emissivePass.getTextureNode('bloomEmissive');
-    } else {
-      scenePass.setMRT(mrtSpec);
-      emissiveTex = scenePass.getTextureNode('bloomEmissive');
+    if (useGtao) {
+      scenePass.setMRT(mrt({ output, normal: normalView }));
     }
 
-    const bloomPass = this._bloomFn(
-      emissiveTex,
-      DEFAULT_BLOOM.strength,
-      DEFAULT_BLOOM.radius,
-      DEFAULT_BLOOM.threshold,
-    );
+    const scenePassColor = scenePass.getTextureNode('output');
+    let composite = scenePassColor;
+
+    let gtaoPass = null;
+    if (useGtao) {
+      const cfg = gtaoConfigForTier(this._tier);
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const scenePassNormal = scenePass.getTextureNode('normal');
+      gtaoPass = this._gtaoFn(scenePassDepth, scenePassNormal, camera);
+      if (gtaoPass) {
+        if (typeof gtaoPass.setResolutionScale === 'function') {
+          gtaoPass.setResolutionScale(cfg.resolutionScale);
+        }
+        if (gtaoPass.radius && 'value' in gtaoPass.radius) gtaoPass.radius.value = cfg.radius;
+        if (gtaoPass.thickness && 'value' in gtaoPass.thickness) gtaoPass.thickness.value = cfg.thickness;
+        if (gtaoPass.samples && 'value' in gtaoPass.samples) gtaoPass.samples.value = cfg.samples;
+        if (gtaoPass.distanceExponent && 'value' in gtaoPass.distanceExponent) {
+          gtaoPass.distanceExponent.value = cfg.distanceExponent;
+        }
+        if (gtaoPass.scale && 'value' in gtaoPass.scale) gtaoPass.scale.value = cfg.scale;
+        const aoTex = typeof gtaoPass.getTextureNode === 'function' ? gtaoPass.getTextureNode() : gtaoPass;
+        composite = composite.mul(aoTex);
+      }
+    }
+
+    let bloomPass = null;
+    if (useBloom) {
+      const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
+      if (this._backdrop && this._backdrop.planeScene) {
+        // Selective MRT pass over the 3D backdrop world only (tier-scaled reduced resolution).
+        emissivePass = pass(this._backdrop.planeScene, camera);
+        emissivePass.setMRT(mrtSpec);
+        emissivePass.setResolutionScale(this._resolutionScale);
+        emissiveTex = emissivePass.getTextureNode('bloomEmissive');
+      } else {
+        scenePass.setMRT(useGtao
+          ? mrt({ output, normal: normalView, bloomEmissive: vec4(0, 0, 0, 1) })
+          : mrtSpec);
+        emissiveTex = scenePass.getTextureNode('bloomEmissive');
+      }
+
+      bloomPass = this._bloomFn(
+        emissiveTex,
+        DEFAULT_BLOOM.strength,
+        DEFAULT_BLOOM.radius,
+        DEFAULT_BLOOM.threshold,
+      );
+      // Add calibrated HDR linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
+      composite = composite.add(bloomPass);
+    }
+
     const pipeline = new this._PipelineClass(this.renderer);
-    // Add calibrated HDR linear bloom before RenderPipeline's ACES tone fit + sRGB output transform.
-    pipeline.outputNode = scenePassColor.add(bloomPass);
+    pipeline.outputNode = composite;
 
     this._scene = scene;
     this._camera = camera;
     this._scenePass = scenePass;
     this._emissivePass = emissivePass;
     this._bloomPass = bloomPass;
+    this._gtaoPass = gtaoPass;
     this._pipeline = pipeline;
     return pipeline;
   }
@@ -169,9 +253,11 @@ export class PostFx {
   _failPipeline(err) {
     if (!this._warned) {
       this._warned = true;
-      console.warn('PostFx selective bloom unavailable on this backend; falling back to direct render:', err);
+      console.warn('PostFx selective bloom/GTAO unavailable on this backend; falling back to direct render:', err);
     }
     this._enabled = false;
+    this._effects.bloom = false;
+    this._effects.gtao = false;
     this._failed = true;
     this._teardown();
   }
@@ -191,12 +277,14 @@ export class PostFx {
     try {
       const pipeline = this._ensurePipeline(scene, camera);
       if (outgoing) outgoing.group.visible = false;
-      const candidates = this._resolveMrtMaterials();
-      for (let i = 0; i < candidates.length; i++) {
-        const mat = candidates[i];
-        if (mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
-          mat.mrtNode = mat.userData.bloomMrt;
-          mrtMats.push(mat);
+      if (this._effects.bloom) {
+        const candidates = this._resolveMrtMaterials();
+        for (let i = 0; i < candidates.length; i++) {
+          const mat = candidates[i];
+          if (mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
+            mat.mrtNode = mat.userData.bloomMrt;
+            mrtMats.push(mat);
+          }
         }
       }
       pipeline.render();
@@ -220,6 +308,9 @@ export class PostFx {
   metrics() {
     return {
       resolutionScale: this._resolutionScale,
+      gtaoScale: this._gtaoScale,
+      gtaoEnabled: this._effects.gtao,
+      bloomEnabled: this._effects.bloom,
       cachedMrtMaterials: this._cachedMrtMats.length,
     };
   }
@@ -232,6 +323,10 @@ export class PostFx {
     if (this._bloomPass) {
       if (typeof this._bloomPass.dispose === 'function') this._bloomPass.dispose();
       this._bloomPass = null;
+    }
+    if (this._gtaoPass) {
+      if (typeof this._gtaoPass.dispose === 'function') this._gtaoPass.dispose();
+      this._gtaoPass = null;
     }
     if (this._emissivePass) {
       if (typeof this._emissivePass.dispose === 'function') this._emissivePass.dispose();
@@ -250,6 +345,8 @@ export class PostFx {
 
   dispose() {
     this._enabled = false;
+    this._effects.bloom = false;
+    this._effects.gtao = false;
     this._teardown();
   }
 }
