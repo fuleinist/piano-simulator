@@ -290,7 +290,7 @@ test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () 
     };
   };
 
-  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, gtaoFn: fakeGtao });
+  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, gtaoFn: fakeGtao, smaaFn: (input) => input });
   postfx.applyDefaults('');
   assert.equal(postfx.enabled, true);
   assert.equal(postfx.metrics().gtaoEnabled, true);
