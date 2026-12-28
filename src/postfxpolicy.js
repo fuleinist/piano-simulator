@@ -1,4 +1,4 @@
-// Pure Node-testable policy for tiered PostFx (selective MRT bloom + WebGPU MRT GTAO).
+// Pure Node-testable policy for tiered PostFx (selective MRT bloom + WebGPU MRT GTAO + SMAA).
 // Zero Three.js or DOM imports so Node unit tests run directly.
 
 /** Resolution scale for the selective MRT emissive pass per quality tier (0..2). */
@@ -44,10 +44,31 @@ export function gtaoConfigForTier(tier) {
 }
 
 /**
+ * Resolve post-process anti-aliasing mode for the active backend, quality tier,
+ * and optional URL query override (`?aa=0|off|none|smaa`).
+ * - WebGPU Tier 0/1: `'smaa'` to smooth thin key gaps, music-stand rails, and specular edges.
+ * - WebGPU Tier 2 & WebGL 2: `'none'` to preserve the zero-overhead direct path.
+ */
+export function aaModeForTier({ backend = 'unknown', tier = 0, search = '' } = {}) {
+  const idx = clampTier(tier);
+  const params = new URLSearchParams(typeof search === 'string' ? search : '');
+  const postfxParam = (params.get('postfx') || '').toLowerCase();
+  if (postfxParam === '0' || postfxParam === 'off' || postfxParam === 'false') return 'none';
+
+  const isWebGPU = backend === 'webgpu';
+  const aaParam = (params.get('aa') || '').toLowerCase();
+  if (aaParam === '0' || aaParam === 'off' || aaParam === 'none' || aaParam === 'false') return 'none';
+  if (aaParam === 'smaa' || aaParam === '1' || aaParam === 'on' || aaParam === 'true') {
+    return isWebGPU ? 'smaa' : 'none';
+  }
+  return isWebGPU && idx <= 1 ? 'smaa' : 'none';
+}
+
+/**
  * Resolve default tiered PostFx effects for the active renderer backend, quality tier,
- * and optional URL query string (`?postfx=0|off`, `?gtao=0|1`, `?bloom=0|1`).
+ * and optional URL query string (`?postfx=0|off`, `?gtao=0|1`, `?bloom=0|1`, `?aa=0|smaa`).
  *
- * - WebGPU Tier 0/1: enables half-/reduced-res GTAO contact occlusion and selective MRT bloom by default.
+ * - WebGPU Tier 0/1: enables half-/reduced-res GTAO contact occlusion, selective MRT bloom, and SMAA by default.
  * - WebGPU Tier 2 & WebGL 2: stays on the zero-overhead direct render path by default unless explicitly overridden.
  */
 export function resolvePostFxPolicy({ backend = 'unknown', tier = 0, search = '' } = {}) {
@@ -61,7 +82,7 @@ export function resolvePostFxPolicy({ backend = 'unknown', tier = 0, search = ''
   const bloomScale = BLOOM_RESOLUTION_SCALES[idx];
 
   if (postfxParam === '0' || postfxParam === 'off' || postfxParam === 'false') {
-    return { bloom: false, gtao: false, tier: idx, bloomScale, gtaoConfig: gtaoCfg };
+    return { bloom: false, gtao: false, smaa: false, aa: 'none', tier: idx, bloomScale, gtaoConfig: gtaoCfg };
   }
 
   const isWebGPU = backend === 'webgpu';
@@ -74,9 +95,12 @@ export function resolvePostFxPolicy({ backend = 'unknown', tier = 0, search = ''
   if (bloomParam === '0' || bloomParam === 'off' || bloomParam === 'false') bloom = false;
   else if (bloomParam === '1' || bloomParam === 'on' || bloomParam === 'true') bloom = true;
 
+  const aa = aaModeForTier({ backend, tier: idx, search });
   return {
     bloom,
     gtao,
+    smaa: aa === 'smaa',
+    aa,
     tier: idx,
     bloomScale,
     gtaoConfig: gtaoCfg,
