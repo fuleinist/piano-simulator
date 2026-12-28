@@ -30,3 +30,34 @@ export function keyHighlight(glow, black) {
     ? { tint: 0, emissive: g * BLACK_EMISSIVE }
     : { tint: g * WHITE_TINT, emissive: g * WHITE_EMISSIVE };
 }
+
+/** Velocity-responsive key-gap light bleed and key-contact shading parameters (#166). */
+export const KEY_CONTACT_CONFIG = Object.freeze({
+  maxCreviceAo: 0.42,
+  maxGapGlow: 0.34,
+  blackGapGlowScale: 0.55,
+  maxFeltBounce: 0.22,
+  blackFeltBounceScale: 0.35,
+});
+
+/**
+ * Pure per-key contact shading and velocity-responsive gap light bleed.
+ * - `creviceAo`: darkens the recessed slot beside a depressed key (0 at rest).
+ * - `gapGlow`: subtle hand-colour light bleed along the depressed key gap, scaled
+ *   by strike velocity and restrained on black keys to preserve satin-ebony contrast.
+ * - `feltBounce`: warm crimson keybed felt bounce near the rear slot.
+ */
+export function keyContactResponse({ depth = 0, velocity = 0.7, black = false } = {}) {
+  const d = Number.isFinite(depth) ? Math.min(1, Math.max(0, depth)) : 0;
+  const v = Number.isFinite(velocity) ? Math.min(1, Math.max(0, velocity)) : 0;
+  if (d <= 0) {
+    return { creviceAo: 0, gapGlow: 0, feltBounce: 0 };
+  }
+  const velFactor = 0.45 + 0.55 * v;
+  const creviceAo = d * KEY_CONTACT_CONFIG.maxCreviceAo;
+  const gapGlow =
+    d * velFactor * KEY_CONTACT_CONFIG.maxGapGlow * (black ? KEY_CONTACT_CONFIG.blackGapGlowScale : 1);
+  const feltBounce =
+    d * KEY_CONTACT_CONFIG.maxFeltBounce * (black ? KEY_CONTACT_CONFIG.blackFeltBounceScale : 1);
+  return { creviceAo, gapGlow, feltBounce };
+}

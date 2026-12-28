@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 import {
   keyHighlight, WHITE_TINT, WHITE_EMISSIVE, BLACK_EMISSIVE,
+  KEY_CONTACT_CONFIG, keyContactResponse,
 } from '../src/keylight.js';
 
 test('a held white key shifts its body colour, not just its emissive', () => {
@@ -47,5 +48,33 @@ test('a release fade never overshoots or goes negative', () => {
     assert.ok(Number.isFinite(tint) && Number.isFinite(emissive), `non-finite at glow ${g}`);
     assert.ok(tint >= 0 && tint <= 1, `tint ${tint} at glow ${g}`);
     assert.ok(emissive >= 0 && emissive <= 1, `emissive ${emissive} at glow ${g}`);
+  }
+});
+
+test('keyContactResponse is zero at rest and rises monotonically with press depth and velocity', () => {
+  assert.deepEqual(keyContactResponse({ depth: 0, velocity: 1, black: false }), {
+    creviceAo: 0,
+    gapGlow: 0,
+    feltBounce: 0,
+  });
+
+  const soft = keyContactResponse({ depth: 0.8, velocity: 0.2, black: false });
+  const forte = keyContactResponse({ depth: 0.8, velocity: 1.0, black: false });
+  assert.ok(soft.creviceAo > 0 && soft.creviceAo <= KEY_CONTACT_CONFIG.maxCreviceAo);
+  assert.ok(forte.gapGlow > soft.gapGlow, 'harder strike produces stronger key-gap light bleed');
+  assert.ok(forte.feltBounce > 0 && forte.feltBounce <= KEY_CONTACT_CONFIG.maxFeltBounce);
+});
+
+test('keyContactResponse restrains black-key gap glow to preserve satin ebony contrast and clamps invalid inputs', () => {
+  const white = keyContactResponse({ depth: 1, velocity: 1, black: false });
+  const black = keyContactResponse({ depth: 1, velocity: 1, black: true });
+  assert.ok(black.gapGlow < white.gapGlow, 'black keys restrain gap glow to keep top-view contrast crisp');
+  assert.ok(black.feltBounce < white.feltBounce);
+
+  for (const depth of [-1, Number.NaN, 2.5]) {
+    const res = keyContactResponse({ depth, velocity: Number.NaN, black: false });
+    assert.ok(Number.isFinite(res.creviceAo) && res.creviceAo >= 0 && res.creviceAo <= 1);
+    assert.ok(Number.isFinite(res.gapGlow) && res.gapGlow >= 0 && res.gapGlow <= 1);
+    assert.ok(Number.isFinite(res.feltBounce) && res.feltBounce >= 0 && res.feltBounce <= 1);
   }
 });
