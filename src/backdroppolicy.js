@@ -544,3 +544,47 @@ export function budgetViolations(id, measured) {
   }
   return out;
 }
+
+// Per-backdrop IBL / PMREM environment probe specifications.
+// Keeps zenith luminance strictly restrained (`zenithScale <= 0.08`) so
+// horizontal satin-ebony black keys never pick up a grey glare veil from
+// high/top-down views, while giving tilted glossy piano lids, curved rims,
+// gold harp, and brass pedals rich world-matched horizon & accent reflections.
+
+/**
+ * Pure IBL / PMREM probe descriptor for a backdrop id.
+ * Derives zenith, horizon, ground, key, rim, and intensity directly from
+ * `BACKDROPS[id]` so `Scene`'s cached PMREM cubemap always agrees with
+ * `Backdrop`'s stage lights and sky dome.
+ */
+export function environmentProbeSpec(id) {
+  const known = typeof id === 'string' && Object.prototype.hasOwnProperty.call(BACKDROPS, id);
+  const resolvedId = known ? id : (id === 'video' ? 'video' : 'off');
+  const preset = BACKDROPS[known ? id : 'off'];
+  const bg = preset.background || null;
+  const zenithColor = bg && Number.isFinite(bg.top) ? bg.top : preset.hemi.sky;
+  const horizonColor = bg && Number.isFinite(bg.mid) ? bg.mid : (bg && Number.isFinite(bg.bottom) ? bg.bottom : preset.fog);
+  const groundColor = preset.hemi.ground;
+  const keyStripColor = preset.key.color;
+  const rimStripColor = preset.rim.color;
+  const environmentIntensity = Number.isFinite(preset.environmentIntensity) ? preset.environmentIntensity : 0.55;
+
+  // Darker nocturnal / cosmic worlds use slightly lower ambient panel fill so
+  // rim and key reflection strips stay crisp against deep lacquer.
+  const isNocturnal = resolvedId === 'stars' || resolvedId === 'blackhole' || resolvedId === 'impasto';
+
+  return Object.freeze({
+    id: resolvedId,
+    zenithColor,
+    horizonColor,
+    groundColor,
+    keyStripColor,
+    rimStripColor,
+    keyStripIntensity: isNocturnal ? 0.72 : 0.88,
+    rimStripIntensity: isNocturnal ? 0.62 : 0.44,
+    zenithScale: 0.06,
+    panelScale: isNocturnal ? 0.24 : 0.32,
+    environmentIntensity,
+    blurSigma: 0.16,
+  });
+}

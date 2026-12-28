@@ -414,3 +414,207 @@ export function generateHallIRSamples({
 
   return { left, right, length, sampleRate: sr };
 }
+
+// ── Sympathetic & damper-down string resonance policy (#156) ────────────────
+
+/** Maximum concurrent sympathetic modal resonators to keep CPU flat on dense passages. */
+export const MAX_SYMPATHETIC_VOICES = 12;
+
+/**
+ * Acoustic partial coupling intervals (semitones from struck pitch) and relative
+ * bridge/soundboard coupling weights. Positive intervals excite upper overtones
+ * when dampers are lifted or matching keys are held; negative intervals excite
+ * lower undamped strings whose partials align with the struck note.
+ */
+export const SYMPATHETIC_HARMONICS = Object.freeze([
+  Object.freeze({ semitones: 12, weight: 0.42, decayMul: 1.0 }),   // octave (2nd partial)
+  Object.freeze({ semitones: 19, weight: 0.24, decayMul: 0.85 }),  // 12th (3rd partial)
+  Object.freeze({ semitones: 24, weight: 0.16, decayMul: 0.72 }),  // double octave (4th)
+  Object.freeze({ semitones: 28, weight: 0.09, decayMul: 0.62 }),  // 17th (5th)
+  Object.freeze({ semitones: -12, weight: 0.30, decayMul: 1.15 }), // sub-octave bass string
+  Object.freeze({ semitones: -19, weight: 0.14, decayMul: 1.05 }), // sub-12th bass string
+]);
+
+/** Voice-preset resonance depth scaling (concert grand > studio > upright). */
+export const RESONANCE_VOICE_DEPTH = Object.freeze({
+  grand: 1.0,
+  studio: 0.72,
+  upright: 0.55,
+});
+
+/** Convert a MIDI note number to fundamental frequency in Hz (A4 = 440 Hz). */
+export function midiToFreq(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+/**
+ * Smooth nonlinear damper-pedal resonance gain in [0, 0.22].
+ * Capped well below unity so harmonic bloom warms the soundboard without
+ * muddying articulation or clipping the -1 dB mastering limiter.
+ */
+export function damperResonanceGain(damperDepth = 0, voice = DEFAULT_VOICE) {
+  const depth = Math.max(0, Math.min(1, Number(damperDepth) || 0));
+  const voiceScale = RESONANCE_VOICE_DEPTH[voice] ?? RESONANCE_VOICE_DEPTH[DEFAULT_VOICE];
+  if (depth <= 0.02 || voiceScale <= 0) return 0;
+  return 0.22 * Math.pow(depth, 1.4) * voiceScale;
+}
+
+/**
+ * Compute bounded sympathetic resonance modal targets for a struck note.
+ * - When `damperDepth > 0.02`, all harmonically coupled strings in [MIDI_MIN, MIDI_MAX]
+ *   are excited proportionally to `damperDepth`.
+ * - Even when `damperDepth === 0`, any silently held key (`heldMidis`) whose string
+ *   shares a coupled partial with `midi` is excited (silent-chord resonance).
+ * Returns targets sorted by descending gain, capped at `maxVoices`.
+ */
+export function sympatheticCoupling(
+  midi,
+  heldMidis = [],
+  damperDepth = 0,
+  { voice = DEFAULT_VOICE, velocity = 0.7, maxVoices = MAX_SYMPATHETIC_VOICES } = {},
+) {
+  const m = Math.round(midi);
+  if (!Number.isFinite(m) || m < MIDI_MIN || m > MIDI_MAX) return [];
+  const cap = Math.max(0, Math.min(MAX_SYMPATHETIC_VOICES, maxVoices | 0));
+  if (cap === 0) return [];
+
+  const voiceScale = RESONANCE_VOICE_DEPTH[voice] ?? RESONANCE_VOICE_DEPTH[DEFAULT_VOICE];
+  if (voiceScale <= 0) return [];
+
+  const depth = Math.max(0, Math.min(1, Number(damperDepth) || 0));
+  const vel = Math.max(0, Math.min(1, Number(velocity) || 0));
+  if (vel <= 0.01) return [];
+
+  const heldSet = heldMidis instanceof Set ? heldMidis : new Set(heldMidis || []);
+  const damperOpen = depth > 0.02;
+  const targets = [];
+
+  for (let i = 0; i < SYMPATHETIC_HARMONICS.length; i++) {
+    const h = SYMPATHETIC_HARMONICS[i];
+    const targetMidi = m + h.semitones;
+    if (targetMidi < MIDI_MIN || targetMidi > MIDI_MAX) continue;
+    const isHeld = heldSet.has(targetMidi);
+    const isUndampedTop = targetMidi >= UNDAMPED_MIDI;
+    if (!damperOpen && !isHeld && !isUndampedTop) continue;
+
+    // Silently held keys couple more strongly than general open-damper wash.
+    const openFactor = isHeld ? 1.0 : (damperOpen ? Math.pow(depth, 1.35) * 0.72 : 0.25);
+    const gain = Math.min(0.18, vel * h.weight * openFactor * voiceScale * 0.28);
+    if (gain < 0.002) continue;
+
+    const baseDecay = releaseTimeForMidi(targetMidi) * 2.4;
+    const decayS = Math.min(4.2, Math.max(0.35, baseDecay * h.decayMul));
+    targets.push({
+      midi: targetMidi,
+      freq: midiToFreq(targetMidi),
+      gain,
+      decayS,
+    });
+  }
+
+  targets.sort((a, b) => b.gain - a.gain);
+  if (targets.length > cap) targets.length = cap;
+  return targets;
+}
+
+/** Lead time (seconds) before a same-pitch re-strike to damp the prior voice (self-masking). */
+export const RESTRIKE_MASK_LEAD_S = 0.004;
+
+/** Default relative URL for optional progressive multi-velocity Salamander sample manifests. */
+export const DEFAULT_SAMPLE_MANIFEST_URL = '/samples/piano/manifest.json';
+
+/**
+ * Compute the Web Audio clock timestamp at which a prior sounding voice on the
+ * same MIDI pitch should begin damping before a re-strike at `attackTime`.
+ * Clamps safely to `now` so live-keyboard attacks never schedule in the past.
+ */
+export function restrikeMaskTime(attackTime, now = 0) {
+  const safeNow = Number.isFinite(now) ? Math.max(0, now) : 0;
+  const safeAttack = Number.isFinite(attackTime) ? Math.max(safeNow, attackTime) : safeNow;
+  return Math.max(safeNow, safeAttack - RESTRIKE_MASK_LEAD_S);
+}
+
+const VALID_LAYER_IDS = new Set(VELOCITY_LAYERS.map((l) => l.id));
+
+/**
+ * Validate and normalise an optional progressive multi-velocity sample manifest.
+ * Returns `{ layers }` containing only known velocity layer IDs with non-empty
+ * `baseUrl` strings, or `null` when no valid layers are present.
+ */
+export function normaliseSampleManifest(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.layers || typeof raw.layers !== 'object') {
+    return null;
+  }
+  const layers = {};
+  let count = 0;
+  for (const [id, spec] of Object.entries(raw.layers)) {
+    if (!VALID_LAYER_IDS.has(id) || !spec || typeof spec !== 'object') continue;
+    const baseUrl = typeof spec.baseUrl === 'string' ? spec.baseUrl.trim() : '';
+    if (!baseUrl) continue;
+    const ext = typeof spec.ext === 'string' && spec.ext.trim() ? spec.ext.trim().replace(/^\./, '') : 'mp3';
+    layers[id] = { baseUrl, ext };
+    count += 1;
+  }
+  return count > 0 ? { layers } : null;
+}
+
+/**
+ * Lightweight, pure audio-clock queue for continuous CC64 half-pedal damper
+ * depth transitions. Decouples lookahead scheduling (`LOOKAHEAD_S`) from
+ * `SamplerBank.setDamperDepth()` so pedal changes land on-beat and cancel
+ * cleanly on pause, seek, or tempo changes without `setTimeout` churn.
+ */
+export class DamperTimeline {
+  constructor() {
+    this._queue = [];
+    this._head = 0;
+  }
+
+  /** Number of pending scheduled damper transitions. */
+  get size() {
+    return this._queue.length - this._head;
+  }
+
+  /** Schedule a damper depth (`0..1`) to take effect at audio clock time `at`. */
+  schedule(at, depth) {
+    if (!Number.isFinite(at)) return;
+    const clampedDepth = clamp(Number.isFinite(depth) ? depth : 0, 0, 1);
+    const entry = { at, depth: clampedDepth };
+    // Fast path: chronological append (normal lookahead pump).
+    if (this._head < this._queue.length && this._queue[this._queue.length - 1].at > at) {
+      let idx = this._queue.length;
+      while (idx > this._head && this._queue[idx - 1].at > at) idx -= 1;
+      this._queue.splice(idx, 0, entry);
+      return;
+    }
+    this._queue.push(entry);
+  }
+
+  /**
+   * Consume every transition whose scheduled time `<= now` and return the
+   * latest due damper depth, or `null` when nothing is due yet.
+   */
+  flush(now) {
+    if (!Number.isFinite(now)) return null;
+    let latest = null;
+    while (this._head < this._queue.length && this._queue[this._head].at <= now) {
+      latest = this._queue[this._head].depth;
+      this._head += 1;
+    }
+    if (this._head > 0 && (this._head === this._queue.length || this._head >= 64)) {
+      if (this._head === this._queue.length) {
+        this._queue.length = 0;
+      } else {
+        this._queue.splice(0, this._head);
+      }
+      this._head = 0;
+    }
+    return latest;
+  }
+
+  /** Cancel all pending transitions (used on pause, seek, speed change, stop). */
+  clear() {
+    this._queue.length = 0;
+    this._head = 0;
+  }
+}

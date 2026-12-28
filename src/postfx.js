@@ -1,28 +1,31 @@
 import { RenderPipeline } from 'three/webgpu';
-import { clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, vec4 } from 'three/tsl';
+import { builtinAOContext, clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { reflectionConfigForTier } from './reflectionpolicy.js';
+import {
+  BLOOM_RESOLUTION_SCALES,
+  clampTier,
+  gtaoConfigForTier,
+  resolvePostFxPolicy,
+} from './postfxpolicy.js';
 
-// Opt-in selective MRT bloom wrapper around three.js r187's RenderPipeline.
+// Tiered RenderPipeline wrapper around three.js r187 supporting:
+//   - Selective MRT bloom (`'bloom'`) over `backdrop.planeScene`
+//   - Half-resolution WebGPU MRT contact ambient occlusion (`'gtao'`) via `GTAONode`
 //
-// Defaults to disabled (`enabled = false`): while disabled nothing is
-// constructed and `render(scene, camera)` delegates straight to
-// `renderer.render(scene, camera)` with zero overhead or visual change.
-//
-// When enabled via `?bloom=1` or `postfx.enable('bloom')`, builds a selective
-// MRT emissive pass (`bloomEmissive`) over the backdrop world at tier-scaled
-// reduced resolution so only bright world elements (lamp lenses, sun glitter,
-// blackhole photon ring, star glow) bloom, never the piano, hands, keys, sheet
-// panel, or UI. Adds calibrated HDR bloom in scene-linear space before
-// RenderPipeline's ACES tone fit & sRGB output transform.
-//
-// Caches the active world's MRT-capable materials per world instance so steady-
-// state frames perform zero scene traversals or heap allocations.
+// Direct instantiation (`new PostFx(renderer)`) starts with `enabled = false`
+// (zero overhead direct `renderer.render(scene, camera)`). `main.js` calls
+// `applyDefaults(window.location.search)` to promote tiered WebGPU Tier 0/1
+// devices onto GTAO + selective bloom by default while keeping Tier 2 and
+// WebGL 2 on the zero-overhead direct render path.
 //
 // If the pipeline cannot build or run on the current backend, logs one warning,
 // disables itself, and falls back to `renderer.render(scene, camera)` without
 // throwing or producing a black frame.
+
+export { BLOOM_RESOLUTION_SCALES };
 
 const DEFAULT_BLOOM = Object.freeze({
   strength: 0.55,
@@ -30,31 +33,31 @@ const DEFAULT_BLOOM = Object.freeze({
   threshold: 0.22,
 });
 
-/** Resolution scale for the selective MRT emissive pass per quality tier (0..2). */
-export const BLOOM_RESOLUTION_SCALES = Object.freeze([0.5, 0.35, 0.25]);
-
 function rendererBackend(renderer) {
   if (!renderer || !renderer.backend) return 'unknown';
   return renderer.backend.isWebGLBackend !== true ? 'webgpu' : 'webgl2';
 }
 
 export class PostFx {
-  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, ssrFn = ssr } = {}) {
+  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao, ssrFn = ssr } = {}) {
     this.renderer = renderer;
     this._PipelineClass = PipelineClass;
     this._bloomFn = bloomFn;
+    this._gtaoFn = gtaoFn;
     this._ssrFn = ssrFn;
     this._backdrop = null;
     this._enabled = false;
-    this._effects = { bloom: false, ssr: false };
+    this._effects = { bloom: false, gtao: false, ssr: false };
     this._failed = false;
     this._warned = false;
     this._tier = 0;
     this._resolutionScale = BLOOM_RESOLUTION_SCALES[0];
+    this._gtaoScale = gtaoConfigForTier(0).resolutionScale;
     this._pipeline = null;
     this._scenePass = null;
     this._emissivePass = null;
     this._bloomPass = null;
+    this._gtaoPass = null;
     this._ssrPass = null;
     this._scene = null;
     this._camera = null;
@@ -76,15 +79,23 @@ export class PostFx {
     this._teardown();
   }
 
-  /** Adjust selective MRT emissive resolution scale to match the active backdrop quality tier (0..2). */
+  /** Adjust MRT emissive and GTAO resolution scales to match the active quality tier (0..2). */
   setTier(tier) {
-    const idx = Math.max(0, Math.min(BLOOM_RESOLUTION_SCALES.length - 1, tier | 0));
+    const idx = clampTier(tier);
     this._tier = idx;
     const nextScale = BLOOM_RESOLUTION_SCALES[idx];
-    if (nextScale === this._resolutionScale) return;
-    this._resolutionScale = nextScale;
-    if (this._emissivePass && typeof this._emissivePass.setResolutionScale === 'function') {
-      this._emissivePass.setResolutionScale(nextScale);
+    const nextGtao = gtaoConfigForTier(idx);
+    if (nextScale !== this._resolutionScale) {
+      this._resolutionScale = nextScale;
+      if (this._emissivePass && typeof this._emissivePass.setResolutionScale === 'function') {
+        this._emissivePass.setResolutionScale(nextScale);
+      }
+    }
+    if (nextGtao.resolutionScale !== this._gtaoScale) {
+      this._gtaoScale = nextGtao.resolutionScale;
+      if (this._gtaoPass && 'resolutionScale' in this._gtaoPass) {
+        this._gtaoPass.resolutionScale = nextGtao.resolutionScale;
+      }
     }
   }
 
@@ -94,13 +105,20 @@ export class PostFx {
     if (next && this._failed) return false;
     if (next === this._enabled) return this._enabled;
     this._enabled = next;
-    if (!next) this._teardown();
+    if (!next) {
+      this._effects.bloom = false;
+      this._effects.gtao = false;
+      this._effects.ssr = false;
+      this._teardown();
+    } else if (!this._effects.bloom && !this._effects.gtao && !this._effects.ssr) {
+      this._effects.bloom = true;
+    }
     return this._enabled;
   }
 
-  /** Enable a named effect (`'bloom'` or `'ssr'`). Off by default; stays off if backend failed. */
+  /** Enable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). Stays off if backend failed. */
   enable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'ssr') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
     if (this._failed) return false;
     const changed = !this._effects[effect];
     this._effects[effect] = true;
@@ -109,13 +127,32 @@ export class PostFx {
     return this._enabled;
   }
 
-  /** Disable a named effect (`'bloom'` or `'ssr'`). */
+  /** Disable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). */
   disable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'ssr') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
     const changed = this._effects[effect];
     this._effects[effect] = false;
-    this._enabled = this._effects.bloom || this._effects.ssr;
+    this._enabled = this._effects.bloom || this._effects.gtao || this._effects.ssr;
     if (changed) this._teardown();
+    return this._enabled;
+  }
+
+  /** Apply tiered WebGPU defaults and URL query overrides (`?postfx=0`, `?gtao=0`, `?bloom=1`). */
+  applyDefaults(search = '') {
+    if (this._failed) return false;
+    const policy = resolvePostFxPolicy({
+      backend: rendererBackend(this.renderer),
+      tier: this._tier,
+      search,
+    });
+    const prevBloom = this._effects.bloom;
+    const prevGtao = this._effects.gtao;
+    this._effects.bloom = policy.bloom;
+    this._effects.gtao = policy.gtao;
+    this._enabled = policy.bloom || policy.gtao || this._effects.ssr;
+    if (prevBloom !== this._effects.bloom || prevGtao !== this._effects.gtao) {
+      this._teardown();
+    }
     return this._enabled;
   }
 
@@ -127,30 +164,55 @@ export class PostFx {
 
     const scenePass = pass(scene, camera);
     if (this._backdrop && Number.isFinite(this._backdrop.tier)) {
-      this._tier = Math.max(0, Math.min(2, this._backdrop.tier | 0));
+      this._tier = clampTier(this._backdrop.tier);
     }
     const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
     const reflCfg = reflectionConfigForTier({ backend: rendererBackend(this.renderer), tier: this._tier, search });
+    const useGtao = this._effects.gtao && rendererBackend(this.renderer) === 'webgpu';
     const useSsr = this._effects.ssr && reflCfg.mode === 'ssr';
     const useBloom = this._effects.bloom;
-    // Lacquer-only mask mirroring materialReflectionMask(): glossy body/nameboard
-    // (roughness <= 0.30, clearcoat >= 0.70) pass; satin black keys and matte felt skip.
     const lacquerMask = roughness.lessThanEqual(0.30)
       .and(clearcoat.greaterThanEqual(0.70))
       .select(float(1), float(0));
-    const ssrMrt = mrt({
-      output,
-      normal: normalView,
-      metalrough: vec4(metalness, roughness, 0, 1),
-      lacquer: vec4(lacquerMask, 0, 0, 1),
-    });
 
-    if (useSsr) {
-      scenePass.setMRT(ssrMrt);
+    let emissivePass = null;
+    let emissiveTex = null;
+    if (useGtao || useSsr) {
+      const sceneMrt = { output, normal: normalView };
+      if (useSsr) {
+        sceneMrt.metalrough = vec4(metalness, roughness, 0, 1);
+        sceneMrt.lacquer = vec4(lacquerMask, 0, 0, 1);
+      }
+      scenePass.setMRT(mrt(sceneMrt));
     }
 
     const scenePassColor = scenePass.getTextureNode('output');
     let composite = scenePassColor;
+
+    let gtaoPass = null;
+    if (useGtao) {
+      const cfg = gtaoConfigForTier(this._tier);
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const scenePassNormal = scenePass.getTextureNode('normal');
+      gtaoPass = this._gtaoFn(scenePassDepth, scenePassNormal, camera);
+      if (gtaoPass) {
+        if ('resolutionScale' in gtaoPass) {
+          gtaoPass.resolutionScale = cfg.resolutionScale;
+        }
+        if (gtaoPass.radius && 'value' in gtaoPass.radius) gtaoPass.radius.value = cfg.radius;
+        if (gtaoPass.thickness && 'value' in gtaoPass.thickness) gtaoPass.thickness.value = cfg.thickness;
+        if (gtaoPass.samples && 'value' in gtaoPass.samples) gtaoPass.samples.value = cfg.samples;
+        if (gtaoPass.distanceExponent && 'value' in gtaoPass.distanceExponent) {
+          gtaoPass.distanceExponent.value = cfg.distanceExponent;
+        }
+        if (gtaoPass.scale && 'value' in gtaoPass.scale) gtaoPass.scale.value = cfg.scale;
+        const aoTex = typeof gtaoPass.getTextureNode === 'function' ? gtaoPass.getTextureNode() : gtaoPass;
+        // The three.js GTAO example feeds the AO texture into the scene pass
+        // context (builtinAOContext) rather than multiplying the final colour.
+        const aoSample = typeof aoTex.sample === 'function' ? aoTex.sample(screenUV).r : aoTex;
+        scenePass.contextNode = builtinAOContext(aoSample);
+      }
+    }
 
     let ssrPass = null;
     if (useSsr) {
@@ -187,8 +249,6 @@ export class PostFx {
       }
     }
 
-    let emissivePass = null;
-    let emissiveTex = null;
     let bloomPass = null;
     if (useBloom) {
       const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
@@ -199,15 +259,13 @@ export class PostFx {
         emissivePass.setResolutionScale(this._resolutionScale);
         emissiveTex = emissivePass.getTextureNode('bloomEmissive');
       } else {
-        scenePass.setMRT(useSsr
-          ? mrt({
-            output,
-            bloomEmissive: vec4(0, 0, 0, 1),
-            normal: normalView,
-            metalrough: vec4(metalness, roughness, 0, 1),
-            lacquer: vec4(lacquerMask, 0, 0, 1),
-          })
-          : mrtSpec);
+        const bloomMrt = { output, bloomEmissive: vec4(0, 0, 0, 1) };
+        if (useGtao || useSsr) bloomMrt.normal = normalView;
+        if (useSsr) {
+          bloomMrt.metalrough = vec4(metalness, roughness, 0, 1);
+          bloomMrt.lacquer = vec4(lacquerMask, 0, 0, 1);
+        }
+        scenePass.setMRT(mrt(bloomMrt));
         emissiveTex = scenePass.getTextureNode('bloomEmissive');
       }
 
@@ -229,6 +287,7 @@ export class PostFx {
     this._scenePass = scenePass;
     this._emissivePass = emissivePass;
     this._bloomPass = bloomPass;
+    this._gtaoPass = gtaoPass;
     this._ssrPass = ssrPass;
     this._pipeline = pipeline;
     return pipeline;
@@ -256,10 +315,11 @@ export class PostFx {
   _failPipeline(err) {
     if (!this._warned) {
       this._warned = true;
-      console.warn('PostFx selective bloom unavailable on this backend; falling back to direct render:', err);
+      console.warn('PostFx selective bloom/GTAO unavailable on this backend; falling back to direct render:', err);
     }
     this._enabled = false;
     this._effects.bloom = false;
+    this._effects.gtao = false;
     this._effects.ssr = false;
     this._failed = true;
     this._teardown();
@@ -280,12 +340,14 @@ export class PostFx {
     try {
       const pipeline = this._ensurePipeline(scene, camera);
       if (outgoing) outgoing.group.visible = false;
-      const candidates = this._resolveMrtMaterials();
-      for (let i = 0; i < candidates.length; i++) {
-        const mat = candidates[i];
-        if (mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
-          mat.mrtNode = mat.userData.bloomMrt;
-          mrtMats.push(mat);
+      if (this._effects.bloom) {
+        const candidates = this._resolveMrtMaterials();
+        for (let i = 0; i < candidates.length; i++) {
+          const mat = candidates[i];
+          if (mat.userData && mat.userData.bloomMrt && mat.mrtNode !== mat.userData.bloomMrt) {
+            mat.mrtNode = mat.userData.bloomMrt;
+            mrtMats.push(mat);
+          }
         }
       }
       pipeline.render();
@@ -309,6 +371,10 @@ export class PostFx {
   metrics() {
     return {
       resolutionScale: this._resolutionScale,
+      gtaoScale: this._gtaoScale,
+      gtaoEnabled: this._effects.gtao,
+      ssrEnabled: this._effects.ssr,
+      bloomEnabled: this._effects.bloom,
       cachedMrtMaterials: this._cachedMrtMats.length,
     };
   }
@@ -321,6 +387,10 @@ export class PostFx {
     if (this._bloomPass) {
       if (typeof this._bloomPass.dispose === 'function') this._bloomPass.dispose();
       this._bloomPass = null;
+    }
+    if (this._gtaoPass) {
+      if (typeof this._gtaoPass.dispose === 'function') this._gtaoPass.dispose();
+      this._gtaoPass = null;
     }
     if (this._ssrPass) {
       if (typeof this._ssrPass.dispose === 'function') this._ssrPass.dispose();
@@ -344,6 +414,7 @@ export class PostFx {
   dispose() {
     this._enabled = false;
     this._effects.bloom = false;
+    this._effects.gtao = false;
     this._effects.ssr = false;
     this._teardown();
   }

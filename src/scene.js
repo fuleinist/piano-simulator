@@ -7,7 +7,7 @@ import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
-import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize } from './backdroppolicy.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize, environmentProbeSpec } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
 import { KEYBOARD_SHADOW_FRUSTUM } from './handmaterialpolicy.js';
@@ -186,35 +186,87 @@ export class Scene {
   }
 
   _environment() {
+    this._envCache = new Map();
+    this._activeEnvId = null;
+    this._applyEnvironment('off');
+  }
+
+  _buildEnvironmentFor(spec) {
     const pmrem = new PMREMGenerator(this.renderer);
     const envScene = new RoomEnvironment();
-    // Soften RoomEnvironment's bright emissive light panels so glossy piano surfaces
-    // receive smooth studio fill without white glare. Attenuate the +Y zenith ceiling
-    // panel (light6 at y=20, intensity 100) strongly so horizontal dark surfaces like
-    // black keys do not reflect a grey glare veil when viewed from high/top-down angles.
+    const horizonTint = new THREE.Color(spec.horizonColor);
+    const zenithTint = new THREE.Color(spec.zenithColor);
+    // Soften RoomEnvironment's bright emissive light panels and tint them subtly
+    // toward the active backdrop palette. Attenuate the +Y zenith ceiling panel
+    // (light6 at y=20, intensity 100) strongly (`spec.zenithScale`) so horizontal
+    // dark surfaces like black keys never reflect a grey glare veil from top views.
     envScene.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
       const mat = obj.material;
       if (mat.emissive && mat.emissive.r + mat.emissive.g + mat.emissive.b > 0) {
-        const scale = obj.position.y >= 19 ? 0.06 : 0.32;
+        const isZenith = obj.position.y >= 19;
+        const scale = isZenith ? spec.zenithScale : spec.panelScale;
         mat.emissiveIntensity = (mat.emissiveIntensity ?? 1) * scale;
+        mat.emissive.lerp(isZenith ? zenithTint : horizonTint, isZenith ? 0.35 : 0.45);
       }
     });
-    // Add one soft warm off-zenith studio light strip so tilted glossy piano lids pick up
-    // a natural gradient reflection without blasting straight down onto flat black keys.
-    const stripGeo = new THREE.PlaneGeometry(6.5, 1.5);
-    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 0.72, 0.56) });
-    const stripMesh = new THREE.Mesh(stripGeo, stripMat);
-    stripMesh.position.set(3.4, 5.2, -3.2);
-    stripMesh.rotation.x = Math.PI / 2;
-    envScene.add(stripMesh);
 
-    this.scene.environment = pmrem.fromScene(envScene, 0.16).texture;
-    stripGeo.dispose();
-    stripMat.dispose();
-    this.scene.environmentIntensity = 0.55;
+    const disposables = [];
+    const addPanel = (w, h, colorHex, intensity, pos, rotX, rotY = 0) => {
+      const geo = new THREE.PlaneGeometry(w, h);
+      const col = new THREE.Color(colorHex).multiplyScalar(intensity);
+      const mat = new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      mesh.rotation.set(rotX, rotY, 0);
+      envScene.add(mesh);
+      disposables.push(geo, mat);
+    };
+
+    // Off-zenith key strip so tilted glossy piano lids catch a world-matched gradient
+    // reflection without blasting straight down onto flat black keys.
+    addPanel(6.5, 1.5, spec.keyStripColor, spec.keyStripIntensity, [3.4, 5.2, -3.2], Math.PI / 2);
+    // Secondary rim strip on the opposite side for curved rim, harp, and brass highlights.
+    addPanel(5.2, 1.4, spec.rimStripColor, spec.rimStripIntensity, [-4.2, 3.6, 3.6], Math.PI / 2.4, Math.PI / 4);
+    // Low-elevation horizon & ground bounce panels so glossy surfaces sit inside the backdrop.
+    addPanel(14, 3.2, spec.horizonColor, 0.36, [0, 1.8, -7.2], 0);
+    addPanel(14, 14, spec.groundColor, 0.45, [0, -4.5, 0], -Math.PI / 2);
+
+    const renderTarget = pmrem.fromScene(envScene, spec.blurSigma);
+    for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
     envScene.dispose();
     pmrem.dispose();
+    return {
+      renderTarget,
+      texture: renderTarget.texture,
+      intensity: spec.environmentIntensity,
+    };
+  }
+
+  _applyEnvironment(backdropId) {
+    if (!this._envCache) this._envCache = new Map();
+    const spec = environmentProbeSpec(backdropId);
+    if (this._activeEnvId === spec.id) return;
+    let entry = this._envCache.get(spec.id);
+    if (!entry) {
+      entry = this._buildEnvironmentFor(spec);
+      this._envCache.set(spec.id, entry);
+    }
+    this.scene.environment = entry.texture;
+    this.scene.environmentIntensity = entry.intensity;
+    this._activeEnvId = spec.id;
+  }
+
+  /** Dispose all cached backdrop PMREM render targets. */
+  disposeEnvironments() {
+    if (!this._envCache) return;
+    for (const entry of this._envCache.values()) {
+      if (entry.renderTarget && typeof entry.renderTarget.dispose === 'function') {
+        entry.renderTarget.dispose();
+      }
+    }
+    this._envCache.clear();
+    this._activeEnvId = null;
   }
 
   _lights() {
@@ -273,6 +325,7 @@ export class Scene {
    */
   setBackdrop(id) {
     this.backdrop.set(id);
+    this._applyEnvironment(this.backdrop.id);
   }
 
   setPreset(name, instant = false) {
@@ -458,6 +511,9 @@ export class Scene {
   update(dt) {
     // The backdrop's clock and cross-fade run on the same frame step.
     this._lastDt = dt;
+    if (this.backdrop && this.backdrop.id !== this._activeEnvId) {
+      this._applyEnvironment(this.backdrop.id);
+    }
     // Slide a following preset along the keys toward the hands.
     const follow = this._base.follow && this._focusX !== null;
     const wantX = follow
