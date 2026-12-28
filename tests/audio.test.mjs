@@ -41,6 +41,11 @@ import {
   restrikeMaskTime,
   normaliseSampleManifest,
   DamperTimeline,
+  LID_POSITIONS,
+  DEFAULT_LID,
+  SOUNDBOARD_IMAGING,
+  monoBassPanScale,
+  soundboardImagingFor,
 } from '../src/audiopolicy.js';
 import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
@@ -462,4 +467,43 @@ test('player schedules damper depth via DamperTimeline and SamplerBank self-mask
   assert.match(playerSrc, /_flushDamperTimeline\(/, 'Player should flush due damper transitions');
   assert.match(playerSrc, /hydrateFromManifestUrl\(/, 'Player should trigger non-blocking progressive layer hydration');
   assert.match(bankSrc, /restrikeMaskTime\(/, 'SamplerBank should self-mask prior active layers on rapid re-strikes');
+});
+
+test('monoBassPanScale anchors deep bass toward center while preserving mid/treble stereo width', () => {
+  const a0 = monoBassPanScale(MIDI_MIN);
+  const c2 = monoBassPanScale(36);
+  const c4 = monoBassPanScale(60);
+  const c8 = monoBassPanScale(MIDI_MAX);
+  assert.equal(a0, SOUNDBOARD_IMAGING.monoBassMinScale);
+  assert.ok(c2 > a0 && c2 < 1, 'mid-bass transitions smoothly toward full width');
+  assert.equal(c4, 1.0);
+  assert.equal(c8, 1.0);
+
+  const wideBass = panForMidi(MIDI_MIN, 0.4, { monoBass: false });
+  const anchoredBass = panForMidi(MIDI_MIN, 0.4, { monoBass: true });
+  assert.ok(Math.abs(anchoredBass) < Math.abs(wideBass), 'monoBass pulls A0 pan inward');
+  assert.equal(panForMidi(MIDI_MAX, 0.4, { monoBass: true }), panForMidi(MIDI_MAX, 0.4, { monoBass: false }));
+});
+
+test('soundboardImagingFor narrows width and darkens lid directivity from open to half to closed', () => {
+  assert.deepEqual(LID_POSITIONS, ['open', 'half', 'closed']);
+  const open = soundboardImagingFor({ voice: 'grand', lid: 'open' });
+  const half = soundboardImagingFor({ voice: 'grand', lid: 'half' });
+  const closed = soundboardImagingFor({ voice: 'grand', lid: 'closed' });
+
+  assert.equal(open.lid, DEFAULT_LID);
+  assert.ok(open.panWidth > half.panWidth && half.panWidth > closed.panWidth);
+  assert.ok(open.directivityCutoffMul > half.directivityCutoffMul && half.directivityCutoffMul > closed.directivityCutoffMul);
+  assert.ok(open.highShelfDb > half.highShelfDb && half.highShelfDb > closed.highShelfDb);
+
+  // Unknown lid falls back safely to open.
+  assert.equal(soundboardImagingFor({ voice: 'grand', lid: 'bogus' }).lid, 'open');
+});
+
+test('player.js wires lid directivity and soundboardImagingFor into voice presets and audioState()', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(src, /soundboardImagingFor\(/);
+  assert.match(src, /setLid\(/);
+  assert.match(src, /imaging:\s*soundboardImagingFor\(/);
 });
