@@ -423,11 +423,16 @@ commitSpeed();
 $('loopToggle').addEventListener('change', (e) => { player.loop = e.target.checked; });
 $('volume').addEventListener('input', (e) => { player.gain.gain.value = parseFloat(e.target.value); });
 
-// --- Sound presets (Voice & Room) ----------------------------------------
+// --- Sound presets (Voice, Lid & Room) -----------------------------------
 const audioSettings = loadAudioSettings();
 function syncSoundUI() {
   document.querySelectorAll('[data-sound-voice]').forEach((b) => {
     const on = b.dataset.soundVoice === audioSettings.voice;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('[data-sound-lid]').forEach((b) => {
+    const on = b.dataset.soundLid === audioSettings.lid;
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   });
@@ -444,6 +449,11 @@ function applySoundVoice(voiceId, persist = true) {
   if (persist) saveAudioSettings(audioSettings);
   syncSoundUI();
 }
+function applySoundLid(lidPosition, persist = true) {
+  audioSettings.lid = player.setLid(lidPosition);
+  if (persist) saveAudioSettings(audioSettings);
+  syncSoundUI();
+}
 function applySoundRoom(roomId, persist = true) {
   audioSettings.room = player.setRoom(roomId);
   if (persist) saveAudioSettings(audioSettings);
@@ -451,6 +461,9 @@ function applySoundRoom(roomId, persist = true) {
 }
 document.querySelectorAll('[data-sound-voice]').forEach((b) => {
   b.addEventListener('click', () => applySoundVoice(b.dataset.soundVoice));
+});
+document.querySelectorAll('[data-sound-lid]').forEach((b) => {
+  b.addEventListener('click', () => applySoundLid(b.dataset.soundLid));
 });
 document.querySelectorAll('[data-sound-room]').forEach((b) => {
   b.addEventListener('click', () => {
@@ -467,6 +480,7 @@ $('matchBackdropToggle')?.addEventListener('change', (e) => {
   syncSoundUI();
 });
 applySoundVoice(audioSettings.voice, false);
+applySoundLid(audioSettings.lid, false);
 applySoundRoom(audioSettings.matchBackdrop ? roomForBackdrop(scene.backdrop.id) : audioSettings.room, false);
 $('handsToggle').addEventListener('change', (e) => hands.setVisible(e.target.checked));
 $('barsToggle').addEventListener('change', (e) => bars.setVisible(e.target.checked));

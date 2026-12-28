@@ -41,6 +41,11 @@ import {
   restrikeMaskTime,
   normaliseSampleManifest,
   DamperTimeline,
+  LID_POSITIONS,
+  DEFAULT_LID,
+  SOUNDBOARD_IMAGING,
+  monoBassPanScale,
+  soundboardImagingFor,
   MECHANICAL_NOISE_CONFIG,
   keyReleaseThumpSpec,
   pedalNoiseSpec,
@@ -279,11 +284,13 @@ test('Voice and Room presets, backdrop mapping, and settings normalisation stay 
   assert.deepEqual(normaliseAudioSettings(null), {
     voice: DEFAULT_VOICE,
     room: DEFAULT_ROOM,
+    lid: DEFAULT_LID,
     matchBackdrop: false,
   });
-  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', matchBackdrop: 1 }), {
+  assert.deepEqual(normaliseAudioSettings({ voice: 'upright', room: 'cathedral', lid: 'closed', matchBackdrop: 1 }), {
     voice: 'upright',
     room: 'cathedral',
+    lid: 'closed',
     matchBackdrop: true,
   });
 });
@@ -469,6 +476,66 @@ test('player schedules damper depth via DamperTimeline and SamplerBank self-mask
   assert.match(bankSrc, /restrikeMaskTime\(/, 'SamplerBank should self-mask prior active layers on rapid re-strikes');
 });
 
+test('monoBassPanScale anchors deep bass toward center while preserving mid/treble stereo width', () => {
+  const a0 = monoBassPanScale(MIDI_MIN);
+  const c2 = monoBassPanScale(36);
+  const c4 = monoBassPanScale(60);
+  const c8 = monoBassPanScale(MIDI_MAX);
+  assert.equal(a0, SOUNDBOARD_IMAGING.monoBassMinScale);
+  assert.ok(c2 > a0 && c2 < 1, 'mid-bass transitions smoothly toward full width');
+  assert.equal(c4, 1.0);
+  assert.equal(c8, 1.0);
+
+  const wideBass = panForMidi(MIDI_MIN, 0.4, { monoBass: false });
+  const anchoredBass = panForMidi(MIDI_MIN, 0.4, { monoBass: true });
+  assert.ok(Math.abs(anchoredBass) < Math.abs(wideBass), 'monoBass pulls A0 pan inward');
+  assert.equal(panForMidi(MIDI_MAX, 0.4, { monoBass: true }), panForMidi(MIDI_MAX, 0.4, { monoBass: false }));
+});
+
+test('soundboardImagingFor narrows width and darkens lid directivity from open to half to closed', () => {
+  assert.deepEqual(LID_POSITIONS, ['open', 'half', 'closed']);
+  const open = soundboardImagingFor({ voice: 'grand', lid: 'open' });
+  const half = soundboardImagingFor({ voice: 'grand', lid: 'half' });
+  const closed = soundboardImagingFor({ voice: 'grand', lid: 'closed' });
+
+  assert.equal(open.lid, DEFAULT_LID);
+  assert.ok(open.panWidth > half.panWidth && half.panWidth > closed.panWidth);
+  assert.ok(open.directivityCutoffMul > half.directivityCutoffMul && half.directivityCutoffMul > closed.directivityCutoffMul);
+  assert.ok(open.highShelfDb > half.highShelfDb && half.highShelfDb > closed.highShelfDb);
+
+  // Unknown lid falls back safely to open.
+  assert.equal(soundboardImagingFor({ voice: 'grand', lid: 'bogus' }).lid, 'open');
+});
+
+test('player.js wires lid directivity and soundboardImagingFor into voice presets and audioState()', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(src, /soundboardImagingFor\(/);
+  assert.match(src, /setLid\(/);
+  assert.match(src, /imaging:\s*soundboardImagingFor\(/);
+});
+
+test('SamplerBank wires mono-bass anchoring into live zone panners and triggerAttack note path', async () => {
+  const fs = await import('node:fs');
+  const sbSrc = fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8');
+  assert.match(sbSrc, /monoBassPanScale\s*\(/, 'SamplerBank must apply monoBassPanScale to zone panners');
+  assert.match(
+    sbSrc,
+    /panForMidi\s*\([^)]*monoBass\s*:\s*true/,
+    'SamplerBank.triggerAttack must call panForMidi(..., { monoBass: true })',
+  );
+});
+
+test('Sound panel exposes open/half/closed lid buttons wired to player.setLid()', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  for (const pos of LID_POSITIONS) {
+    assert.match(html, new RegExp(`data-sound-lid="${pos}"`), `index.html missing lid button for ${pos}`);
+  }
+  assert.match(mainSrc, /player\.setLid\s*\(/, 'src/main.js must wire lid buttons to player.setLid()');
+});
+
 test('keyReleaseThumpSpec scales with register and omits undamped upper-treble keys', () => {
   const bass = keyReleaseThumpSpec(28, 0.9, { voice: 'grand' });
   const mid = keyReleaseThumpSpec(64, 0.9, { voice: 'grand' });
@@ -564,4 +631,5 @@ test('player.js wires MechanicalNoiseBus into attack, release, pedal, and stop p
   assert.match(src, /mechanics\.triggerKeyOff\(/);
   assert.match(src, /mechanics\.triggerPedal\(/);
   assert.match(src, /mechanics\.reset\(/);
+
 });

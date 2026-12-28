@@ -555,6 +555,11 @@ export class I18nController {
           for (const id of ['grand', 'upright', 'studio']) {
             setText(soundSec.querySelector(`[data-sound-voice="${id}"]`), `sound.voice.${id}`);
           }
+          setText($('soundLidLabel'), 'sound.lidLabel');
+          setAria(soundSec.querySelector('.sound-lid-row'), 'sound.lidGroup');
+          for (const id of ['open', 'half', 'closed']) {
+            setText(soundSec.querySelector(`[data-sound-lid="${id}"]`), `sound.lid.${id}`);
+          }
           setText($('soundRoomLabel'), 'sound.roomLabel');
           setAria(soundSec.querySelector('.sound-room-grid'), 'sound.roomGroup');
           for (const id of ['dry', 'studio', 'hall', 'cathedral']) {

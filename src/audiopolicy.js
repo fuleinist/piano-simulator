@@ -274,10 +274,12 @@ export function halfPedalRelease(baseRelease, damperDepth = 0) {
  * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
  * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
  */
-export function panForMidi(midi, width = 0.32) {
+export function panForMidi(midi, width = 0.32, { monoBass = false } = {}) {
   const w = clamp(width, 0, 1);
-  const norm = (clamp(midi, MIDI_MIN, MIDI_MAX) - MIDI_MIN) / (MIDI_MAX - MIDI_MIN);
-  return (norm * 2 - 1) * w;
+  const clamped = clamp(midi, MIDI_MIN, MIDI_MAX);
+  const norm = (clamped - MIDI_MIN) / (MIDI_MAX - MIDI_MIN);
+  const bassScale = monoBass ? monoBassPanScale(clamped) : 1;
+  return (norm * 2 - 1) * w * bassScale;
 }
 
 /** Resolve a piano voice preset by id, falling back to Concert Grand. */
@@ -301,6 +303,7 @@ export function normaliseAudioSettings(raw) {
   return {
     voice: voicePresetFor(src.voice).id,
     room: roomPresetFor(src.room).id,
+    lid: soundboardImagingFor({ lid: src.lid }).lid,
     matchBackdrop: Boolean(src.matchBackdrop),
   };
 }
@@ -619,6 +622,22 @@ export class DamperTimeline {
   }
 }
 
+
+// ── Soundboard stereo imaging, mono-bass anchor & lid directivity (#165) ───
+
+export const LID_POSITIONS = Object.freeze(['open', 'half', 'closed']);
+export const DEFAULT_LID = 'open';
+
+export const SOUNDBOARD_IMAGING = Object.freeze({
+  monoBassCrossoverMidi: 48, // C3 — fundamentals below ~130 Hz pull toward center
+  monoBassMinScale: 0.28,
+  lids: Object.freeze({
+    open: Object.freeze({ id: 'open', panScale: 1.0, directivityCutoffMul: 1.0, highShelfDb: 0 }),
+    half: Object.freeze({ id: 'half', panScale: 0.84, directivityCutoffMul: 0.84, highShelfDb: -1.4 }),
+    closed: Object.freeze({ id: 'closed', panScale: 0.65, directivityCutoffMul: 0.66, highShelfDb: -3.2 }),
+  }),
+});
+
 // ── Procedural key-off, hammer-felt & pedal mechanical noise policy (#164) ──
 
 /** Voice-preset mechanical presence scaling and strict headroom ceilings. */
@@ -632,6 +651,38 @@ export const MECHANICAL_NOISE_CONFIG = Object.freeze({
     upright: 1.25,
   }),
 });
+
+/**
+ * Smooth mono-bass pan anchor multiplier in [0.28, 1.0].
+ * Low bass fundamentals (A0–C3) pull closer to stereo center to preserve
+ * headphone/speaker low-end weight, while mid and treble keep full stereo spread.
+ */
+export function monoBassPanScale(midi) {
+  const m = clamp(midi, MIDI_MIN, MIDI_MAX);
+  const crossover = SOUNDBOARD_IMAGING.monoBassCrossoverMidi;
+  const fullSpreadMidi = crossover + 6;
+  if (m >= fullSpreadMidi) return 1.0;
+  const t = clamp((m - MIDI_MIN) / (fullSpreadMidi - MIDI_MIN), 0, 1);
+  const smooth = t * t * (3 - 2 * t);
+  return SOUNDBOARD_IMAGING.monoBassMinScale + (1 - SOUNDBOARD_IMAGING.monoBassMinScale) * smooth;
+}
+
+/**
+ * Compute soundboard stereo width and lid-directivity spectral parameters for a
+ * given piano voice preset and grand-lid position (`'open' | 'half' | 'closed'`).
+ */
+export function soundboardImagingFor({ voice = DEFAULT_VOICE, lid = DEFAULT_LID } = {}) {
+  const preset = voicePresetFor(voice);
+  const lidSpec = (typeof lid === 'string' && SOUNDBOARD_IMAGING.lids[lid]) || SOUNDBOARD_IMAGING.lids[DEFAULT_LID];
+  return Object.freeze({
+    voice: preset.id,
+    lid: lidSpec.id,
+    panWidth: clamp(preset.panWidth * lidSpec.panScale, 0.2, 1.0),
+    directivityCutoffMul: lidSpec.directivityCutoffMul,
+    highShelfDb: lidSpec.highShelfDb,
+    monoBassCrossoverMidi: SOUNDBOARD_IMAGING.monoBassCrossoverMidi,
+  });
+}
 
 /**
  * Compute procedural key-off damper thump parameters for a released MIDI note.

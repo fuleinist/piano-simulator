@@ -17,6 +17,8 @@ import {
   AUDIO_STORAGE_KEY,
   DEFAULT_VOICE,
   DEFAULT_ROOM,
+  DEFAULT_LID,
+  soundboardImagingFor,
   normaliseAudioSettings,
   voicePresetFor,
   roomPresetFor,
@@ -49,6 +51,7 @@ export class Player {
     this.loop = false;
     this.voice = DEFAULT_VOICE;
     this.room = DEFAULT_ROOM;
+    this.lid = DEFAULT_LID;
     // The audio clock owns the time of the piece. A frame that arrives late, or
     // not at all, cannot slow it: the next reading takes the elapsed time from
     // the clock that the browser runs for the sound.
@@ -206,18 +209,28 @@ export class Player {
     return this.voice;
   }
 
+  /** Switch soundboard lid directivity (`'open' | 'half' | 'closed'`) smoothly. */
+  setLid(lidPosition) {
+    const imaging = soundboardImagingFor({ voice: this.voice, lid: lidPosition });
+    this.lid = imaging.lid;
+    this._applyVoicePreset(this.voice, 0.05);
+    return this.lid;
+  }
+
   _applyVoicePreset(voiceId, rampSeconds = 0.04) {
     const preset = voicePresetFor(voiceId);
+    const imaging = soundboardImagingFor({ voice: preset.id, lid: this.lid });
     const now = Tone.getContext().currentTime;
     if (this.eq) {
+      const highTarget = preset.eq.high + imaging.highShelfDb;
       if (rampSeconds > 0 && this.eq.low?.rampTo) {
         this.eq.low.rampTo(preset.eq.low, rampSeconds, now);
         this.eq.mid.rampTo(preset.eq.mid, rampSeconds, now);
-        this.eq.high.rampTo(preset.eq.high, rampSeconds, now);
+        this.eq.high.rampTo(highTarget, rampSeconds, now);
       } else {
         this.eq.low.value = preset.eq.low;
         this.eq.mid.value = preset.eq.mid;
-        this.eq.high.value = preset.eq.high;
+        this.eq.high.value = highTarget;
       }
     }
     if (this.compressor) {
@@ -225,10 +238,12 @@ export class Player {
       this.compressor.ratio.value = preset.compressor.ratio;
     }
     if (this.samplerBank) {
-      this.samplerBank.setPanWidth(preset.panWidth, rampSeconds);
+      this.samplerBank.setPanWidth(imaging.panWidth, rampSeconds);
     }
     if (this.toneFilter) {
-      const targetHz = toneCutoffHz({ soft: this.pedalState.down.soft, voice: preset.id });
+      const targetHz = Math.round(
+        toneCutoffHz({ soft: this.pedalState.down.soft, voice: preset.id }) * imaging.directivityCutoffMul,
+      );
       if (rampSeconds > 0) this.toneFilter.frequency.rampTo(targetHz, rampSeconds, now);
       else this.toneFilter.frequency.setValueAtTime(targetHz, now);
     }
@@ -266,6 +281,8 @@ export class Player {
     return {
       voice: this.voice,
       room: this.room,
+      lid: this.lid,
+      imaging: soundboardImagingFor({ voice: this.voice, lid: this.lid }),
       hydratedLayers: this.samplerBank ? [...this.samplerBank.hydratedLayers] : [],
     };
   }
