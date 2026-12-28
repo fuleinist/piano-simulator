@@ -36,6 +36,11 @@ import {
   damperResonanceGain,
   midiToFreq,
   sympatheticCoupling,
+  RESTRIKE_MASK_LEAD_S,
+  DEFAULT_SAMPLE_MANIFEST_URL,
+  restrikeMaskTime,
+  normaliseSampleManifest,
+  DamperTimeline,
 } from '../src/audiopolicy.js';
 import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
@@ -395,4 +400,66 @@ test('SympatheticResonanceBus resolves held keys and damper depth at the audio-c
   assert.ok(bus2.noteOn(60, 0.8, 9.5) > 0, 'held key couples a later attack');
   bus2.noteOff(72, 10.0);
   assert.equal(bus2.noteOn(60, 0.8, 10.5), 0, 'released key no longer couples');
+});
+
+test('restrikeMaskTime leads lookahead re-strikes and clamps live strikes to now', () => {
+  assert.equal(restrikeMaskTime(10.0, 8.0), 10.0 - RESTRIKE_MASK_LEAD_S);
+  assert.equal(restrikeMaskTime(5.0, 5.0), 5.0);
+  assert.equal(restrikeMaskTime(4.999, 5.0), 5.0);
+  assert.equal(restrikeMaskTime(Number.NaN, 2.5), 2.5);
+});
+
+test('normaliseSampleManifest validates known velocity layers and rejects empty manifests', () => {
+  assert.equal(DEFAULT_SAMPLE_MANIFEST_URL, '/samples/piano/manifest.json');
+  assert.equal(normaliseSampleManifest(null), null);
+  assert.equal(normaliseSampleManifest({ layers: {} }), null);
+  assert.equal(normaliseSampleManifest({ layers: { unknown: { baseUrl: '/x' } } }), null);
+
+  const norm = normaliseSampleManifest({
+    layers: {
+      pp: { baseUrl: 'https://cdn.example/v3', ext: '.ogg' },
+      ff: { baseUrl: 'https://cdn.example/v15' },
+      bogus: { baseUrl: 'https://cdn.example/bogus' },
+      mp: { baseUrl: '   ' },
+    },
+  });
+  assert.deepEqual(norm, {
+    layers: {
+      pp: { baseUrl: 'https://cdn.example/v3', ext: 'ogg' },
+      ff: { baseUrl: 'https://cdn.example/v15', ext: 'mp3' },
+    },
+  });
+});
+
+test('DamperTimeline delays half-pedal updates until their audio-clock time and cancels cleanly', () => {
+  const timeline = new DamperTimeline();
+  timeline.schedule(1.8, 0.85);
+  timeline.schedule(1.2, 0.45);
+  timeline.schedule(2.4, 0.0);
+
+  assert.equal(timeline.size, 3);
+  assert.equal(timeline.flush(1.0), null, 'future pedal transition must not fire early');
+  assert.equal(timeline.flush(1.2), 0.45);
+  assert.equal(timeline.size, 2);
+
+  // Flushing past multiple events coalesces to the latest due depth.
+  assert.equal(timeline.flush(2.5), 0.0);
+  assert.equal(timeline.size, 0);
+
+  // Cancellation on pause / seek drops pending future transitions.
+  timeline.schedule(5.0, 1.0);
+  timeline.clear();
+  assert.equal(timeline.size, 0);
+  assert.equal(timeline.flush(10.0), null);
+});
+
+test('player schedules damper depth via DamperTimeline and SamplerBank self-masks re-strikes', async () => {
+  const fs = await import('node:fs');
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  const bankSrc = fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8');
+
+  assert.match(playerSrc, /_damperTimeline\.schedule\(/, 'Player._pedal should schedule damper depth on the audio clock');
+  assert.match(playerSrc, /_flushDamperTimeline\(/, 'Player should flush due damper transitions');
+  assert.match(playerSrc, /hydrateFromManifestUrl\(/, 'Player should trigger non-blocking progressive layer hydration');
+  assert.match(bankSrc, /restrikeMaskTime\(/, 'SamplerBank should self-mask prior active layers on rapid re-strikes');
 });

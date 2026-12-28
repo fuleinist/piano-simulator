@@ -415,7 +415,6 @@ export function generateHallIRSamples({
   return { left, right, length, sampleRate: sr };
 }
 
-
 // ── Sympathetic & damper-down string resonance policy (#156) ────────────────
 
 /** Maximum concurrent sympathetic modal resonators to keep CPU flat on dense passages. */
@@ -516,4 +515,106 @@ export function sympatheticCoupling(
   targets.sort((a, b) => b.gain - a.gain);
   if (targets.length > cap) targets.length = cap;
   return targets;
+}
+
+/** Lead time (seconds) before a same-pitch re-strike to damp the prior voice (self-masking). */
+export const RESTRIKE_MASK_LEAD_S = 0.004;
+
+/** Default relative URL for optional progressive multi-velocity Salamander sample manifests. */
+export const DEFAULT_SAMPLE_MANIFEST_URL = '/samples/piano/manifest.json';
+
+/**
+ * Compute the Web Audio clock timestamp at which a prior sounding voice on the
+ * same MIDI pitch should begin damping before a re-strike at `attackTime`.
+ * Clamps safely to `now` so live-keyboard attacks never schedule in the past.
+ */
+export function restrikeMaskTime(attackTime, now = 0) {
+  const safeNow = Number.isFinite(now) ? Math.max(0, now) : 0;
+  const safeAttack = Number.isFinite(attackTime) ? Math.max(safeNow, attackTime) : safeNow;
+  return Math.max(safeNow, safeAttack - RESTRIKE_MASK_LEAD_S);
+}
+
+const VALID_LAYER_IDS = new Set(VELOCITY_LAYERS.map((l) => l.id));
+
+/**
+ * Validate and normalise an optional progressive multi-velocity sample manifest.
+ * Returns `{ layers }` containing only known velocity layer IDs with non-empty
+ * `baseUrl` strings, or `null` when no valid layers are present.
+ */
+export function normaliseSampleManifest(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.layers || typeof raw.layers !== 'object') {
+    return null;
+  }
+  const layers = {};
+  let count = 0;
+  for (const [id, spec] of Object.entries(raw.layers)) {
+    if (!VALID_LAYER_IDS.has(id) || !spec || typeof spec !== 'object') continue;
+    const baseUrl = typeof spec.baseUrl === 'string' ? spec.baseUrl.trim() : '';
+    if (!baseUrl) continue;
+    const ext = typeof spec.ext === 'string' && spec.ext.trim() ? spec.ext.trim().replace(/^\./, '') : 'mp3';
+    layers[id] = { baseUrl, ext };
+    count += 1;
+  }
+  return count > 0 ? { layers } : null;
+}
+
+/**
+ * Lightweight, pure audio-clock queue for continuous CC64 half-pedal damper
+ * depth transitions. Decouples lookahead scheduling (`LOOKAHEAD_S`) from
+ * `SamplerBank.setDamperDepth()` so pedal changes land on-beat and cancel
+ * cleanly on pause, seek, or tempo changes without `setTimeout` churn.
+ */
+export class DamperTimeline {
+  constructor() {
+    this._queue = [];
+    this._head = 0;
+  }
+
+  /** Number of pending scheduled damper transitions. */
+  get size() {
+    return this._queue.length - this._head;
+  }
+
+  /** Schedule a damper depth (`0..1`) to take effect at audio clock time `at`. */
+  schedule(at, depth) {
+    if (!Number.isFinite(at)) return;
+    const clampedDepth = clamp(Number.isFinite(depth) ? depth : 0, 0, 1);
+    const entry = { at, depth: clampedDepth };
+    // Fast path: chronological append (normal lookahead pump).
+    if (this._head < this._queue.length && this._queue[this._queue.length - 1].at > at) {
+      let idx = this._queue.length;
+      while (idx > this._head && this._queue[idx - 1].at > at) idx -= 1;
+      this._queue.splice(idx, 0, entry);
+      return;
+    }
+    this._queue.push(entry);
+  }
+
+  /**
+   * Consume every transition whose scheduled time `<= now` and return the
+   * latest due damper depth, or `null` when nothing is due yet.
+   */
+  flush(now) {
+    if (!Number.isFinite(now)) return null;
+    let latest = null;
+    while (this._head < this._queue.length && this._queue[this._head].at <= now) {
+      latest = this._queue[this._head].depth;
+      this._head += 1;
+    }
+    if (this._head > 0 && (this._head === this._queue.length || this._head >= 64)) {
+      if (this._head === this._queue.length) {
+        this._queue.length = 0;
+      } else {
+        this._queue.splice(0, this._head);
+      }
+      this._head = 0;
+    }
+    return latest;
+  }
+
+  /** Cancel all pending transitions (used on pause, seek, speed change, stop). */
+  clear() {
+    this._queue.length = 0;
+    this._head = 0;
+  }
 }
