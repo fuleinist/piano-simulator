@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PerspectiveCamera, Scene } from 'three/webgpu';
 import { BLOOM_RESOLUTION_SCALES, PostFx } from '../src/postfx.js';
+import { GTAO_TIER_CONFIG, resolvePostFxPolicy } from '../src/postfxpolicy.js';
 import { createWorld } from '../src/backdrops/index.js';
 import { createUniforms } from '../src/backdropcommon.js';
 
@@ -168,4 +169,77 @@ test('bright backdrop world elements register selective MRT bloomEmissive output
     assert.ok(emissiveMeshes.length > 0, `${id} registers at least one bloomEmissive MRT material`);
     world.dispose();
   }
+});
+
+
+test('resolvePostFxPolicy enables tiered GTAO + bloom on WebGPU Tier 0/1 and keeps Tier 2 / WebGL 2 direct', () => {
+  const t0 = resolvePostFxPolicy({ backend: 'webgpu', tier: 0, search: '' });
+  assert.equal(t0.gtao, true);
+  assert.equal(t0.bloom, true);
+  assert.equal(t0.gtaoConfig.resolutionScale, GTAO_TIER_CONFIG[0].resolutionScale);
+
+  const t1 = resolvePostFxPolicy({ backend: 'webgpu', tier: 1, search: '' });
+  assert.equal(t1.gtao, true);
+  assert.equal(t1.bloom, true);
+  assert.ok(t1.gtaoConfig.resolutionScale < t0.gtaoConfig.resolutionScale);
+
+  const t2 = resolvePostFxPolicy({ backend: 'webgpu', tier: 2, search: '' });
+  assert.equal(t2.gtao, false);
+  assert.equal(t2.bloom, false);
+
+  const gl = resolvePostFxPolicy({ backend: 'webgl2', tier: 0, search: '' });
+  assert.equal(gl.gtao, false);
+  assert.equal(gl.bloom, false);
+
+  const off = resolvePostFxPolicy({ backend: 'webgpu', tier: 0, search: '?postfx=0' });
+  assert.equal(off.gtao, false);
+  assert.equal(off.bloom, false);
+
+  const noGtao = resolvePostFxPolicy({ backend: 'webgpu', tier: 0, search: '?gtao=0' });
+  assert.equal(noGtao.gtao, false);
+  assert.equal(noGtao.bloom, true);
+});
+
+test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () => {
+  const renderer = makeFakeRenderer();
+  let gtaoDisposed = false;
+  let capturedOutput = null;
+  class FakePipeline {
+    constructor(r) { this.renderer = r; this.outputNode = null; }
+    render() { capturedOutput = this.outputNode; }
+    dispose() {}
+  }
+  const gtaoCalls = [];
+  const fakeGtao = (depth, normal, camera) => {
+    gtaoCalls.push({ depth, normal, camera });
+    return {
+      radius: { value: 0 },
+      thickness: { value: 0 },
+      samples: { value: 0 },
+      distanceExponent: { value: 0 },
+      scale: { value: 0 },
+      resolutionScale: 1,
+      getTextureNode() { return depth; },
+      dispose() { gtaoDisposed = true; },
+    };
+  };
+
+  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, gtaoFn: fakeGtao });
+  postfx.applyDefaults('');
+  assert.equal(postfx.enabled, true);
+  assert.equal(postfx.metrics().gtaoEnabled, true);
+
+  const scene = new Scene();
+  const camera = new PerspectiveCamera();
+  postfx.render(scene, camera);
+
+  assert.equal(gtaoCalls.length, 1, 'builds GTAONode pass with depth, normalView, and camera');
+  assert.ok(capturedOutput && capturedOutput.isNode, 'outputNode composites AO + bloom');
+  assert.equal(postfx._gtaoPass.resolutionScale, GTAO_TIER_CONFIG[0].resolutionScale, 'GTAONode resolutionScale property receives the half-res tier value');
+  postfx.setTier(1);
+  assert.equal(postfx._gtaoPass.resolutionScale, GTAO_TIER_CONFIG[1].resolutionScale, 'tier change updates the GTAONode resolutionScale property');
+
+  postfx.disable('gtao');
+  assert.equal(gtaoDisposed, true, 'disabling gtao disposes GTAONode pass');
+  postfx.dispose();
 });
