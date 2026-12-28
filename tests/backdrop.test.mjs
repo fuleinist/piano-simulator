@@ -7,6 +7,7 @@ import {
   FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, PLATE_DROP, cameraFar, plateSize,
   WIND, CLOUD_DRIFT, CLOUD_SCALE, cloudDrift, STARS_PERIOD_S, starsSpinRate, SKY_HORIZON, skyShare,
   MAX_BUDGET, WORLD_BUDGETS, budgetFor, fitsBudget, environmentProbeSpec,
+  PRESET_SHADOW_FRUSTUMS, shadowFrustumForPreset,
 } from '../src/backdroppolicy.js';
 import { worldFor } from '../src/backdrops/index.js';
 import { Backdrop } from '../src/backdrop.js';
@@ -609,4 +610,31 @@ test('scene.js caches dynamic backdrop PMREM probes and disposes render targets 
   assert.match(sceneSrc, /this\._envCache/, 'Scene should cache PMREM probes per backdrop');
   assert.match(sceneSrc, /this\._applyEnvironment\(/, 'Scene should swap scene.environment on backdrop change');
   assert.match(sceneSrc, /disposeEnvironments\s*\(/, 'Scene should expose PMREM render-target disposal');
+});
+
+test('shadowFrustumForPreset tightens bounds for close and top presets while keeping full case coverage in wide views', () => {
+  const area = (f) => (f.right - f.left) * (f.top - f.bottom);
+  const close = shadowFrustumForPreset('close');
+  const top = shadowFrustumForPreset('top');
+  const perform = shadowFrustumForPreset('perform');
+  const front = shadowFrustumForPreset('front');
+  const side = shadowFrustumForPreset('side');
+
+  assert.ok(area(close) < area(top), 'close preset tightens frustum over top view');
+  assert.ok(area(top) < area(perform), 'top preset tightens frustum over wide stage views');
+  assert.equal(area(perform), area(front));
+  assert.equal(area(perform), area(side));
+  assert.deepEqual(shadowFrustumForPreset('unknown'), PRESET_SHADOW_FRUSTUMS.top);
+
+  for (const [name, f] of Object.entries(PRESET_SHADOW_FRUSTUMS)) {
+    assert.ok(f.left < f.right && f.bottom < f.top && f.near > 0 && f.far > f.near, `${name} frustum bounds valid`);
+    assert.ok(f.bias < 0 && f.normalBias > 0 && f.radius > 0, `${name} shadow bias/radius valid`);
+  }
+});
+
+test('scene.js applies adaptive shadow frustums on light init and camera preset switches', () => {
+  const sceneSrc = readFileSync(new URL('../src/scene.js', import.meta.url), 'utf8');
+  assert.match(sceneSrc, /shadowFrustumForPreset\(/, 'Scene imports and uses shadowFrustumForPreset');
+  assert.match(sceneSrc, /_applyShadowFrustum\(/, 'Scene applies shadow frustum updates');
+  assert.match(sceneSrc, /updateProjectionMatrix\(\)/, 'Scene updates directional shadow camera projection matrix');
 });
