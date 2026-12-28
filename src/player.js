@@ -8,6 +8,7 @@ import { MusicClock } from './clock.js';
 import { NoteSchedule } from './schedule.js';
 import { clampSpeed } from './speed.js';
 import { SamplerBank } from './samplerbank.js';
+import { SympatheticResonanceBus } from './resonance.js';
 import {
   MASTERING_CHAIN,
   REVERB_CONFIG,
@@ -160,6 +161,17 @@ export class Player {
       this.reverbPreDelay = new Tone.Delay(preset.preDelay).connect(this.verb);
       this.toneFilter.connect(this.reverbPreDelay);
       this.toneFilter.connect(this.hpf);
+      try {
+        const rawCtx = Tone.getContext().rawContext;
+        this.resonance = new SympatheticResonanceBus({ context: rawCtx, voice: this.voice });
+        if (this.resonance.active && this.resonance.input && this.resonance.output) {
+          Tone.connect(this.toneFilter, this.resonance.input);
+          Tone.connect(this.resonance.output, this.reverbPreDelay);
+          Tone.connect(this.resonance.output, this.hpf);
+        }
+      } catch {
+        this.resonance = null;
+      }
       this._usesConvolver = true;
     } catch {
       this._usesConvolver = false;
@@ -176,6 +188,7 @@ export class Player {
   setVoice(voiceId) {
     const preset = voicePresetFor(voiceId);
     this.voice = preset.id;
+    if (this.resonance) this.resonance.setVoice(this.voice);
     this._applyVoicePreset(preset.id, 0.04);
     return this.voice;
   }
@@ -305,6 +318,7 @@ export class Player {
     this._damperTimeline.clear();
     this._syncToneFilterNow(this.pedalState.down.soft);
     if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    if (this.resonance) this.resonance.setDamperDepth(this.pedalState.damperDepth(), Tone.getContext().currentTime);
     this._emit();
     this.pump();
   }
@@ -330,6 +344,7 @@ export class Player {
     this.pedalState.reset(this.time);
     this._syncToneFilterNow(this.pedalState.down.soft);
     if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    if (this.resonance) this.resonance.setDamperDepth(this.pedalState.damperDepth(), Tone.getContext().currentTime);
     this.hands.seek(this.time);
     this._emit();
   }
@@ -402,12 +417,15 @@ export class Player {
 
   _attack(midi, time, velocity) {
     if (!this.ready || !this.samplerBank) return;
-    this.samplerBank.triggerAttack(midi, this.clock.clockFor(time), velocity);
+    const at = this.clock.clockFor(time);
+    this.samplerBank.triggerAttack(midi, at, velocity);
+    if (this.resonance) this.resonance.noteOn(midi, velocity, at);
   }
 
   _release(midi, time) {
     if (!this.ready || !this.samplerBank) return;
     this.samplerBank.triggerRelease(midi, this.clock.clockFor(time));
+    if (this.resonance) this.resonance.noteOff(midi, this.clock.clockFor(time));
   }
 
   _pedal(name, down, time, depth = down ? 1 : 0) {
@@ -425,6 +443,7 @@ export class Player {
       const at = Math.max(now, this.clock.clockFor(time));
       this._damperTimeline.schedule(at, depth);
       this._flushDamperTimeline(now);
+      if (this.resonance) this.resonance.setDamperDepth(depth, at);
     }
   }
 
@@ -448,6 +467,7 @@ export class Player {
     if (!this.ready || !this.samplerBank) return;
     this.samplerBank.setDamperDepth(0);
     this.samplerBank.releaseAll(Tone.getContext().currentTime);
+    if (this.resonance) this.resonance.reset();
   }
 
   /** Press the keys that the frame now reaches. The sound is already scheduled. */

@@ -31,12 +31,18 @@ import {
   normaliseAudioSettings,
   toneCutoffHz,
   generateHallIRSamples,
+  MAX_SYMPATHETIC_VOICES,
+  RESONANCE_VOICE_DEPTH,
+  damperResonanceGain,
+  midiToFreq,
+  sympatheticCoupling,
   RESTRIKE_MASK_LEAD_S,
   DEFAULT_SAMPLE_MANIFEST_URL,
   restrikeMaskTime,
   normaliseSampleManifest,
   DamperTimeline,
 } from '../src/audiopolicy.js';
+import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
 
 test('mapVelocity follows a convex curve with wide pianissimo range and exact endpoints', () => {
@@ -298,6 +304,102 @@ test('NoteSchedule forwards continuous damper depth transitions to sink.pedal an
   assert.equal(pedalEventsOut[0].depth, 0.45);
   assert.equal(pedalEventsOut[1].depth, 0.9);
   assert.equal(pedalEventsOut[2].depth, 0);
+});
+
+
+test('sympathetic resonance: damperResonanceGain scales smoothly by depth and voice preset', () => {
+  assert.equal(damperResonanceGain(0, 'grand'), 0);
+  assert.equal(damperResonanceGain(0.01, 'grand'), 0);
+  const gHalf = damperResonanceGain(0.5, 'grand');
+  const gFull = damperResonanceGain(1.0, 'grand');
+  assert.ok(gHalf > 0 && gHalf < gFull, 'monotonic bloom with damper depth');
+  assert.ok(gFull <= 0.22, 'capped safely below limiter headroom');
+  assert.ok(
+    damperResonanceGain(1, 'grand') > damperResonanceGain(1, 'studio') &&
+    damperResonanceGain(1, 'studio') > damperResonanceGain(1, 'upright'),
+    'voice depth ranking: grand > studio > upright',
+  );
+  assert.ok(RESONANCE_VOICE_DEPTH.grand === 1.0);
+  assert.ok(Math.abs(midiToFreq(69) - 440) < 1e-9);
+});
+
+test('sympatheticCoupling excites harmonic partials when damper is down or keys are silently held', () => {
+  // With damper lifted and no held keys, mid-register C4 (60) excites no damped partials.
+  const dry = sympatheticCoupling(60, [], 0, { voice: 'grand', velocity: 0.8 });
+  assert.equal(dry.length, 0, 'no sympathetic targets when dampers are down and no keys held');
+
+  // Silently holding C5 (72) and G5 (79) excites those exact strings even at damper=0.
+  const silentChord = sympatheticCoupling(60, [72, 79], 0, { voice: 'grand', velocity: 0.8 });
+  assert.deepEqual(silentChord.map((t) => t.midi), [72, 79]);
+  assert.ok(silentChord[0].gain > silentChord[1].gain, 'octave couples stronger than 12th');
+
+  // Full damper pedal excites bounded harmonic targets sorted by gain.
+  const pedaled = sympatheticCoupling(60, [], 1.0, { voice: 'grand', velocity: 0.9, maxVoices: 4 });
+  assert.equal(pedaled.length, 4, 'respects maxVoices voice budget');
+  for (let i = 1; i < pedaled.length; i++) {
+    assert.ok(pedaled[i - 1].gain >= pedaled[i].gain, 'sorted by descending gain');
+  }
+  assert.ok(MAX_SYMPATHETIC_VOICES >= 8);
+});
+
+test('SympatheticResonanceBus degrades cleanly without Web Audio and handles mock AudioContext lifecycle', () => {
+  const headless = new SympatheticResonanceBus({ context: null });
+  assert.equal(headless.active, false);
+  assert.equal(headless.noteOn(60, 0.8, 0), 0);
+  assert.doesNotThrow(() => {
+    headless.setDamperDepth(1, 0);
+    headless.noteOff(60);
+    headless.reset();
+    headless.dispose();
+  });
+
+  // Minimal AudioContext mock verifying zero-throw excitation & teardown.
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+  });
+  const mockCtx = {
+    currentTime: 1.0,
+    createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: 'bandpass', frequency: makeParam(), Q: makeParam(), connect() {}, disconnect() {} }),
+  };
+  const bus = new SympatheticResonanceBus({ context: mockCtx, maxVoices: 6 });
+  assert.equal(bus.active, true);
+  bus.setDamperDepth(1.0, 1.0);
+  assert.ok(bus.noteOn(60, 0.85, 1.0) > 0, 'excites modal resonators when damper is down');
+  bus.reset();
+  bus.dispose();
+  assert.equal(bus.active, false);
+});
+
+test('SympatheticResonanceBus resolves held keys and damper depth at the audio-clock time', () => {
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+  });
+  const mockCtx = {
+    currentTime: 0,
+    createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: 'bandpass', frequency: makeParam(), Q: makeParam(), connect() {}, disconnect() {} }),
+  };
+  const bus = new SympatheticResonanceBus({ context: mockCtx, voice: 'grand' });
+
+  // Damper down is scheduled 5 s ahead: an attack at 1 s must not see it.
+  bus.setDamperDepth(1, 5.0);
+  assert.equal(bus.noteOn(60, 0.8, 1.0), 0, 'future damper-down must not excite an earlier attack');
+  assert.ok(bus.noteOn(60, 0.8, 6.0) > 0, 'attack after the damper time couples');
+
+  // A key scheduled at 9 s is not held for an attack at 8 s, but is at 9.5 s.
+  const bus2 = new SympatheticResonanceBus({ context: mockCtx, voice: 'grand' });
+  bus2.noteOn(72, 0.8, 9.0);
+  assert.equal(bus2.noteOn(60, 0.8, 8.0), 0, 'future held key must not couple an earlier attack');
+  assert.ok(bus2.noteOn(60, 0.8, 9.5) > 0, 'held key couples a later attack');
+  bus2.noteOff(72, 10.0);
+  assert.equal(bus2.noteOn(60, 0.8, 10.5), 0, 'released key no longer couples');
 });
 
 test('restrikeMaskTime leads lookahead re-strikes and clamps live strikes to now', () => {
