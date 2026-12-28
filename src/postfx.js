@@ -3,6 +3,7 @@ import { builtinAOContext, clearcoat, float, metalness, mrt, normalView, output,
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { reflectionConfigForTier } from './reflectionpolicy.js';
 import {
   BLOOM_RESOLUTION_SCALES,
@@ -14,11 +15,13 @@ import {
 // Tiered RenderPipeline wrapper around three.js r187 supporting:
 //   - Selective MRT bloom (`'bloom'`) over `backdrop.planeScene`
 //   - Half-resolution WebGPU MRT contact ambient occlusion (`'gtao'`) via `GTAONode`
+//   - Lacquer-masked screen-space reflections (`'ssr'`) via `SSRNode`
+//   - Post-process anti-aliasing (`'smaa'`) via `SMAANode`
 //
 // Direct instantiation (`new PostFx(renderer)`) starts with `enabled = false`
 // (zero overhead direct `renderer.render(scene, camera)`). `main.js` calls
 // `applyDefaults(window.location.search)` to promote tiered WebGPU Tier 0/1
-// devices onto GTAO + selective bloom by default while keeping Tier 2 and
+// devices onto GTAO + selective bloom + SMAA by default while keeping Tier 2 and
 // WebGL 2 on the zero-overhead direct render path.
 //
 // If the pipeline cannot build or run on the current backend, logs one warning,
@@ -39,15 +42,16 @@ function rendererBackend(renderer) {
 }
 
 export class PostFx {
-  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao, ssrFn = ssr } = {}) {
+  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao, ssrFn = ssr, smaaFn = smaa } = {}) {
     this.renderer = renderer;
     this._PipelineClass = PipelineClass;
     this._bloomFn = bloomFn;
     this._gtaoFn = gtaoFn;
     this._ssrFn = ssrFn;
+    this._smaaFn = smaaFn;
     this._backdrop = null;
     this._enabled = false;
-    this._effects = { bloom: false, gtao: false, ssr: false };
+    this._effects = { bloom: false, gtao: false, ssr: false, smaa: false };
     this._failed = false;
     this._warned = false;
     this._tier = 0;
@@ -59,6 +63,7 @@ export class PostFx {
     this._bloomPass = null;
     this._gtaoPass = null;
     this._ssrPass = null;
+    this._smaaPass = null;
     this._scene = null;
     this._camera = null;
     this._cachedWorld = null;
@@ -109,16 +114,17 @@ export class PostFx {
       this._effects.bloom = false;
       this._effects.gtao = false;
       this._effects.ssr = false;
+      this._effects.smaa = false;
       this._teardown();
-    } else if (!this._effects.bloom && !this._effects.gtao && !this._effects.ssr) {
+    } else if (!this._effects.bloom && !this._effects.gtao && !this._effects.ssr && !this._effects.smaa) {
       this._effects.bloom = true;
     }
     return this._enabled;
   }
 
-  /** Enable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). Stays off if backend failed. */
+  /** Enable a named effect (`'bloom'`, `'gtao'`, `'ssr'` or `'smaa'`). Stays off if backend failed. */
   enable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr' && effect !== 'smaa') return this._enabled;
     if (this._failed) return false;
     const changed = !this._effects[effect];
     this._effects[effect] = true;
@@ -127,17 +133,17 @@ export class PostFx {
     return this._enabled;
   }
 
-  /** Disable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). */
+  /** Disable a named effect (`'bloom'`, `'gtao'`, `'ssr'` or `'smaa'`). */
   disable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr' && effect !== 'smaa') return this._enabled;
     const changed = this._effects[effect];
     this._effects[effect] = false;
-    this._enabled = this._effects.bloom || this._effects.gtao || this._effects.ssr;
+    this._enabled = this._effects.bloom || this._effects.gtao || this._effects.ssr || this._effects.smaa;
     if (changed) this._teardown();
     return this._enabled;
   }
 
-  /** Apply tiered WebGPU defaults and URL query overrides (`?postfx=0`, `?gtao=0`, `?bloom=1`). */
+  /** Apply tiered WebGPU defaults and URL query overrides (`?postfx=0`, `?gtao=0`, `?bloom=1`, `?aa=0`). */
   applyDefaults(search = '') {
     if (this._failed) return false;
     const policy = resolvePostFxPolicy({
@@ -147,10 +153,12 @@ export class PostFx {
     });
     const prevBloom = this._effects.bloom;
     const prevGtao = this._effects.gtao;
+    const prevSmaa = this._effects.smaa;
     this._effects.bloom = policy.bloom;
     this._effects.gtao = policy.gtao;
-    this._enabled = policy.bloom || policy.gtao || this._effects.ssr;
-    if (prevBloom !== this._effects.bloom || prevGtao !== this._effects.gtao) {
+    this._effects.smaa = policy.smaa;
+    this._enabled = policy.bloom || policy.gtao || policy.smaa || this._effects.ssr;
+    if (prevBloom !== this._effects.bloom || prevGtao !== this._effects.gtao || prevSmaa !== this._effects.smaa) {
       this._teardown();
     }
     return this._enabled;
@@ -279,6 +287,12 @@ export class PostFx {
       composite = composite.add(bloomPass);
     }
 
+    let smaaPass = null;
+    if (this._effects.smaa && rendererBackend(this.renderer) === 'webgpu') {
+      smaaPass = this._smaaFn(composite);
+      if (smaaPass) composite = smaaPass;
+    }
+
     const pipeline = new this._PipelineClass(this.renderer);
     pipeline.outputNode = composite;
 
@@ -289,6 +303,7 @@ export class PostFx {
     this._bloomPass = bloomPass;
     this._gtaoPass = gtaoPass;
     this._ssrPass = ssrPass;
+    this._smaaPass = smaaPass;
     this._pipeline = pipeline;
     return pipeline;
   }
@@ -321,6 +336,7 @@ export class PostFx {
     this._effects.bloom = false;
     this._effects.gtao = false;
     this._effects.ssr = false;
+    this._effects.smaa = false;
     this._failed = true;
     this._teardown();
   }
@@ -374,6 +390,7 @@ export class PostFx {
       gtaoScale: this._gtaoScale,
       gtaoEnabled: this._effects.gtao,
       ssrEnabled: this._effects.ssr,
+      smaaEnabled: this._effects.smaa,
       bloomEnabled: this._effects.bloom,
       cachedMrtMaterials: this._cachedMrtMats.length,
     };
@@ -396,6 +413,10 @@ export class PostFx {
       if (typeof this._ssrPass.dispose === 'function') this._ssrPass.dispose();
       this._ssrPass = null;
     }
+    if (this._smaaPass) {
+      if (typeof this._smaaPass.dispose === 'function') this._smaaPass.dispose();
+      this._smaaPass = null;
+    }
     if (this._emissivePass) {
       if (typeof this._emissivePass.dispose === 'function') this._emissivePass.dispose();
       this._emissivePass = null;
@@ -416,6 +437,7 @@ export class PostFx {
     this._effects.bloom = false;
     this._effects.gtao = false;
     this._effects.ssr = false;
+    this._effects.smaa = false;
     this._teardown();
   }
 }

@@ -7,7 +7,7 @@ import { FRAMES, frameSize, fitBox } from './frames.js';
 import { VIEW_LIFT, fitScale, nextFit } from './framing.js';
 import { Backdrop } from './backdrop.js';
 import { MidiBus } from './midibus.js';
-import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize, environmentProbeSpec } from './backdroppolicy.js';
+import { FOG_NEAR, FOG_FAR, FOG_REFERENCE, MAX_DISTANCE, PLATE_Y, cameraFar, plateSize, environmentProbeSpec, shadowFrustumForPreset } from './backdroppolicy.js';
 import { createRenderer } from './renderer.js';
 import { PostFx } from './postfx.js';
 import { KEYBOARD_SHADOW_FRUSTUM } from './handmaterialpolicy.js';
@@ -304,6 +304,24 @@ export class Scene {
     this.scene.add(treble);
 
     this._stageLights = { hemi, key, rim, warm, treble };
+    this._applyShadowFrustum('top');
+  }
+
+  _applyShadowFrustum(presetName) {
+    const key = this._stageLights && this._stageLights.key;
+    if (!key || !key.shadow || !key.shadow.camera) return;
+    const spec = shadowFrustumForPreset(presetName);
+    const c = key.shadow.camera;
+    c.left = spec.left;
+    c.right = spec.right;
+    c.top = spec.top;
+    c.bottom = spec.bottom;
+    c.near = spec.near;
+    c.far = spec.far;
+    c.updateProjectionMatrix();
+    key.shadow.bias = spec.bias;
+    key.shadow.normalBias = spec.normalBias;
+    key.shadow.radius = spec.radius;
   }
 
   _floor() {
@@ -330,6 +348,7 @@ export class Scene {
 
   setPreset(name, instant = false) {
     const key = PRESETS[name] ? name : 'top';
+    this._applyShadowFrustum(key);
     const p = PRESETS[key];
     this._base.pos.set(...p.pos);
     this._base.target.set(...p.target);

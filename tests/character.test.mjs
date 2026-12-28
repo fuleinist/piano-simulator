@@ -2,7 +2,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CharacterManager } from '../src/character.js';
-import { VRM_SAMPLES_CDN_BASE, VRM_SAMPLES_RAW_BASE } from '../src/characterpolicy.js';
+import {
+  VRM_SAMPLES_CDN_BASE,
+  VRM_SAMPLES_RAW_BASE,
+  FLOOR_Y,
+  BENCH_TOP_Y,
+  SEATED_PELVIS_Z,
+  PEDAL_Z,
+  PEDAL_X,
+} from '../src/characterpolicy.js';
 import { CHARACTER_MESSAGES, characterText } from '../src/characterui.js';
 
 function makeMockScene() {
@@ -191,7 +199,6 @@ describe('characterui 6-language i18n parity', () => {
 
 import * as THREE from 'three';
 import { CharacterRig } from '../src/characterrig.js';
-import { SEATED_PELVIS_Z, PEDAL_Z } from '../src/characterpolicy.js';
 
 function buildSyntheticVrmGltf(format) {
   // VRM 0.x: faces -Z, left is -X, right is +X.
@@ -259,41 +266,71 @@ function buildSyntheticVrmGltf(format) {
   };
 }
 
-describe('CharacterRig facing yaw and seated leg orientation', () => {
+describe('CharacterRig facing yaw, bench seating, floor clearance, and pedal IK', () => {
   for (const format of ['vrm0', 'vrm1']) {
-    it(`faces the keyboard (-Z) with feet forward near pedals for ${format}`, () => {
+    it(`seats hips on bench, keeps feet above FLOOR_Y, and presses grand pedals for ${format}`, () => {
       const gltf = buildSyntheticVrmGltf(format);
       const rig = new CharacterRig(gltf, { preset: { id: format, defaultHeightM: 1.62 }, pianoModel: 'grand' });
-      rig.update(0.016, {
-        pedals: { unaCorda: 0, sostenuto: 0, damper: 0 },
-        preset: 'perform',
-      });
+      for (let i = 0; i < 40; i++) {
+        rig.update(0.016, {
+          pedals: { unaCorda: 0, sostenuto: 0, damper: 0 },
+          preset: 'perform',
+        });
+      }
       rig.root.updateMatrixWorld(true);
 
       const expectedYaw = format === 'vrm0' ? 0 : Math.PI;
       assert.equal(rig.avatarPivot.rotation.y, expectedYaw);
 
+      const lHip = new THREE.Vector3();
       const lFoot = new THREE.Vector3();
       const lToes = new THREE.Vector3();
       const rFoot = new THREE.Vector3();
-      const rToes = new THREE.Vector3();
+      const rToesRest = new THREE.Vector3();
+      rig.bones.leftUpperLeg.getWorldPosition(lHip);
       rig.bones.leftFoot.getWorldPosition(lFoot);
       rig.bones.leftToes.getWorldPosition(lToes);
       rig.bones.rightFoot.getWorldPosition(rFoot);
-      rig.bones.rightToes.getWorldPosition(rToes);
+      rig.bones.rightToes.getWorldPosition(rToesRest);
 
-      // Feet must be in front of the bench toward the pedals (not behind at z > 30).
-      assert.ok(lFoot.z < SEATED_PELVIS_Z - 10, `${format} leftFoot.z=${lFoot.z} should be forward of pelvis`);
-      assert.ok(rFoot.z < SEATED_PELVIS_Z - 10, `${format} rightFoot.z=${rFoot.z} should be forward of pelvis`);
-      assert.ok(Math.abs(lFoot.z - PEDAL_Z) < 6, `${format} leftFoot.z=${lFoot.z} should land near PEDAL_Z=${PEDAL_Z}`);
+      // Hip socket must sit cleanly above BENCH_TOP_Y by thigh radius (no clipping into cushion).
+      assert.ok(
+        lHip.y >= BENCH_TOP_Y + 2.4 && lHip.y <= BENCH_TOP_Y + 4.5,
+        `${format} leftUpperLeg.y=${lHip.y} must sit flush on BENCH_TOP_Y=${BENCH_TOP_Y}`,
+      );
 
-      // Toes must point toward -Z (facing the keyboard, not the audience).
+      // Feet must never sink below FLOOR_Y (ankles sit above floor by sole height, toes above FLOOR_Y).
+      assert.ok(lFoot.y >= FLOOR_Y + 1.8, `${format} leftFoot.y=${lFoot.y} must stay above FLOOR_Y=${FLOOR_Y}`);
+      assert.ok(rFoot.y >= FLOOR_Y + 1.8, `${format} rightFoot.y=${rFoot.y} must stay above FLOOR_Y=${FLOOR_Y}`);
+      assert.ok(lToes.y >= FLOOR_Y + 0.5, `${format} leftToes.y=${lToes.y} must stay above FLOOR_Y=${FLOOR_Y}`);
+      assert.ok(rToesRest.y >= FLOOR_Y + 0.5, `${format} rightToes.y=${rToesRest.y} must stay above FLOOR_Y=${FLOOR_Y}`);
+
+      // Toes must reach the grand piano's actual pedal blades (PEDAL_Z = -7.7) and point forward (-Z).
+      assert.ok(lFoot.z < SEATED_PELVIS_Z - 15, `${format} leftFoot.z=${lFoot.z} should reach forward toward pedals`);
       assert.ok(lToes.z < lFoot.z, `${format} leftToes.z=${lToes.z} must be < leftFoot.z=${lFoot.z}`);
-      assert.ok(rToes.z < rFoot.z, `${format} rightToes.z=${rToes.z} must be < rightFoot.z=${rFoot.z}`);
+      assert.ok(rToesRest.z < rFoot.z, `${format} rightToes.z=${rToesRest.z} must be < rightFoot.z=${rFoot.z}`);
+      assert.ok(Math.abs(rToesRest.z - PEDAL_Z) < 2.0, `${format} rightToes.z=${rToesRest.z} should contact grand pedal Z=${PEDAL_Z}`);
+      assert.ok(Math.abs(lFoot.x - PEDAL_X.unaCorda) < 1.0, `${format} leftFoot.x=${lFoot.x} should align with unaCorda X=${PEDAL_X.unaCorda}`);
+      assert.ok(Math.abs(rFoot.x - PEDAL_X.damper) < 1.0, `${format} rightFoot.x=${rFoot.x} should align with damper X=${PEDAL_X.damper}`);
 
-      // Left foot on bass (-X, unaCorda) side, right foot on treble (+X, damper) side.
-      assert.ok(lFoot.x < -1, `${format} leftFoot.x=${lFoot.x} should be on bass (-X) side`);
-      assert.ok(rFoot.x > 1, `${format} rightFoot.x=${rFoot.x} should be on treble (+X) side`);
+      // Pressing damper pedal must depress right toes downward while keeping sole above FLOOR_Y.
+      for (let i = 0; i < 40; i++) {
+        rig.update(0.016, {
+          pedals: { unaCorda: 0, sostenuto: 0, damper: 1 },
+          preset: 'perform',
+        });
+      }
+      rig.root.updateMatrixWorld(true);
+      const rToesPressed = new THREE.Vector3();
+      rig.bones.rightToes.getWorldPosition(rToesPressed);
+      assert.ok(
+        rToesPressed.y < rToesRest.y - 0.6,
+        `${format} pressed rightToes.y=${rToesPressed.y} must dip below rest ${rToesRest.y}`,
+      );
+      assert.ok(
+        rToesPressed.y >= FLOOR_Y + 0.2,
+        `${format} pressed rightToes.y=${rToesPressed.y} must not sink below FLOOR_Y=${FLOOR_Y}`,
+      );
 
       rig.dispose();
     });

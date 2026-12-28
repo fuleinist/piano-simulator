@@ -19,6 +19,7 @@ import {
   cycleCharacterPreset,
   characterModelUrls,
   seatedAnchor,
+  pedalTargets,
   handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
@@ -65,7 +66,7 @@ describe('characterpolicy presets and madjin/vrm-samples URLs', () => {
 });
 
 describe('seatedAnchor', () => {
-  it('aligns floor and bench height with piano keybed geometry', () => {
+  it('aligns floor, bench height, and pedal targets with piano keybed geometry', () => {
     const grand = seatedAnchor('grand', 1.65);
     const upright = seatedAnchor('upright', 1.65);
     const keysOnly = seatedAnchor('keys', 1.65);
@@ -77,9 +78,20 @@ describe('seatedAnchor', () => {
     assert.equal(keysOnly.showBench, false);
     assert.ok(upright.pelvisPos[2] < grand.pelvisPos[2], 'upright sits slightly closer');
     assert.ok(grand.shoulderY > 0, 'seated shoulders are above white key surface (y=0)');
+    assert.ok(grand.thighRadius >= 2.6 && grand.thighRadius <= 3.8, 'thigh radius seats hips flush on bench');
+    assert.ok(grand.benchPos[2] < grand.pelvisPos[2], 'bench centers slightly forward under thighs');
 
     const petite = seatedAnchor('grand', 1.42);
-    assert.ok(petite.pelvisPos[2] < grand.pelvisPos[2] - 2.0, 'petite avatars sit closer so arm IK stays un-clamped');
+    assert.ok(petite.pelvisPos[2] < grand.pelvisPos[2] - 2.0, 'petite avatars sit closer so arm/leg IK stay un-clamped');
+
+    const gp = pedalTargets('grand');
+    const up = pedalTargets('upright');
+    const kp = pedalTargets('keys');
+    assert.equal(gp.hasPedals, true);
+    assert.equal(up.hasPedals, true);
+    assert.equal(kp.hasPedals, false);
+    assert.ok(gp.pedalTipZ < up.pedalTipZ, 'grand lyre pedals sit deeper under the piano than upright pedals');
+    assert.ok(gp.pedalTopY > FLOOR_Y && up.pedalTopY > FLOOR_Y, 'pedal spoons sit above FLOOR_Y');
   });
 
   it('computes bounded wrist target offsets for shorter VRM hands', () => {
@@ -187,25 +199,25 @@ describe('upper-body dynamics, gaze, and pedals', () => {
 
 describe('camera occlusion and hand replacement policy', () => {
   it('hides head and torso in top and close views and when camera orbits near head', () => {
-    const perform = characterVisibilityPolicy('perform', [0, 36, 103], [0, 14, 22]);
+    const perform = characterVisibilityPolicy('perform', [0, 36, 103], [0, 14, 19]);
     assert.equal(perform.showHead, true);
     assert.equal(perform.showTorso, true);
     assert.equal(perform.opacity, 1.0);
 
-    const top = characterVisibilityPolicy('top', [0, 60, 0], [0, 14, 22]);
+    const top = characterVisibilityPolicy('top', [0, 60, 0], [0, 14, 19]);
     assert.equal(top.showHead, false);
     assert.equal(top.showTorso, false);
     assert.equal(top.opacity, 1.0, 'top view must not fade the character to a ghost');
 
-    const close = characterVisibilityPolicy('close', [6, 16, 20], [0, 14, 22]);
+    const close = characterVisibilityPolicy('close', [6, 16, 20], [0, 14, 19]);
     assert.equal(close.showHead, false);
     assert.equal(close.opacity, 1.0);
 
-    const free = characterVisibilityPolicy('free', [0, 40, 60], [0, 14, 22]);
+    const free = characterVisibilityPolicy('free', [0, 40, 60], [0, 14, 19]);
     assert.equal(free.showHead, true);
     assert.equal(free.opacity, 1.0);
 
-    const nearHead = characterVisibilityPolicy('perform', [1, 15, 25], [0, 14, 22]);
+    const nearHead = characterVisibilityPolicy('perform', [1, 15, 22], [0, 14, 19]);
     assert.equal(nearHead.showHead, false);
   });
 

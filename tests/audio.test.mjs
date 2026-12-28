@@ -46,7 +46,12 @@ import {
   SOUNDBOARD_IMAGING,
   monoBassPanScale,
   soundboardImagingFor,
+  MECHANICAL_NOISE_CONFIG,
+  keyReleaseThumpSpec,
+  pedalNoiseSpec,
+  hammerOnsetSpec,
 } from '../src/audiopolicy.js';
+import { MechanicalNoiseBus } from '../src/mechanics.js';
 import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
 
@@ -529,4 +534,102 @@ test('Sound panel exposes open/half/closed lid buttons wired to player.setLid()'
     assert.match(html, new RegExp(`data-sound-lid="${pos}"`), `index.html missing lid button for ${pos}`);
   }
   assert.match(mainSrc, /player\.setLid\s*\(/, 'src/main.js must wire lid buttons to player.setLid()');
+});
+
+test('keyReleaseThumpSpec scales with register and omits undamped upper-treble keys', () => {
+  const bass = keyReleaseThumpSpec(28, 0.9, { voice: 'grand' });
+  const mid = keyReleaseThumpSpec(64, 0.9, { voice: 'grand' });
+  assert.ok(bass && mid, 'damped keys produce thump specs');
+  assert.ok(bass.cutoffHz < mid.cutoffHz, 'bass dampers thump lower than mid dampers');
+  assert.ok(bass.gain > mid.gain, 'heavier bass dampers produce slightly stronger thump');
+  assert.ok(bass.gain <= MECHANICAL_NOISE_CONFIG.maxGain);
+
+  assert.equal(keyReleaseThumpSpec(UNDAMPED_MIDI, 0.5), null, 'undamped top treble has no damper thump');
+  assert.equal(keyReleaseThumpSpec(108, 0.5), null);
+  assert.equal(keyReleaseThumpSpec(10, 0.5), null);
+
+  const upright = keyReleaseThumpSpec(60, 0.5, { voice: 'upright' });
+  const studio = keyReleaseThumpSpec(60, 0.5, { voice: 'studio' });
+  assert.ok(upright.gain > studio.gain, 'upright voice has more audible action mechanics than studio');
+});
+
+test('pedalNoiseSpec and hammerOnsetSpec stay bounded and silent on soft strokes', () => {
+  const damperDown = pedalNoiseSpec('damper', true);
+  const damperUp = pedalNoiseSpec('damper', false);
+  const softDown = pedalNoiseSpec('soft', true);
+  assert.ok(damperDown && damperUp && softDown);
+  assert.ok(damperDown.gain > softDown.gain, 'damper felt-bar noise exceeds soft pedal shift');
+  assert.equal(pedalNoiseSpec('unknown', true), null);
+
+  assert.equal(hammerOnsetSpec(0.2), null, 'pianissimo strikes omit hammer onset click');
+  assert.equal(hammerOnsetSpec(0.44), null);
+  const forte = hammerOnsetSpec(0.95);
+  assert.ok(forte && forte.gain > 0 && forte.gain <= MECHANICAL_NOISE_CONFIG.maxGain);
+  assert.ok(forte.cutoffHz > 1500);
+});
+
+test('MechanicalNoiseBus is headless-safe and respects voice caps with a fake Web Audio context', () => {
+  const headless = new MechanicalNoiseBus();
+  assert.equal(headless.active, false);
+  assert.equal(headless.triggerKeyOff(60, 0.5, 1.0), false);
+  assert.doesNotThrow(() => headless.dispose());
+
+  let started = 0;
+  let stopped = 0;
+  const fakeCtx = {
+    currentTime: 1.0,
+    sampleRate: 44100,
+    createBuffer(ch, len) {
+      const data = new Float32Array(len);
+      return { length: len, getChannelData: () => data };
+    },
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null,
+        connect() {},
+        disconnect() {},
+        start() { started += 1; },
+        stop() { stopped += 1; },
+      };
+    },
+    createBiquadFilter() {
+      return {
+        type: 'lowpass',
+        frequency: { setValueAtTime() {} },
+        Q: { setValueAtTime() {} },
+        connect() {},
+        disconnect() {},
+      };
+    },
+    createGain() {
+      return {
+        gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect() {},
+        disconnect() {},
+      };
+    },
+  };
+
+  const bus = new MechanicalNoiseBus({ context: fakeCtx, voice: 'grand' });
+  assert.equal(bus.active, true);
+  for (let i = 0; i < 10; i++) {
+    bus.triggerKeyOff(48 + i, 0.5, 1.0 + i * 0.01);
+  }
+  assert.equal(started, MECHANICAL_NOISE_CONFIG.maxActiveVoices, 'caps concurrent mechanical noise voices');
+  bus.reset();
+  assert.ok(stopped >= started, 'reset stops active mechanical noise nodes');
+  bus.dispose();
+  assert.equal(bus.active, false);
+});
+
+test('player.js wires MechanicalNoiseBus into attack, release, pedal, and stop paths', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(src, /new MechanicalNoiseBus\(/);
+  assert.match(src, /mechanics\.triggerHammerOnset\(/);
+  assert.match(src, /mechanics\.triggerKeyOff\(/);
+  assert.match(src, /mechanics\.triggerPedal\(/);
+  assert.match(src, /mechanics\.reset\(/);
+
 });

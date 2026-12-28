@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { PerspectiveCamera, Scene } from 'three/webgpu';
 import { BLOOM_RESOLUTION_SCALES, PostFx } from '../src/postfx.js';
 import { fallboardPlanarSpec, materialReflectionMask, reflectionConfigForTier } from '../src/reflectionpolicy.js';
-import { GTAO_TIER_CONFIG, resolvePostFxPolicy } from '../src/postfxpolicy.js';
+import { GTAO_TIER_CONFIG, aaModeForTier, resolvePostFxPolicy } from '../src/postfxpolicy.js';
 import { createWorld } from '../src/backdrops/index.js';
 import { createUniforms } from '../src/backdropcommon.js';
 
@@ -290,7 +290,7 @@ test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () 
     };
   };
 
-  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, gtaoFn: fakeGtao });
+  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, gtaoFn: fakeGtao, smaaFn: (input) => input });
   postfx.applyDefaults('');
   assert.equal(postfx.enabled, true);
   assert.equal(postfx.metrics().gtaoEnabled, true);
@@ -307,5 +307,55 @@ test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () 
 
   postfx.disable('gtao');
   assert.equal(gtaoDisposed, true, 'disabling gtao disposes GTAONode pass');
+  postfx.dispose();
+});
+
+test('aaModeForTier enables SMAA on WebGPU Tier 0/1 and respects ?aa=0 and Tier 2 / WebGL 2', () => {
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 0, search: '' }), 'smaa');
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 1, search: '' }), 'smaa');
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 2, search: '' }), 'none');
+  assert.equal(aaModeForTier({ backend: 'webgl2', tier: 0, search: '' }), 'none');
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 0, search: '?aa=0' }), 'none');
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 0, search: '?postfx=0' }), 'none');
+  assert.equal(aaModeForTier({ backend: 'webgpu', tier: 2, search: '?aa=smaa' }), 'smaa');
+});
+
+test('PostFx wires SMAANode as the final WebGPU pass and disposes cleanly on disable()', () => {
+  const renderer = makeFakeRenderer();
+  let smaaDisposed = false;
+  let capturedOutput = null;
+  class FakePipeline {
+    constructor(r) { this.renderer = r; this.outputNode = null; }
+    render() { capturedOutput = this.outputNode; }
+    dispose() {}
+  }
+  const smaaInputs = [];
+  const fakeSmaa = (inputNode) => {
+    smaaInputs.push(inputNode);
+    return {
+      isNode: true,
+      isSmaaNode: true,
+      dispose() { smaaDisposed = true; },
+    };
+  };
+
+  const postfx = new PostFx(renderer, {
+    PipelineClass: FakePipeline,
+    bloomFn: (tex) => tex,
+    smaaFn: fakeSmaa,
+  });
+  postfx.enable('smaa');
+  assert.equal(postfx.metrics().smaaEnabled, true);
+
+  const scene = new Scene();
+  const camera = new PerspectiveCamera();
+  postfx.render(scene, camera);
+
+  assert.equal(smaaInputs.length, 1, 'invokes SMAANode on composite output');
+  assert.equal(capturedOutput && capturedOutput.isSmaaNode, true, 'SMAANode is final pipeline output');
+
+  postfx.disable('smaa');
+  assert.equal(smaaDisposed, true, 'disabling smaa disposes SMAANode');
+  assert.equal(postfx.metrics().smaaEnabled, false);
   postfx.dispose();
 });

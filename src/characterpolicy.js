@@ -14,18 +14,20 @@ export const BENCH_TOP_Y = -10.8;
 export const BENCH_WIDTH = 28.0;
 export const BENCH_DEPTH = 13.5;
 
-// Seated torso & shoulder anchors aligned with src/handpolicy.js.
+// Seated torso & shoulder anchors aligned with src/handpolicy.js and keybed front.
 export const SHOULDER_X_OFFSET = 7.5;
-export const SHOULDER_Z = 22.0;
-export const SEATED_PELVIS_Z = 25.0;
+export const SHOULDER_Z = 19.0;
+export const SEATED_PELVIS_Z = 21.5;
 
-// Pedal coordinates in scene units (below keybed front).
-export const PEDAL_Y = FLOOR_Y + 3.0;
-export const PEDAL_Z = 6.5;
+// Concert grand pedal spoon contact coordinates in scene units (aligned with
+// PIANO_DIMS.grand in src/pianopolicy.js: lyreZ = -11.5, pedalBoxY = -28.9,
+// pedalSpacing = 2.65, blade length ~4.2 u extending along +Z).
+export const PEDAL_Y = -28.4;
+export const PEDAL_Z = -7.7;
 export const PEDAL_X = Object.freeze({
-  unaCorda: -3.2,
+  unaCorda: -2.65,
   sostenuto: 0.0,
-  damper: 3.2,
+  damper: 2.65,
 });
 
 // Keyboard bounds (A0 to C8, matching src/layout.js).
@@ -132,11 +134,6 @@ export function characterModelUrls(presetOrId) {
   };
 }
 
-/**
- * Compute seated character placement and bench geometry in scene units for a
- * given piano body (`'grand'`, `'upright'`, or `'keys'`) and character standing
- * height in metres.
- */
 // Reference RiggedHand (public/hands/left.glb) strike fingertip offset from wrist
 // in scene units: middle finger strikes ~6.47 u forward (-Z) and ~2.33 u below wrist.
 export const RIGGED_HAND_TIP_Y = -2.33;
@@ -160,10 +157,55 @@ export function handTargetOffset(vrmPalmLen, vrmFingerLen, out = null) {
   return res;
 }
 
+/**
+ * World-space pedal spoon contact targets in scene units matching
+ * `PIANO_DIMS` in `src/pianopolicy.js` for `'grand'`, `'upright'`, and `'keys'`.
+ */
+export function pedalTargets(pianoModel = 'grand') {
+  if (pianoModel === 'upright') {
+    // Upright: pedalZ = -4.7, pedalY = -28.6, blade extends +Z ~4.2 u (spoon ~-1.1).
+    return Object.freeze({
+      unaCordaX: PEDAL_X.unaCorda,
+      sostenutoX: PEDAL_X.sostenuto,
+      damperX: PEDAL_X.damper,
+      pedalTipZ: -1.1,
+      pedalTopY: -28.2,
+      pedalTravelY: 0.9,
+      hasPedals: true,
+    });
+  }
+  if (pianoModel === 'keys') {
+    return Object.freeze({
+      unaCordaX: -3.5,
+      sostenutoX: 0.0,
+      damperX: 3.5,
+      pedalTipZ: 3.0,
+      pedalTopY: FLOOR_Y,
+      pedalTravelY: 0.0,
+      hasPedals: false,
+    });
+  }
+  // Concert Grand: lyreZ = -11.5, pedalBoxY = -28.9, blade extends +Z ~4.2 u (spoon ~-7.7).
+  return Object.freeze({
+    unaCordaX: PEDAL_X.unaCorda,
+    sostenutoX: PEDAL_X.sostenuto,
+    damperX: PEDAL_X.damper,
+    pedalTipZ: PEDAL_Z,
+    pedalTopY: PEDAL_Y,
+    pedalTravelY: 0.9,
+    hasPedals: true,
+  });
+}
+
+/**
+ * Compute seated character placement and bench geometry in scene units for a
+ * given piano body (`'grand'`, `'upright'`, or `'keys'`) and character standing
+ * height in metres.
+ */
 export function seatedAnchor(pianoModel = 'grand', heightM = 1.65) {
   const h = clamp(Number(heightM) || 1.65, 1.2, 2.2);
   // Subtle seat-distance tweak: uprights sit slightly closer than concert grands,
-  // and petite avatars (< 1.65 m) sit proportionally closer so arm IK stays un-clamped.
+  // and petite avatars (< 1.65 m) sit proportionally closer so arm/leg IK stay un-clamped.
   const uprightOffset = pianoModel === 'upright' ? -1.0 : 0.0;
   const heightOffset = h < 1.65 ? clamp((h - 1.65) * 14.0, -3.8, 0.0) : 0.0;
   const zOffset = uprightOffset + heightOffset;
@@ -171,18 +213,22 @@ export function seatedAnchor(pianoModel = 'grand', heightM = 1.65) {
   const shoulderZ = SHOULDER_Z + zOffset;
   const scale = SCENE_UNITS_PER_METER;
 
-  // Anatomical seated proportions relative to standing height.
-  const pelvisY = BENCH_TOP_Y + 2.2;
+  // Seated thigh/gluteal radius so upper-leg joints rest flush on top of BENCH_TOP_Y.
+  const thighRadius = clamp(h * 0.045 * scale, 2.6, 3.8);
+  const pelvisY = BENCH_TOP_Y + thighRadius + 1.6;
   const torsoLen = h * 0.30 * scale;
   const shoulderY = pelvisY + torsoLen;
   const upperArmLen = h * 0.186 * scale;
   const forearmLen = h * 0.165 * scale;
+  const pedals = pedalTargets(pianoModel);
 
   return {
     scale,
     floorY: FLOOR_Y,
     benchTopY: BENCH_TOP_Y,
-    benchPos: [0, BENCH_TOP_Y, pelvisZ + 1.5],
+    thighRadius,
+    // Center bench slightly forward under pelvis & upper thighs (not behind the hips).
+    benchPos: [0, BENCH_TOP_Y, pelvisZ - 0.5],
     benchWidth: BENCH_WIDTH,
     benchDepth: BENCH_DEPTH,
     pelvisPos: [0, pelvisY, pelvisZ],
@@ -191,18 +237,17 @@ export function seatedAnchor(pianoModel = 'grand', heightM = 1.65) {
     shoulderXOffset: SHOULDER_X_OFFSET,
     upperArmLen,
     forearmLen,
-    footY: PEDAL_Y,
-    footZ: PEDAL_Z,
+    footY: pedals.pedalTopY,
+    footZ: pedals.pedalTipZ,
     showBench: pianoModel !== 'keys',
   };
 }
 
 /**
- * Analytical 2-bone arm IK (law of cosines) in scene or rig space.
+ * Analytical 2-bone IK (law of cosines) in scene or rig space.
  *
- * Solves for the elbow position given `shoulder`, `target`, segment lengths
- * `upperLen` and `lowerLen`, and a preferred `poleDir` (hint direction where
- * the elbow bends, e.g. downward-and-outward `[±0.35, -0.85, 0.35]`).
+ * Solves for the mid-joint (elbow or knee) position given `root`, `target`,
+ * segment lengths `upperLen` and `lowerLen`, and a preferred `poleDir` hint.
  *
  * Writes into optional `out` object to avoid per-frame allocations in the
  * 60 FPS animation loop.
@@ -256,12 +301,12 @@ export function solveTwoBoneIK(shoulder, target, upperLen, lowerLen, poleDir, ou
   res.reachRatio = origDist / (L1 + L2);
   res.clamped = clamped;
 
-  // Law of cosines: projection `a` along shoulder->target and perpendicular `h`.
+  // Law of cosines: projection `a` along root->target and perpendicular `h`.
   const a = (L1 * L1 - L2 * L2 + clampedDist * clampedDist) / (2 * clampedDist);
   const hSq = Math.max(0, L1 * L1 - a * a);
   const h = Math.sqrt(hSq);
 
-  // Project poleDir orthogonal to the shoulder->target unit axis `u`.
+  // Project poleDir orthogonal to the root->target unit axis `u`.
   let px = Number(poleDir?.[0]) || 0;
   let py = Number(poleDir?.[1]);
   if (!Number.isFinite(py)) py = -1;
@@ -355,7 +400,7 @@ export function headGazeTarget(leftWrist, rightWrist, activeWeight = 0.5, out = 
   res.targetY = clamp(ty, -2, 8);
   res.targetZ = clamp(tz, -4, 12);
 
-  // Relative to seated head (~[0, 12, 22]) looking toward keyboard (~Z=1.5).
+  // Relative to seated head (~[0, 14, 19]) looking toward keyboard (~Z=1.5).
   const dz = Math.max(8, SHOULDER_Z - res.targetZ);
   res.yaw = clamp(-Math.atan2(res.targetX, dz) * 0.72, -0.52, 0.52);
   res.pitch = clamp(-0.32 + (res.targetY - 1.0) * 0.02, -0.55, 0.12);
@@ -379,9 +424,11 @@ export function pedalFootAngles(pedals = null, out = null) {
   const damper = clamp(Number(pedals?.damper) || 0, 0, 1);
 
   const leftPress = Math.max(unaCorda, sostenuto);
-  // Neutral ankle sits slightly raised above pedal; depressing tilts toe down (~15 deg).
-  res.leftAnklePitch = -0.06 + leftPress * 0.26;
-  res.rightAnklePitch = -0.06 + damper * 0.26;
+  // With heel resting on FLOOR_Y, neutral ankle dorsiflexes (-0.16 rad) so the
+  // ball of the foot rests on top of the raised brass pedal blade; depressing
+  // plantarflexes toes downward (+0.24 rad travel) to follow the pedal blade.
+  res.leftAnklePitch = -0.16 + leftPress * 0.24;
+  res.rightAnklePitch = -0.16 + damper * 0.24;
   res.leftFootX = sostenuto > unaCorda ? PEDAL_X.sostenuto : PEDAL_X.unaCorda;
   res.rightFootX = PEDAL_X.damper;
   return res;
