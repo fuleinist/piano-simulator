@@ -26,7 +26,7 @@ import {
   createPineTreeGeometry, evaluateGustEnvelope,
 } from '../src/backdrops/forest.js';
 
-const THREE_D_WORLDS = new Set(['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+const THREE_D_WORLDS = new Set(['ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
 
 function compileWGSL(material, targetMesh = null) {
   const renderer = new WebGPURenderer({
@@ -164,7 +164,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   };
 
   assert.deepEqual(costOf('off'), { fbm: 0, vnoise: 0, loops: 0, textures: 0 });
-  assert.deepEqual(costOf('clouds'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
+  assert.deepEqual(costOf('clouds'), { fbm: 0, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('lake'), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
@@ -177,8 +177,8 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
 
   // Calling twice on the same world instance must not accumulate counts.
   const clouds = createWorld('clouds', { uniforms: u });
-  assert.deepEqual(clouds.cost(), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
-  assert.deepEqual(clouds.cost(), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
+  assert.deepEqual(clouds.cost(), { fbm: 0, vnoise: 0, loops: 0, textures: 1 });
+  assert.deepEqual(clouds.cost(), { fbm: 0, vnoise: 0, loops: 0, textures: 1 });
   clouds.dispose();
 
   for (const id of WORLD_IDS) {
@@ -222,16 +222,6 @@ test('budget() for every world fits fitsBudget, and WORLD_BUDGETS sits under MAX
 
 test('3D worlds setTier() change real geometry work and dispose swapped resources', () => {
   const u = createUniforms();
-  const clouds = buildHeadlessWorld('clouds', u);
-  const c0 = clouds.budget();
-  const c0LayerGeos = [];
-  let c0ManualTris = 0;
-  clouds.group.traverse((o) => {
-    if (o.isInstancedMesh) { c0LayerGeos.push(o.geometry); c0ManualTris += (o.geometry.index.count / 3) * o.count; }
-    else if (o.isMesh) { c0ManualTris += o.geometry.index.count / 3; }
-  });
-  assert.equal(c0.triangles, c0ManualTris, 'clouds budget multiplies each InstancedMesh by its instance count');
-
   const grp = new THREE.Group();
   const instGeo = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1));
   instGeo.instanceCount = 25;
@@ -249,20 +239,6 @@ test('3D worlds setTier() change real geometry work and dispose swapped resource
   assert.equal(fitsBudget('impasto', { objects: 9, triangles: 165322, particles: 0 }), false, 'double-sided triangle overrun fails fitsBudget');
   dsMat.dispose();
   instGeo.dispose(); hidden.geometry.dispose();
-  let cDisposed = 0;
-  for (const g of c0LayerGeos) {
-    const orig = g.dispose.bind(g);
-    g.dispose = () => { cDisposed += 1; orig(); };
-  }
-  clouds.setTier(1);
-  const c1 = clouds.budget();
-  assert.equal(cDisposed, c0LayerGeos.length, 'clouds disposes every replaced layer geometry on tier change');
-  clouds.setTier(2);
-  const c2 = clouds.budget();
-  assert.ok(c0.objects > c1.objects && c1.objects > c2.objects, 'clouds layer count decreases across tiers');
-  assert.ok(c0.triangles > c1.triangles && c1.triangles > c2.triangles, 'clouds triangles decrease across tiers');
-  clouds.dispose();
-
   // Ocean: wave count and water plane segment count drop across tiers without leaking old resources.
   const ocean = buildHeadlessWorld('ocean', u);
   const o0 = ocean.budget();
@@ -566,7 +542,7 @@ test('every world compiles cleanly to WGSL with exact column-major ROT and ACES 
     });
 
     assert.ok(seen.size > 0, `${id} compiled at least one material`);
-    if (id !== 'off') {
+    if (id !== 'off' && id !== 'clouds') {
       assert.ok(hasRot, `${id} emits column-major ROT so ROT * vec2(1,0) = vec2(0.8,0.6)`);
       assert.ok(hasOctaves, `${id} uses uOctaves`);
     }

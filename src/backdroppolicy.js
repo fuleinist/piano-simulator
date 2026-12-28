@@ -425,10 +425,10 @@ export const WORLD_BUDGETS = Object.freeze({
     particles: 0,
   }),
   clouds: Object.freeze({
-    /** 3D layered cloudscape: sky dome, sun disc, and 4–6 instanced cloud layers. */
-    objects: 12,
-    /** Upper bound across sky dome, sun disc, and all instanced cloud puffs at tier 0. */
-    triangles: 60000,
+    /** Fullscreen composite quad displaying Cloud Lab's real-time WebGL 2 volumetric cloud canvas. */
+    objects: 1,
+    /** Two triangles forming the fullscreen Cloud Lab composite quad. */
+    triangles: 2,
     /** No particle systems. */
     particles: 0,
   }),
