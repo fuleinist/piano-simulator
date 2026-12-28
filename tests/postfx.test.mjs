@@ -218,7 +218,7 @@ test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () 
       samples: { value: 0 },
       distanceExponent: { value: 0 },
       scale: { value: 0 },
-      setResolutionScale() {},
+      resolutionScale: 1,
       getTextureNode() { return depth; },
       dispose() { gtaoDisposed = true; },
     };
@@ -235,6 +235,9 @@ test('PostFx wires GTAONode on WebGPU and disposes it cleanly on disable()', () 
 
   assert.equal(gtaoCalls.length, 1, 'builds GTAONode pass with depth, normalView, and camera');
   assert.ok(capturedOutput && capturedOutput.isNode, 'outputNode composites AO + bloom');
+  assert.equal(postfx._gtaoPass.resolutionScale, GTAO_TIER_CONFIG[0].resolutionScale, 'GTAONode resolutionScale property receives the half-res tier value');
+  postfx.setTier(1);
+  assert.equal(postfx._gtaoPass.resolutionScale, GTAO_TIER_CONFIG[1].resolutionScale, 'tier change updates the GTAONode resolutionScale property');
 
   postfx.disable('gtao');
   assert.equal(gtaoDisposed, true, 'disabling gtao disposes GTAONode pass');

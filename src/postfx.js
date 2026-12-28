@@ -89,8 +89,8 @@ export class PostFx {
     }
     if (nextGtao.resolutionScale !== this._gtaoScale) {
       this._gtaoScale = nextGtao.resolutionScale;
-      if (this._gtaoPass && typeof this._gtaoPass.setResolutionScale === 'function') {
-        this._gtaoPass.setResolutionScale(nextGtao.resolutionScale);
+      if (this._gtaoPass && 'resolutionScale' in this._gtaoPass) {
+        this._gtaoPass.resolutionScale = nextGtao.resolutionScale;
       }
     }
   }
@@ -177,8 +177,8 @@ export class PostFx {
       const scenePassNormal = scenePass.getTextureNode('normal');
       gtaoPass = this._gtaoFn(scenePassDepth, scenePassNormal, camera);
       if (gtaoPass) {
-        if (typeof gtaoPass.setResolutionScale === 'function') {
-          gtaoPass.setResolutionScale(cfg.resolutionScale);
+        if ('resolutionScale' in gtaoPass) {
+          gtaoPass.resolutionScale = cfg.resolutionScale;
         }
         if (gtaoPass.radius && 'value' in gtaoPass.radius) gtaoPass.radius.value = cfg.radius;
         if (gtaoPass.thickness && 'value' in gtaoPass.thickness) gtaoPass.thickness.value = cfg.thickness;
