@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PerspectiveCamera, Scene } from 'three/webgpu';
 import { BLOOM_RESOLUTION_SCALES, PostFx } from '../src/postfx.js';
+import { fallboardPlanarSpec, materialReflectionMask, reflectionConfigForTier } from '../src/reflectionpolicy.js';
 import { GTAO_TIER_CONFIG, resolvePostFxPolicy } from '../src/postfxpolicy.js';
 import { createWorld } from '../src/backdrops/index.js';
 import { createUniforms } from '../src/backdropcommon.js';
@@ -171,6 +172,71 @@ test('bright backdrop world elements register selective MRT bloomEmissive output
   }
 });
 
+
+test('reflectionpolicy masks glossy lacquer (fallboard/lid) while excluding satin ebony black keys and matte felt', () => {
+  const nameboardMask = materialReflectionMask({ roughness: 0.24, clearcoat: 0.85 });
+  const lidMask = materialReflectionMask({ roughness: 0.14, clearcoat: 0.95 });
+  assert.ok(nameboardMask > 0.55 && nameboardMask <= 1, 'glossy nameboard/fallboard qualifies for reflections');
+  assert.ok(lidMask > nameboardMask, 'smoother ebony lid reflects more strongly than nameboard');
+
+  const blackKeyMask = materialReflectionMask({ roughness: 0.48, clearcoat: 0.0 });
+  const feltMask = materialReflectionMask({ roughness: 0.95, clearcoat: 0.0 });
+  assert.equal(blackKeyMask, 0, 'satin ebony black keys skip SSR to preserve top-view contrast');
+  assert.equal(feltMask, 0, 'matte felt skips SSR');
+
+  assert.equal(reflectionConfigForTier({ backend: 'webgpu', tier: 0 }).mode, 'ssr');
+  assert.equal(reflectionConfigForTier({ backend: 'webgpu', tier: 1 }).mode, 'planar');
+  assert.equal(reflectionConfigForTier({ backend: 'webgl2', tier: 0 }).mode, 'planar');
+  assert.equal(reflectionConfigForTier({ backend: 'webgpu', tier: 2 }).mode, 'off');
+  assert.equal(reflectionConfigForTier({ backend: 'webgpu', tier: 0, search: '?reflections=0' }).mode, 'off');
+
+  const plane = fallboardPlanarSpec({ boardW: 52, nameboardTopY: 2.6, fallboardTopY: 6.2, keyBackZ: -4.2 });
+  assert.deepEqual(plane.normal, [0, 0, 1]);
+  assert.ok(plane.height > 3 && plane.width === 52);
+});
+
+test('PostFx wires SSRNode on WebGPU Tier 0 and disposes cleanly on disable()', () => {
+  const renderer = makeFakeRenderer();
+  let ssrDisposed = false;
+  let capturedOutput = null;
+  class FakePipeline {
+    constructor(r) { this.renderer = r; this.outputNode = null; }
+    render() { capturedOutput = this.outputNode; }
+    dispose() {}
+  }
+  const ssrCalls = [];
+  const fakeSsr = (color, depth, normal, options) => {
+    ssrCalls.push({ color, depth, normal, options });
+    return {
+      isNode: true,
+      resolutionScale: 1,
+      maxDistance: { value: 0 },
+      thickness: { value: 0 },
+      intensity: { value: 0 },
+      quality: { value: 0 },
+      getTextureNode() { return depth; },
+      dispose() { ssrDisposed = true; },
+    };
+  };
+
+  const postfx = new PostFx(renderer, { PipelineClass: FakePipeline, bloomFn: (tex) => tex, ssrFn: fakeSsr });
+  postfx.enable('ssr');
+  const scene = new Scene();
+  const camera = new PerspectiveCamera();
+  postfx.render(scene, camera);
+
+  assert.equal(ssrCalls.length, 1, 'builds SSRNode pass on WebGPU Tier 0');
+  assert.equal(ssrCalls[0].options.reflectNonMetals, true, 'dielectric lacquer reflects (reflectNonMetals)');
+  assert.ok(ssrCalls[0].options.metalnessNode && ssrCalls[0].options.roughnessNode, 'passes MRT metalness and roughness nodes');
+  assert.equal(ssrCalls[0].options.camera, camera, 'passes the render camera in options');
+  assert.equal(postfx._ssrPass.resolutionScale, 0.5, 'sets SSRNode resolutionScale property');
+  assert.equal(postfx._ssrPass.intensity.value, 0.48, 'maps policy opacity to SSRNode intensity');
+  assert.ok(capturedOutput && capturedOutput.isNode, 'composites SSR onto scene output');
+
+  postfx.disable('ssr');
+  assert.equal(ssrDisposed, true, 'disabling ssr disposes SSRNode pass');
+  postfx.dispose();
+});
 
 test('resolvePostFxPolicy enables tiered GTAO + bloom on WebGPU Tier 0/1 and keeps Tier 2 / WebGL 2 direct', () => {
   const t0 = resolvePostFxPolicy({ backend: 'webgpu', tier: 0, search: '' });

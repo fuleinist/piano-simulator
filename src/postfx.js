@@ -1,7 +1,9 @@
 import { RenderPipeline } from 'three/webgpu';
-import { builtinAOContext, mrt, normalView, output, pass, screenUV, vec4 } from 'three/tsl';
+import { builtinAOContext, clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { reflectionConfigForTier } from './reflectionpolicy.js';
 import {
   BLOOM_RESOLUTION_SCALES,
   clampTier,
@@ -37,14 +39,15 @@ function rendererBackend(renderer) {
 }
 
 export class PostFx {
-  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao } = {}) {
+  constructor(renderer, { PipelineClass = RenderPipeline, bloomFn = bloom, gtaoFn = ao, ssrFn = ssr } = {}) {
     this.renderer = renderer;
     this._PipelineClass = PipelineClass;
     this._bloomFn = bloomFn;
     this._gtaoFn = gtaoFn;
+    this._ssrFn = ssrFn;
     this._backdrop = null;
     this._enabled = false;
-    this._effects = { bloom: false, gtao: false };
+    this._effects = { bloom: false, gtao: false, ssr: false };
     this._failed = false;
     this._warned = false;
     this._tier = 0;
@@ -55,6 +58,7 @@ export class PostFx {
     this._emissivePass = null;
     this._bloomPass = null;
     this._gtaoPass = null;
+    this._ssrPass = null;
     this._scene = null;
     this._camera = null;
     this._cachedWorld = null;
@@ -104,16 +108,17 @@ export class PostFx {
     if (!next) {
       this._effects.bloom = false;
       this._effects.gtao = false;
+      this._effects.ssr = false;
       this._teardown();
-    } else if (!this._effects.bloom && !this._effects.gtao) {
+    } else if (!this._effects.bloom && !this._effects.gtao && !this._effects.ssr) {
       this._effects.bloom = true;
     }
     return this._enabled;
   }
 
-  /** Enable a named effect (`'bloom'` or `'gtao'`). Stays off if backend failed. */
+  /** Enable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). Stays off if backend failed. */
   enable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'gtao') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
     if (this._failed) return false;
     const changed = !this._effects[effect];
     this._effects[effect] = true;
@@ -122,12 +127,12 @@ export class PostFx {
     return this._enabled;
   }
 
-  /** Disable a named effect (`'bloom'` or `'gtao'`). */
+  /** Disable a named effect (`'bloom'`, `'gtao'` or `'ssr'`). */
   disable(effect = 'bloom') {
-    if (effect !== 'bloom' && effect !== 'gtao') return this._enabled;
+    if (effect !== 'bloom' && effect !== 'gtao' && effect !== 'ssr') return this._enabled;
     const changed = this._effects[effect];
     this._effects[effect] = false;
-    this._enabled = this._effects.bloom || this._effects.gtao;
+    this._enabled = this._effects.bloom || this._effects.gtao || this._effects.ssr;
     if (changed) this._teardown();
     return this._enabled;
   }
@@ -144,7 +149,7 @@ export class PostFx {
     const prevGtao = this._effects.gtao;
     this._effects.bloom = policy.bloom;
     this._effects.gtao = policy.gtao;
-    this._enabled = policy.bloom || policy.gtao;
+    this._enabled = policy.bloom || policy.gtao || this._effects.ssr;
     if (prevBloom !== this._effects.bloom || prevGtao !== this._effects.gtao) {
       this._teardown();
     }
@@ -158,13 +163,27 @@ export class PostFx {
     this._teardown();
 
     const scenePass = pass(scene, camera);
+    if (this._backdrop && Number.isFinite(this._backdrop.tier)) {
+      this._tier = clampTier(this._backdrop.tier);
+    }
+    const search = typeof window !== 'undefined' && window.location ? window.location.search : '';
+    const reflCfg = reflectionConfigForTier({ backend: rendererBackend(this.renderer), tier: this._tier, search });
     const useGtao = this._effects.gtao && rendererBackend(this.renderer) === 'webgpu';
+    const useSsr = this._effects.ssr && reflCfg.mode === 'ssr';
     const useBloom = this._effects.bloom;
+    const lacquerMask = roughness.lessThanEqual(0.30)
+      .and(clearcoat.greaterThanEqual(0.70))
+      .select(float(1), float(0));
 
     let emissivePass = null;
     let emissiveTex = null;
-    if (useGtao) {
-      scenePass.setMRT(mrt({ output, normal: normalView }));
+    if (useGtao || useSsr) {
+      const sceneMrt = { output, normal: normalView };
+      if (useSsr) {
+        sceneMrt.metalrough = vec4(metalness, roughness, 0, 1);
+        sceneMrt.lacquer = vec4(lacquerMask, 0, 0, 1);
+      }
+      scenePass.setMRT(mrt(sceneMrt));
     }
 
     const scenePassColor = scenePass.getTextureNode('output');
@@ -195,6 +214,41 @@ export class PostFx {
       }
     }
 
+    let ssrPass = null;
+    if (useSsr) {
+      const scenePassDepth = scenePass.getTextureNode('depth');
+      const scenePassNormal = scenePass.getTextureNode('normal');
+      const scenePassMetalRough = scenePass.getTextureNode('metalrough');
+      const scenePassLacquer = scenePass.getTextureNode('lacquer');
+      ssrPass = this._ssrFn(
+        scenePassColor,
+        scenePassDepth,
+        scenePassNormal,
+        {
+          metalnessNode: scenePassMetalRough.r,
+          roughnessNode: scenePassMetalRough.g,
+          reflectNonMetals: true,
+          camera,
+        },
+      );
+      if (ssrPass) {
+        if ('resolutionScale' in ssrPass) ssrPass.resolutionScale = reflCfg.resolutionScale;
+        if (ssrPass.maxDistance && 'value' in ssrPass.maxDistance) ssrPass.maxDistance.value = reflCfg.maxDistance;
+        if (ssrPass.thickness && 'value' in ssrPass.thickness) ssrPass.thickness.value = reflCfg.thickness;
+        if (ssrPass.intensity && 'value' in ssrPass.intensity) ssrPass.intensity.value = reflCfg.opacity;
+        if (ssrPass.quality && 'value' in ssrPass.quality) ssrPass.quality.value = Math.min(1, (reflCfg.maxSteps || 16) / 64);
+        const rawSsr = typeof ssrPass.getTextureNode === 'function' ? ssrPass.getTextureNode() : ssrPass;
+        const ssrSample = rawSsr && typeof rawSsr.sample === 'function' ? rawSsr.sample(screenUV) : rawSsr;
+        const maskSample = scenePassLacquer && typeof scenePassLacquer.sample === 'function'
+          ? scenePassLacquer.sample(screenUV).r
+          : float(1);
+        if (ssrSample) {
+          const refl = ssrSample.mul(maskSample);
+          composite = composite.add(vec4(refl.r, refl.g, refl.b, 0.0));
+        }
+      }
+    }
+
     let bloomPass = null;
     if (useBloom) {
       const mrtSpec = mrt({ output, bloomEmissive: vec4(0, 0, 0, 1) });
@@ -205,9 +259,13 @@ export class PostFx {
         emissivePass.setResolutionScale(this._resolutionScale);
         emissiveTex = emissivePass.getTextureNode('bloomEmissive');
       } else {
-        scenePass.setMRT(useGtao
-          ? mrt({ output, normal: normalView, bloomEmissive: vec4(0, 0, 0, 1) })
-          : mrtSpec);
+        const bloomMrt = { output, bloomEmissive: vec4(0, 0, 0, 1) };
+        if (useGtao || useSsr) bloomMrt.normal = normalView;
+        if (useSsr) {
+          bloomMrt.metalrough = vec4(metalness, roughness, 0, 1);
+          bloomMrt.lacquer = vec4(lacquerMask, 0, 0, 1);
+        }
+        scenePass.setMRT(mrt(bloomMrt));
         emissiveTex = scenePass.getTextureNode('bloomEmissive');
       }
 
@@ -230,6 +288,7 @@ export class PostFx {
     this._emissivePass = emissivePass;
     this._bloomPass = bloomPass;
     this._gtaoPass = gtaoPass;
+    this._ssrPass = ssrPass;
     this._pipeline = pipeline;
     return pipeline;
   }
@@ -261,6 +320,7 @@ export class PostFx {
     this._enabled = false;
     this._effects.bloom = false;
     this._effects.gtao = false;
+    this._effects.ssr = false;
     this._failed = true;
     this._teardown();
   }
@@ -313,6 +373,7 @@ export class PostFx {
       resolutionScale: this._resolutionScale,
       gtaoScale: this._gtaoScale,
       gtaoEnabled: this._effects.gtao,
+      ssrEnabled: this._effects.ssr,
       bloomEnabled: this._effects.bloom,
       cachedMrtMaterials: this._cachedMrtMats.length,
     };
@@ -330,6 +391,10 @@ export class PostFx {
     if (this._gtaoPass) {
       if (typeof this._gtaoPass.dispose === 'function') this._gtaoPass.dispose();
       this._gtaoPass = null;
+    }
+    if (this._ssrPass) {
+      if (typeof this._ssrPass.dispose === 'function') this._ssrPass.dispose();
+      this._ssrPass = null;
     }
     if (this._emissivePass) {
       if (typeof this._emissivePass.dispose === 'function') this._emissivePass.dispose();
@@ -350,6 +415,7 @@ export class PostFx {
     this._enabled = false;
     this._effects.bloom = false;
     this._effects.gtao = false;
+    this._effects.ssr = false;
     this._teardown();
   }
 }

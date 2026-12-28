@@ -1,3 +1,4 @@
+import { materialReflectionMask } from '../reflectionpolicy.js';
 // Procedural PBR and WebGPU/TSL materials and CanvasTexture generators for the 3D piano.
 // Key visible surfaces (case body, hammer felt, recessed interior wood/spruce, and keys)
 // use MeshPhysicalNodeMaterial with procedural TSL shading and a clean try/catch fallback
@@ -411,6 +412,14 @@ export function createPianoMaterials() {
     clearcoat: 0.85,
     clearcoatRoughness: 0.16,
   });
+  body.userData.reflectionMask = materialReflectionMask({
+    roughness: initial.roughness,
+    clearcoat: initial.clearcoat,
+  });
+  nameboard.userData.reflectionMask = materialReflectionMask({
+    roughness: nameboard.roughness,
+    clearcoat: nameboard.clearcoat,
+  });
 
   const keybedDark = new THREE.MeshStandardMaterial({
     color: 0x070709,
@@ -428,6 +437,8 @@ export function createPianoMaterials() {
     roughness: 0.95,
     metalness: 0.0,
   });
+  keybedDark.userData.reflectionMask = 0;
+  felt.userData.reflectionMask = 0;
 
   const spruce = createSpruceMaterial(spruceTex);
 
@@ -516,6 +527,7 @@ export function applyBodyFinish(materials, finishSpec, colorHex) {
   mat.metalness = spec.metalness;
   mat.clearcoat = spec.clearcoat;
   mat.clearcoatRoughness = spec.clearcoatRoughness;
+  mat.userData.reflectionMask = materialReflectionMask({ roughness: spec.roughness, clearcoat: spec.clearcoat });
   const grain = spec.woodGrain || 0;
   mat.map = grain > 0 ? materials._textures.woodTex : materials._textures.flatWhiteTex;
   mat.bumpMap = grain > 0 ? materials._textures.woodBumpTex : materials._textures.flatBumpTex;
