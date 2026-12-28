@@ -13,6 +13,10 @@ import {
  * hall reverb / mastering bus. Steady-state note excitation performs zero
  * Web Audio node allocations and degrades cleanly to a no-op when no Web Audio
  * context is available (e.g. headless Node tests).
+ *
+ * The player schedules events up to LOOKAHEAD_S ahead on the audio clock, so
+ * held-key and damper state are tracked as time-stamped events and resolved at
+ * the event's own audio-clock time rather than at pump time.
  */
 export class SympatheticResonanceBus {
   constructor({ context = null, voice = DEFAULT_VOICE, maxVoices = MAX_SYMPATHETIC_VOICES } = {}) {
@@ -20,7 +24,8 @@ export class SympatheticResonanceBus {
     this._voice = voice;
     this._maxVoices = Math.max(1, Math.min(MAX_SYMPATHETIC_VOICES, maxVoices | 0));
     this._damperDepth = 0;
-    this._heldKeys = new Set();
+    this._damperEvents = [];
+    this._keyEvents = [];
     this._active = false;
     this._input = null;
     this._output = null;
@@ -89,51 +94,71 @@ export class SympatheticResonanceBus {
 
   setDamperDepth(depth, atTime) {
     const next = Math.max(0, Math.min(1, Number(depth) || 0));
+    const at = this._at(atTime);
     this._damperDepth = next;
-    this._syncMasterGain(atTime);
+    let i = this._damperEvents.length;
+    while (i > 0 && this._damperEvents[i - 1].at > at) i -= 1;
+    this._damperEvents.splice(i, 0, { at, depth: next });
+    this._prune();
+    if (this._active && this._ctx && this._damperGain) {
+      const target = damperResonanceGain(next, this._voice);
+      this._damperGain.gain.setTargetAtTime(target, at, 0.04);
+    }
   }
 
   noteOn(midi, velocity, atTime) {
-    this._heldKeys.add(midi);
+    const at = this._at(atTime);
+    this._keyEvents.push({ midi, on: at, off: null });
+    this._prune();
     if (!this._active || !this._ctx) return 0;
 
-    const targets = sympatheticCoupling(midi, this._heldKeys, this._damperDepth, {
+    const depth = this._damperAt(at);
+    const held = this._heldAt(at);
+    const targets = sympatheticCoupling(midi, held, depth, {
       voice: this._voice,
       velocity,
       maxVoices: Math.min(4, this._maxVoices),
     });
     if (targets.length === 0) return 0;
 
-    const now = Number.isFinite(atTime) ? Math.max(this._ctx.currentTime, atTime) : this._ctx.currentTime;
     // Ensure bus output opens even when damper=0 for silently held sympathetic keys.
-    if (this._damperGain && this._damperDepth <= 0.02) {
+    if (this._damperGain && depth <= 0.02) {
       const heldGain = damperResonanceGain(0.45, this._voice);
-      this._damperGain.gain.setTargetAtTime(heldGain, now, 0.03);
+      this._damperGain.gain.setTargetAtTime(heldGain, at, 0.03);
     }
 
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
-      const slot = this._pickSlot(t.midi, now);
+      const slot = this._pickSlot(t.midi, at);
       slot.midi = t.midi;
-      slot.until = now + t.decayS;
-      slot.filter.frequency.setValueAtTime(t.freq, now);
-      slot.env.gain.cancelScheduledValues(now);
-      slot.env.gain.setTargetAtTime(t.gain, now, 0.025);
-      slot.env.gain.setTargetAtTime(0.0001, now + 0.06, t.decayS * 0.35);
+      slot.until = at + t.decayS;
+      slot.filter.frequency.setValueAtTime(t.freq, at);
+      slot.env.gain.cancelScheduledValues(at);
+      slot.env.gain.setTargetAtTime(t.gain, at, 0.025);
+      slot.env.gain.setTargetAtTime(0.0001, at + 0.06, t.decayS * 0.35);
     }
     return targets.length;
   }
 
-  noteOff(midi) {
-    this._heldKeys.delete(midi);
+  noteOff(midi, atTime) {
+    const at = this._at(atTime);
+    for (let i = this._keyEvents.length - 1; i >= 0; i -= 1) {
+      const e = this._keyEvents[i];
+      if (e.midi === midi && e.off === null) { e.off = at; break; }
+    }
+    this._prune();
     if (!this._active || !this._ctx) return;
-    if (this._damperDepth <= 0.02 && this._heldKeys.size === 0) {
-      this._syncMasterGain(this._ctx.currentTime);
+    if (this._damperAt(at) <= 0.02) {
+      const held = this._heldAt(at);
+      if (held.size === 0 && this._damperGain) {
+        this._damperGain.gain.setTargetAtTime(0, at, 0.04);
+      }
     }
   }
 
   reset() {
-    this._heldKeys.clear();
+    this._damperEvents.length = 0;
+    this._keyEvents.length = 0;
     this._damperDepth = 0;
     if (!this._active || !this._ctx) return;
     const now = this._ctx.currentTime;
@@ -169,6 +194,44 @@ export class SympatheticResonanceBus {
     this._active = false;
   }
 
+  _at(atTime) {
+    const now = this._ctx && Number.isFinite(this._ctx.currentTime) ? this._ctx.currentTime : 0;
+    return Number.isFinite(atTime) ? Math.max(now, atTime) : now;
+  }
+
+  _damperAt(t) {
+    let depth = 0;
+    for (let i = 0; i < this._damperEvents.length; i += 1) {
+      const e = this._damperEvents[i];
+      if (e.at <= t && (this._damperEvents[i + 1] === undefined || this._damperEvents[i + 1].at > t)) depth = e.depth;
+    }
+    return depth;
+  }
+
+  _heldAt(t) {
+    const held = new Set();
+    for (let i = 0; i < this._keyEvents.length; i += 1) {
+      const e = this._keyEvents[i];
+      if (e.on <= t && (e.off === null || e.off > t)) held.add(e.midi);
+    }
+    return held;
+  }
+
+  _prune() {
+    const now = this._ctx && Number.isFinite(this._ctx.currentTime) ? this._ctx.currentTime : 0;
+    const cutoff = now - 8;
+    if (this._keyEvents.length > 64) {
+      this._keyEvents = this._keyEvents.filter((e) => e.off === null || e.off >= cutoff);
+    }
+    if (this._damperEvents.length > 32) {
+      let lastOld = -1;
+      for (let i = 0; i < this._damperEvents.length; i += 1) {
+        if (this._damperEvents[i].at <= cutoff) lastOld = i;
+      }
+      if (lastOld > 0) this._damperEvents = this._damperEvents.slice(lastOld);
+    }
+  }
+
   _pickSlot(midi, now) {
     // Reuse an existing slot tuned to the same string, or an expired slot, else round-robin.
     for (let i = 0; i < this._slots.length; i++) {
@@ -185,7 +248,7 @@ export class SympatheticResonanceBus {
   _syncMasterGain(atTime) {
     if (!this._active || !this._ctx || !this._damperGain) return;
     const now = Number.isFinite(atTime) ? Math.max(this._ctx.currentTime, atTime) : this._ctx.currentTime;
-    const target = damperResonanceGain(this._damperDepth, this._voice);
+    const target = damperResonanceGain(this._damperAt(now), this._voice);
     this._damperGain.gain.cancelScheduledValues(now);
     this._damperGain.gain.setTargetAtTime(target, now, 0.04);
   }

@@ -312,6 +312,7 @@ export class Player {
     this.clock.play();
     this._syncToneFilterNow(this.pedalState.down.soft);
     if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    if (this.resonance) this.resonance.setDamperDepth(this.pedalState.damperDepth(), Tone.getContext().currentTime);
     this._emit();
     this.pump();
   }
@@ -337,6 +338,7 @@ export class Player {
     this.pedalState.reset(this.time);
     this._syncToneFilterNow(this.pedalState.down.soft);
     if (this.samplerBank) this.samplerBank.setDamperDepth(this.pedalState.damperDepth());
+    if (this.resonance) this.resonance.setDamperDepth(this.pedalState.damperDepth(), Tone.getContext().currentTime);
     this.hands.seek(this.time);
     this._emit();
   }
@@ -415,7 +417,7 @@ export class Player {
   _release(midi, time) {
     if (!this.ready || !this.samplerBank) return;
     this.samplerBank.triggerRelease(midi, this.clock.clockFor(time));
-    if (this.resonance) this.resonance.noteOff(midi);
+    if (this.resonance) this.resonance.noteOff(midi, this.clock.clockFor(time));
   }
 
   _pedal(name, down, time, depth = down ? 1 : 0) {

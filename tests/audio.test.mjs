@@ -368,3 +368,31 @@ test('SympatheticResonanceBus degrades cleanly without Web Audio and handles moc
   bus.dispose();
   assert.equal(bus.active, false);
 });
+
+test('SympatheticResonanceBus resolves held keys and damper depth at the audio-clock time', () => {
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime() {},
+    setTargetAtTime() {},
+    cancelScheduledValues() {},
+  });
+  const mockCtx = {
+    currentTime: 0,
+    createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: 'bandpass', frequency: makeParam(), Q: makeParam(), connect() {}, disconnect() {} }),
+  };
+  const bus = new SympatheticResonanceBus({ context: mockCtx, voice: 'grand' });
+
+  // Damper down is scheduled 5 s ahead: an attack at 1 s must not see it.
+  bus.setDamperDepth(1, 5.0);
+  assert.equal(bus.noteOn(60, 0.8, 1.0), 0, 'future damper-down must not excite an earlier attack');
+  assert.ok(bus.noteOn(60, 0.8, 6.0) > 0, 'attack after the damper time couples');
+
+  // A key scheduled at 9 s is not held for an attack at 8 s, but is at 9.5 s.
+  const bus2 = new SympatheticResonanceBus({ context: mockCtx, voice: 'grand' });
+  bus2.noteOn(72, 0.8, 9.0);
+  assert.equal(bus2.noteOn(60, 0.8, 8.0), 0, 'future held key must not couple an earlier attack');
+  assert.ok(bus2.noteOn(60, 0.8, 9.5) > 0, 'held key couples a later attack');
+  bus2.noteOff(72, 10.0);
+  assert.equal(bus2.noteOn(60, 0.8, 10.5), 0, 'released key no longer couples');
+});
