@@ -10,11 +10,13 @@ import {
   handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
+  torsoBreathing,
   headGazeTarget,
   pedalFootAngles,
   characterVisibilityPolicy,
 } from './characterpolicy.js';
 import { extractHumanoidBones, vrmFacingYaw } from './characterbones.js';
+import { CharacterSpringRig } from './characterspring.js';
 
 const FINGER_KEY_PREFIX = Object.freeze([
   null,
@@ -243,6 +245,15 @@ export class CharacterRig {
     this._seatedPelvisY = this.anchor.pelvisPos[1];
     this._calibrateSeatedRoot();
 
+    // VRM 0.x / 1.0 secondary animation (hair, bust/chest, clothing) Verlet solver.
+    this.root.updateMatrixWorld(true);
+    this.springRig = new CharacterSpringRig(gltfJson, resolveNode, this.modelRoot, {
+      bones: this.bones,
+      scale: this.anchor.scale,
+    });
+    this.hasSprings = this.springRig.hasSprings;
+    this._springInitialized = false;
+
     // Pre-allocated scratch buffers (zero GC in update()).
     this._vA = new THREE.Vector3();
     this._vB = new THREE.Vector3();
@@ -257,6 +268,7 @@ export class CharacterRig {
 
     this._ikOut = { elbow: [0, 0, 0], target: [0, 0, 0], reachRatio: 0, clamped: false };
     this._swayOut = { leanX: 0, leanZ: 0, spineYaw: 0, spinePitch: 0, chestRoll: 0 };
+    this._breathOut = { spinePitch: 0, chestPitch: 0 };
     this._gazeOut = { targetX: 0, targetY: 0, targetZ: 1.5, yaw: 0, pitch: -0.35 };
     this._pedalOut = {
       leftAnklePitch: -0.16,
@@ -289,6 +301,9 @@ export class CharacterRig {
     this._smoothGazePitch = -0.32;
     this._smoothPedalState = { unaCorda: 0, sostenuto: 0, damper: 0 };
     this._smoothLeftFootX = this._pedalTargets.unaCordaX;
+    this._elapsedTime = 0;
+    this._prevEnergy = 0;
+    this._smoothImpulse = 0;
     this._lastOpacity = 1;
     this._headHidden = false;
   }
@@ -587,6 +602,10 @@ export class CharacterRig {
     );
     this.bench.group.visible = this.anchor.showBench;
     this._applyRootPosition(this._smoothLeanX);
+    if (this.springRig?.hasSprings) {
+      this.root.updateMatrixWorld(true);
+      this.springRig.reset();
+    }
   }
 
   _applyDeltaEuler(boneKey, rx, ry, rz) {
@@ -811,6 +830,11 @@ export class CharacterRig {
       this._headHidden = hideHead;
       const s = hideHead ? 0.0001 : 1.0;
       this.bones.head.scale.setScalar(s);
+      // Reset hair spring tails when restoring head from 0.0001 scale to prevent explosion.
+      if (!hideHead && this.springRig?.hasSprings) {
+        this.root.updateMatrixWorld(true);
+        this.springRig.reset('hair');
+      }
     }
 
     if (Math.abs(policy.opacity - this._lastOpacity) > 0.01) {
@@ -833,6 +857,22 @@ export class CharacterRig {
     const step = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
     const alpha = 1 - Math.exp(-9.0 * step);
     const pedalAlpha = 1 - Math.exp(-18.0 * step);
+    this._elapsedTime += step;
+
+    const e = Math.min(1, Math.max(0, Number(energy) || 0));
+    const energyDelta = Math.max(0, e - this._prevEnergy);
+    this._prevEnergy = e;
+    this._smoothImpulse = Math.min(1, this._smoothImpulse * Math.exp(-7.0 * step) + energyDelta * 1.4);
+
+    // Note attacks nudge the chest spring chain directly instead of pitching the
+    // whole torso, so the bust jiggles without shaking upper body and head.
+    if (this.springRig?.hasSprings && energyDelta > 0.02) {
+      const k = Math.min(1, energyDelta / 0.5);
+      this.root.getWorldQuaternion(this._qA);
+      this._vA.set(0, 0, -1).applyQuaternion(this._qA);
+      this.springRig.push('chest', this._vA.multiplyScalar(0.010 * k));
+    }
+
 
     const posL = hands?.L?.pos;
     const posR = hands?.R?.pos;
@@ -843,8 +883,9 @@ export class CharacterRig {
     this._wristRArr[1] = posR ? posR.y : 1.5;
     this._wristRArr[2] = posR ? posR.z : 5.5;
 
-    // 1. Torso sway & seated pelvis placement (hips stay planted on bench cushion)
-    const sway = torsoSway(this._wristLArr[0], this._wristRArr[0], energy, this._swayOut);
+    // 1. Torso sway, subtle breathing/strike impulse & seated pelvis placement
+    const sway = torsoSway(this._wristLArr[0], this._wristRArr[0], e, this._swayOut);
+    const breath = torsoBreathing(this._elapsedTime, e, this._smoothImpulse, this._breathOut);
     this._smoothLeanX += (sway.leanX - this._smoothLeanX) * alpha;
     this._smoothLeanZ += (sway.leanZ - this._smoothLeanZ) * alpha;
     this._smoothYaw += (sway.spineYaw - this._smoothYaw) * alpha;
@@ -859,13 +900,13 @@ export class CharacterRig {
     this._applyRootPosition(this._smoothLeanX);
     this._applyDeltaEuler(
       'spine',
-      -forwardSign * this._smoothPitch * 0.55,
+      -forwardSign * (this._smoothPitch * 0.55 + breath.spinePitch),
       this._smoothYaw * 0.55,
       forwardSign * this._smoothRoll * 0.5,
     );
     this._applyDeltaEuler(
       'chest',
-      -forwardSign * this._smoothPitch * 0.45,
+      -forwardSign * (this._smoothPitch * 0.45 + breath.chestPitch),
       this._smoothYaw * 0.45,
       forwardSign * this._smoothRoll * 0.5,
     );
@@ -915,8 +956,20 @@ export class CharacterRig {
     if (hands?.L) this._poseFingers('L', hands.L);
     if (hands?.R) this._poseFingers('R', hands.R);
 
-    // 6. Camera-preset occlusion & near-head protection
+    // 6. Camera-preset occlusion & near-head protection (applies head scale)
     this._applyVisibilityPolicy(preset, camera);
+
+    // 7. VRM spring-bone secondary animation (hair & bust gravity/inertia).
+    // Seed tails after the first seated pose frame to prevent a launch-frame whip.
+    if (this.springRig?.hasSprings) {
+      this.root.updateMatrixWorld(true);
+      if (!this._springInitialized) {
+        this.springRig.reset();
+        this._springInitialized = true;
+      } else {
+        this.springRig.update(step, { skipHair: this._headHidden });
+      }
+    }
   }
 
   dispose() {
