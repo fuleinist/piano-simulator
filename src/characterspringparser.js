@@ -24,7 +24,7 @@ export const SPRING_GROUP_LIMITS = Object.freeze({
   chest: Object.freeze({
     stiffnessMin: 0.25,
     stiffnessMax: 4.0,
-    dragMin: 0.35,
+    dragMin: 0.05,
     dragMax: 0.95,
     gravityMin: 0.0,
     gravityMax: 1.5,
