@@ -83,7 +83,7 @@ export class Backdrop {
     this.quad.frustumCulled = false; this.quad.renderOrder = -1; this.quad.visible = false;
     if (this.scene) this.scene.add(this.quad);
 
-    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(PLANE, PLANE), new THREE.ShadowMaterial({ opacity: 0 }));
+    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(PLANE, PLANE), new THREE.ShadowMaterial({ opacity: 0, depthWrite: false }));
     this.shadow.rotation.x = -Math.PI / 2; this.shadow.position.y = PLATE_Y + 0.01;
     this.shadow.receiveShadow = true; this.shadow.visible = false;
     if (this.scene) this.scene.add(this.shadow);
