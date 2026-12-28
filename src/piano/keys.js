@@ -145,6 +145,8 @@ export function buildKeyboardAssembly(materials) {
       target: 0,
       glow: 0,
       glowTarget: 0,
+      velocity: 0,
+      contact: { creviceAo: 0, gapGlow: 0, feltBounce: 0 },
       color: new THREE.Color(0xffffff),
     };
     keys.set(m, entry);
