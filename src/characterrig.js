@@ -864,6 +864,16 @@ export class CharacterRig {
     this._prevEnergy = e;
     this._smoothImpulse = Math.min(1, this._smoothImpulse * Math.exp(-7.0 * step) + energyDelta * 1.4);
 
+    // Note attacks nudge the chest spring chain directly instead of pitching the
+    // whole torso, so the bust jiggles without shaking upper body and head.
+    if (this.springRig?.hasSprings && energyDelta > 0.02) {
+      const k = Math.min(1, energyDelta / 0.5);
+      this.root.getWorldQuaternion(this._qA);
+      this._vA.set(0, 0, -1).applyQuaternion(this._qA);
+      this.springRig.push('chest', this._vA.multiplyScalar(0.010 * k));
+    }
+
+
     const posL = hands?.L?.pos;
     const posR = hands?.R?.pos;
     this._wristLArr[0] = posL ? posL.x : -7.5;

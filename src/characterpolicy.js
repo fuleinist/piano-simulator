@@ -385,7 +385,7 @@ export function torsoBreathing(timeSec, energy = 0, energyImpulse = 0, out = nul
   // Calm ~15.5 breaths/min cycle (~0.26 Hz), subtly deeper when actively playing.
   const breath = Math.sin(t * 1.62) * (0.012 + e * 0.008);
   // Expressive forward dip on fresh chord attacks.
-  const strikeDip = imp * 0.075;
+  const strikeDip = imp * 0.032;
 
   res.spinePitch = clamp(breath * 0.4 + strikeDip * 0.45, -0.05, 0.06);
   res.chestPitch = clamp(breath * 0.6 + strikeDip * 0.55, -0.05, 0.06);

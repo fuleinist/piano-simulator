@@ -39,6 +39,8 @@ export class CharacterSpringRig {
     this._segAP = new THREE.Vector3();
     this._closest = new THREE.Vector3();
     this._push = new THREE.Vector3();
+    this._kickAxis = new THREE.Vector3();
+    this._kickQ = new THREE.Quaternion();
     this._parentQ = new THREE.Quaternion();
     this._parentQInv = new THREE.Quaternion();
     this._qDelta = new THREE.Quaternion();
@@ -224,6 +226,62 @@ export class CharacterSpringRig {
       }
     }
     return pushed;
+  }
+
+  /**
+   * Inject a Verlet velocity kick into the root joints of every chain in
+   * `group`. `deltaWorld` is a world-space vector in character metres; its
+   * component along each bone's rest axis is discarded so the kick always
+   * bends the bone instead of telescoping it. Body bones are never touched.
+   */
+  push(group, deltaWorld) {
+    if (!this.hasSprings) return 0;
+    let n = 0;
+    for (let c = 0; c < this.chains.length; c++) {
+      const chain = this.chains[c];
+      if (chain.group !== group) continue;
+      const joints = chain.joints;
+      const center = chain.centerNode;
+      if (!joints.length) continue;
+      let centerScale = 1;
+      if (center) {
+        center.updateWorldMatrix(true, false);
+        this._centerInv.copy(center.matrixWorld).invert();
+        const e = center.matrixWorld.elements;
+        centerScale = Math.hypot(e[0], e[1], e[2]) || 1;
+      }
+      for (let j = 0; j < joints.length; j++) {
+        const joint = joints[j];
+        // Kick only chain roots; child joints follow through constraint.
+        if (j > 0 && joint.node.parent === joints[j - 1].node) continue;
+        const parent = joint.node.parent;
+        if (parent) {
+          parent.updateWorldMatrix(true, false);
+          parent.getWorldQuaternion(this._kickQ);
+        } else {
+          this._kickQ.identity();
+        }
+        // Drop the component parallel to the bone's rest axis.
+        this._kickAxis
+          .copy(joint.boneAxisLocal)
+          .applyQuaternion(joint.initialLocalRotation)
+          .applyQuaternion(this._kickQ)
+          .normalize();
+        this._push.copy(deltaWorld);
+        this._push.addScaledVector(this._kickAxis, -this._push.dot(this._kickAxis));
+        const mag = this._push.length();
+        if (mag <= 1e-9) continue;
+        if (center) {
+          this._push.transformDirection(this._centerInv).multiplyScalar((mag * this.scale) / centerScale);
+        } else {
+          this._push.multiplyScalar(this.scale);
+        }
+        // Pure velocity: subtract from prevTail so inertia = curr - prev gains delta.
+        joint.prevTail.sub(this._push);
+        n++;
+      }
+    }
+    return n;
   }
 
   /**
