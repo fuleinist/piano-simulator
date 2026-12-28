@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { builtinAOContext, clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, vec4 } from 'three/tsl';
+import { builtinAOContext, clearcoat, float, metalness, mrt, normalView, output, pass, roughness, screenUV, uv, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -265,7 +265,21 @@ export class PostFx {
         emissivePass = pass(this._backdrop.planeScene, camera);
         emissivePass.setMRT(mrtSpec);
         emissivePass.setResolutionScale(this._resolutionScale);
-        emissiveTex = emissivePass.getTextureNode('bloomEmissive');
+        const rawEmissive = emissivePass.getTextureNode('bloomEmissive');
+        // Occlude backdrop bloom by scenePass depth so glowing worlds (e.g. stars, impasto)
+        // never bleed through opaque foreground geometry (piano, VRM character, bench, hands).
+        const scenePassDepth = scenePass.getTextureNode('depth');
+        if (scenePassDepth) {
+          const depthSample = typeof scenePassDepth.sample === 'function'
+            ? scenePassDepth.sample(uv()).r
+            : scenePassDepth.r;
+          const isBackdropPixel = this.renderer && this.renderer.reversedDepthBuffer === true
+            ? depthSample.lessThanEqual(0.00001)
+            : depthSample.greaterThanEqual(0.99999);
+          emissiveTex = isBackdropPixel.select(rawEmissive, vec4(0, 0, 0, 0));
+        } else {
+          emissiveTex = rawEmissive;
+        }
       } else {
         const bloomMrt = { output, bloomEmissive: vec4(0, 0, 0, 1) };
         if (useGtao || useSsr) bloomMrt.normal = normalView;

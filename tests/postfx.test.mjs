@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PerspectiveCamera, Scene } from 'three/webgpu';
+import { Mesh, NodeMaterial, PerspectiveCamera, PlaneGeometry, Scene, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
+import { Backdrop } from '../src/backdrop.js';
 import { BLOOM_RESOLUTION_SCALES, PostFx } from '../src/postfx.js';
 import { fallboardPlanarSpec, materialReflectionMask, reflectionConfigForTier } from '../src/reflectionpolicy.js';
 import { GTAO_TIER_CONFIG, aaModeForTier, resolvePostFxPolicy } from '../src/postfxpolicy.js';
@@ -156,7 +157,7 @@ test('PostFx logs one warning, stays off, and falls back to direct render if pip
 
 test('bright backdrop world elements register selective MRT bloomEmissive outputs without altering bloom-off mrtNode', () => {
   const u = createUniforms();
-  for (const id of ['stage', 'ocean', 'lake', 'forest', 'blackhole', 'stars']) {
+  for (const id of ['stage', 'ocean', 'lake', 'forest', 'blackhole', 'stars', 'impasto']) {
     const world = createWorld(id, { uniforms: u });
     world.build();
     const emissiveMeshes = [];
@@ -358,4 +359,70 @@ test('PostFx wires SMAANode as the final WebGPU pass and disposes cleanly on dis
   assert.equal(smaaDisposed, true, 'disabling smaa disposes SMAANode');
   assert.equal(postfx.metrics().smaaEnabled, false);
   postfx.dispose();
+});
+
+test('PostFx occludes backdrop bloomEmissive by scenePass depth (standard & reversed) and compiles to WGSL', () => {
+  for (const reversedDepthBuffer of [false, true]) {
+    const renderer = makeFakeRenderer();
+    renderer.reversedDepthBuffer = reversedDepthBuffer;
+    let bloomInput = null;
+    class FakePipeline {
+      constructor(r) { this.renderer = r; this.outputNode = null; }
+      render() {}
+      dispose() {}
+    }
+    const postfx = new PostFx(renderer, {
+      PipelineClass: FakePipeline,
+      bloomFn: (tex) => {
+        bloomInput = tex;
+        return tex;
+      },
+    });
+    const planeScene = new Scene();
+    postfx.setBackdrop({ planeScene, _outgoing: null, fade: 1 });
+    postfx.enable('bloom');
+
+    const stageScene = new Scene();
+    const camera = new PerspectiveCamera();
+    postfx.render(stageScene, camera);
+
+    assert.ok(bloomInput && bloomInput.isNode, 'passes a TSL node into bloomFn');
+    assert.notEqual(
+      bloomInput,
+      postfx._emissivePass.getTextureNode('bloomEmissive'),
+      'masks raw backdrop bloomEmissive by scenePass depth before bloom blur',
+    );
+
+    const wgslRenderer = new WebGPURenderer({
+      canvas: { width: 1, height: 1, style: {}, addEventListener() {}, removeEventListener() {} },
+    });
+    wgslRenderer._bindings = { getSharedBindGroup: (g) => g };
+    wgslRenderer.hasFeature = () => true;
+    wgslRenderer.backend.capabilities.getUniformBufferLimit = () => 65536;
+    const mat = new NodeMaterial();
+    mat.fragmentNode = bloomInput;
+    const builder = new WGSLNodeBuilder(new Mesh(new PlaneGeometry(2, 2), mat), wgslRenderer);
+    builder.camera = camera;
+    builder.build();
+    assert.match(builder.fragmentShader, /texture_depth_2d/, 'samples scenePass depth texture in WGSL');
+    if (reversedDepthBuffer) {
+      assert.match(builder.fragmentShader, /<= 0\.00001/, 'reversed depth keeps cleared background at <= 1e-5');
+    } else {
+      assert.match(builder.fragmentShader, />= 0\.99999/, 'standard depth keeps cleared background at >= 0.99999');
+    }
+
+    postfx.dispose();
+  }
+});
+
+test('Backdrop shadow-catcher keeps depthWrite disabled so below-horizon backdrop bloom is never masked out', () => {
+  const stageScene = new Scene();
+  const camera = new PerspectiveCamera();
+  const backdrop = new Backdrop(null, stageScene, camera, null, null, null);
+  try {
+    assert.equal(backdrop.shadow.material.depthWrite, false, 'ShadowMaterial must not write fake depth into scenePass');
+    assert.equal(backdrop.quad.material.depthWrite, false, 'backdrop composite quad must not write depth into scenePass');
+  } finally {
+    backdrop.dispose();
+  }
 });
