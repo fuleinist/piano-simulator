@@ -654,10 +654,23 @@ export class CharacterRig {
     this._hipArr[1] = this._vA.y;
     this._hipArr[2] = this._vA.z;
 
-    // Heel stays planted on FLOOR_Y so soles never sink below the stage plate;
-    // ball of the foot aligns over the active pedal spoon at pedalTipZ.
-    const ankleY = FLOOR_Y + metrics.ankleToSoleY - (pt.hasPedals ? pressAmount * 0.15 : 0);
-    const ankleZ = pt.hasPedals ? pt.pedalTipZ + metrics.ankleToBallZ : pt.pedalTipZ;
+    // With pedals, keep the heel on FLOOR_Y and place the ball sole on the
+    // pedal spoon top. Pitch the foot up around the ankle by the pedal height
+    // so the chunky shoe rests on the blade instead of swallowing it.
+    let ankleY = FLOOR_Y + metrics.ankleToSoleY - (pt.hasPedals ? pressAmount * 0.15 : 0);
+    let ankleZ = pt.hasPedals ? pt.pedalTipZ + metrics.ankleToBallZ : pt.pedalTipZ;
+    let footPitch = anklePitchRad;
+    if (pt.hasPedals) {
+      const ballZ = Math.max(2.5, metrics.ankleToBallZ);
+      const soleY = Math.max(1.5, metrics.ankleToSoleY);
+      const lift = Math.max(0, pt.pedalTopY - pressAmount * (pt.pedalTravelY || 0) - FLOOR_Y);
+      const heelSpan = Math.max(ballZ * 1.35, 4.5);
+      footPitch = -Math.asin(Math.min(0.85, lift / heelSpan));
+      const sinP = Math.sin(footPitch);
+      const cosP = Math.cos(footPitch);
+      ankleY = FLOOR_Y + lift + sinP * ballZ + cosP * soleY;
+      ankleZ = pt.pedalTipZ + cosP * ballZ - sinP * soleY;
+    }
 
     this._ankleArr[0] = footX;
     this._ankleArr[1] = Math.max(FLOOR_Y + metrics.ankleToSoleY - 0.15, ankleY);
@@ -677,7 +690,7 @@ export class CharacterRig {
 
     this._aimBoneTowardWorld(upperKey, ik.elbow[0], ik.elbow[1], ik.elbow[2]);
     this._aimBoneTowardWorld(lowerKey, ik.target[0], ik.target[1], ik.target[2]);
-    this._orientFoot(side, pt.hasPedals ? anklePitchRad : 0);
+    this._orientFoot(side, pt.hasPedals ? footPitch : 0);
   }
 
   _orientHand(side, handCtrl) {
