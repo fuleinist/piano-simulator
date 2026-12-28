@@ -6,6 +6,7 @@ import {
   SCENE_UNITS_PER_METER,
   FLOOR_Y,
   seatedAnchor,
+  pedalTargets,
   handTargetOffset,
   solveTwoBoneIK,
   torsoSway,
@@ -185,12 +186,17 @@ export class CharacterRig {
     this.format = this.rigInfo.format;
     this.hasArmChain = this.rigInfo.hasArmChain;
     this.hasFingers = this.rigInfo.hasFingers;
+    this.hasLegChain = Boolean(
+      this.bones.leftUpperLeg && this.bones.leftLowerLeg && this.bones.leftFoot &&
+      this.bones.rightUpperLeg && this.bones.rightLowerLeg && this.bones.rightFoot,
+    );
 
     // Estimate standing height in metres from head/hips/foot rest positions.
     this.modelRoot.updateMatrixWorld(true);
     const heightM = this._measureHeightM(preset?.defaultHeightM || 1.65);
     this.heightM = heightM;
     this.anchor = seatedAnchor(pianoModel, heightM);
+    this._pedalTargets = pedalTargets(pianoModel);
 
     // Build pivot holding the scaled + oriented VRM model.
     this.avatarPivot = new THREE.Group();
@@ -204,11 +210,16 @@ export class CharacterRig {
     this.bench = buildPianoBench(this.anchor);
     this.root.add(this.bench.group);
 
-    // Capture bind-pose quaternions, hand frames, finger axes, and segment lengths.
+    // Capture bind-pose quaternions, hand/foot frames, finger axes, and segment lengths.
     this._restQuats = new Map();
     this._restDirs = new Map();
     this._handCalib = { L: null, R: null };
     this._wristOffsets = { L: [0, 0, 0], R: [0, 0, 0] };
+    this._footCalib = { L: null, R: null };
+    this._footMetrics = {
+      L: { ankleToSoleY: 3.0, ankleToBallZ: 5.2 },
+      R: { ankleToSoleY: 3.0, ankleToBallZ: 5.2 },
+    };
     this._fingerCurlAxes = new Map();
     this._fingerAbdAxes = new Map();
     this._armLengths = {
@@ -217,10 +228,19 @@ export class CharacterRig {
       rightUpper: this.anchor.upperArmLen,
       rightLower: this.anchor.forearmLen,
     };
+    const defaultLegSeg = heightM * 0.245 * SCENE_UNITS_PER_METER;
+    this._legLengths = {
+      leftUpper: defaultLegSeg,
+      leftLower: defaultLegSeg,
+      rightUpper: defaultLegSeg,
+      rightLower: defaultLegSeg,
+    };
+    this._hipsToHipJointY = 1.6;
     this._captureBindPose();
 
-    // Position the avatar so its hips sit directly on anchor.pelvisPos.
+    // Position the avatar so its thighs rest flush on benchTopY without floating or sinking.
     this._hipsOffsetLocal = new THREE.Vector3();
+    this._seatedPelvisY = this.anchor.pelvisPos[1];
     this._calibrateSeatedRoot();
 
     // Pre-allocated scratch buffers (zero GC in update()).
@@ -238,16 +258,26 @@ export class CharacterRig {
     this._ikOut = { elbow: [0, 0, 0], target: [0, 0, 0], reachRatio: 0, clamped: false };
     this._swayOut = { leanX: 0, leanZ: 0, spineYaw: 0, spinePitch: 0, chestRoll: 0 };
     this._gazeOut = { targetX: 0, targetY: 0, targetZ: 1.5, yaw: 0, pitch: -0.35 };
-    this._pedalOut = { leftAnklePitch: 0, rightAnklePitch: 0, leftFootX: -3.2, rightFootX: 3.2 };
+    this._pedalOut = {
+      leftAnklePitch: -0.16,
+      rightAnklePitch: -0.16,
+      leftFootX: this._pedalTargets.unaCordaX,
+      rightFootX: this._pedalTargets.damperX,
+    };
 
     this._shoulderArr = [0, 0, 0];
     this._targetArr = [0, 0, 0];
+    this._hipArr = [0, 0, 0];
+    this._ankleArr = [0, 0, 0];
     this._poleL = [-0.45, -0.82, 0.35];
     this._poleR = [0.45, -0.82, 0.35];
+    // Knee bends forward (-Z) and upward (+Y) relative to the hip->ankle line.
+    this._poleLegL = [-0.12, 0.35, -0.92];
+    this._poleLegR = [0.12, 0.35, -0.92];
     this._wristLArr = [-7.5, 1.5, 5.5];
     this._wristRArr = [7.5, 1.5, 5.5];
     this._camArr = [0, 36, 103];
-    this._headArr = [0, 14, 22];
+    this._headArr = [0, 14, 19];
 
     // Smoothed kinematic state
     this._smoothLeanX = 0;
@@ -257,6 +287,8 @@ export class CharacterRig {
     this._smoothRoll = 0;
     this._smoothGazeYaw = 0;
     this._smoothGazePitch = -0.32;
+    this._smoothPedalState = { unaCorda: 0, sostenuto: 0, damper: 0 };
+    this._smoothLeftFootX = this._pedalTargets.unaCordaX;
     this._lastOpacity = 1;
     this._headHidden = false;
   }
@@ -284,36 +316,111 @@ export class CharacterRig {
       this._restQuats.set(name, bone.quaternion.clone());
     }
 
-    const pairs = [
-      ['leftUpperArm', 'leftLowerArm', 'leftUpper'],
-      ['leftLowerArm', 'leftHand', 'leftLower'],
-      ['rightUpperArm', 'rightLowerArm', 'rightUpper'],
-      ['rightLowerArm', 'rightHand', 'rightLower'],
-    ];
     const p1 = new THREE.Vector3();
     const p2 = new THREE.Vector3();
     const qInv = new THREE.Quaternion();
 
-    for (const [parentKey, childKey, lenKey] of pairs) {
-      const pBone = this.bones[parentKey];
-      const cBone = this.bones[childKey];
-      if (!pBone || !cBone) continue;
-      pBone.getWorldPosition(p1);
-      cBone.getWorldPosition(p2);
-      const worldLen = p1.distanceTo(p2);
-      if (Number.isFinite(worldLen) && worldLen > 1) {
-        this._armLengths[lenKey] = worldLen;
+    const captureChain = (pairs, lengthsOut) => {
+      for (const [parentKey, childKey, lenKey] of pairs) {
+        const pBone = this.bones[parentKey];
+        const cBone = this.bones[childKey];
+        if (!pBone || !cBone) continue;
+        pBone.getWorldPosition(p1);
+        cBone.getWorldPosition(p2);
+        const worldLen = p1.distanceTo(p2);
+        if (Number.isFinite(worldLen) && worldLen > 1) {
+          lengthsOut[lenKey] = worldLen;
+        }
+        // Direction from parent to child expressed in parent bone's local rest frame.
+        pBone.getWorldQuaternion(qInv).invert();
+        const localDir = p2.clone().sub(p1).normalize().applyQuaternion(qInv);
+        if (localDir.lengthSq() > 0.01) {
+          this._restDirs.set(parentKey, localDir.normalize());
+        }
       }
-      // Direction from parent to child expressed in parent bone's local rest frame.
-      pBone.getWorldQuaternion(qInv).invert();
-      const localDir = p2.clone().sub(p1).normalize().applyQuaternion(qInv);
-      if (localDir.lengthSq() > 0.01) {
-        this._restDirs.set(parentKey, localDir.normalize());
+    };
+
+    captureChain([
+      ['leftUpperArm', 'leftLowerArm', 'leftUpper'],
+      ['leftLowerArm', 'leftHand', 'leftLower'],
+      ['rightUpperArm', 'rightLowerArm', 'rightUpper'],
+      ['rightLowerArm', 'rightHand', 'rightLower'],
+    ], this._armLengths);
+
+    captureChain([
+      ['leftUpperLeg', 'leftLowerLeg', 'leftUpper'],
+      ['leftLowerLeg', 'leftFoot', 'leftLower'],
+      ['rightUpperLeg', 'rightLowerLeg', 'rightUpper'],
+      ['rightLowerLeg', 'rightFoot', 'rightLower'],
+    ], this._legLengths);
+
+    // Measure vertical offset between hips bone and hip sockets so thighs sit flush on benchTopY.
+    const hips = this.bones.hips;
+    const lLeg = this.bones.leftUpperLeg;
+    const rLeg = this.bones.rightUpperLeg;
+    if (hips && (lLeg || rLeg)) {
+      hips.getWorldPosition(p1);
+      let legY = 0;
+      let count = 0;
+      if (lLeg) { lLeg.getWorldPosition(p2); legY += p2.y; count++; }
+      if (rLeg) { rLeg.getWorldPosition(p2); legY += p2.y; count++; }
+      const diff = p1.y - (legY / count);
+      if (Number.isFinite(diff) && diff >= -1.0 && diff <= 6.0) {
+        this._hipsToHipJointY = diff;
       }
     }
 
     this._calibrateHandFrame('L');
     this._calibrateHandFrame('R');
+    this._calibrateFootFrame('L');
+    this._calibrateFootFrame('R');
+  }
+
+  _calibrateFootFrame(side) {
+    const prefix = side === 'L' ? 'left' : 'right';
+    const footBone = this.bones[`${prefix}Foot`];
+    if (!footBone) return;
+    const toesBone = this.bones[`${prefix}Toes`];
+
+    const pFoot = new THREE.Vector3();
+    footBone.getWorldPosition(pFoot);
+
+    // In standing VRM bind pose, soles rest at y = 0 so pFoot.y is ankle height above sole.
+    let ankleToSoleY = pFoot.y;
+    let ankleToBallZ = 5.2;
+    const fwdW = new THREE.Vector3(0, 0, -1);
+
+    if (toesBone) {
+      const pToes = new THREE.Vector3();
+      toesBone.getWorldPosition(pToes);
+      const horizX = pToes.x - pFoot.x;
+      const horizZ = pToes.z - pFoot.z;
+      const horizLen = Math.hypot(horizX, horizZ);
+      if (Number.isFinite(horizLen) && horizLen > 1.5) {
+        ankleToBallZ = Math.max(3.0, Math.min(7.0, horizLen));
+        fwdW.set(horizX / horizLen, 0, horizZ / horizLen);
+      }
+      if (!Number.isFinite(ankleToSoleY) || ankleToSoleY < 1.5 || ankleToSoleY > 6.5) {
+        ankleToSoleY = Math.max(2.4, (pFoot.y - pToes.y) + 1.2);
+      }
+    }
+    if (!Number.isFinite(ankleToSoleY) || ankleToSoleY < 1.8 || ankleToSoleY > 6.0) {
+      ankleToSoleY = 3.0;
+    }
+
+    this._footMetrics[side].ankleToSoleY = ankleToSoleY;
+    this._footMetrics[side].ankleToBallZ = ankleToBallZ;
+
+    // Build orthonormal bind-pose foot basis [X_b, Y_b, Z_b] matching canonical
+    // posed frame [+X right, +Y up, -Z toes forward].
+    const zBasis = fwdW.clone().negate().normalize();
+    const xBasis = new THREE.Vector3().crossVectors(WORLD_UP, zBasis).normalize();
+    const yBasis = new THREE.Vector3().crossVectors(zBasis, xBasis).normalize();
+    const bindBasisMat = new THREE.Matrix4().makeBasis(xBasis, yBasis, zBasis);
+    const qBindBasis = new THREE.Quaternion().setFromRotationMatrix(bindBasisMat);
+    const qFootWorld = new THREE.Quaternion();
+    footBone.getWorldQuaternion(qFootWorld);
+    this._footCalib[side] = qBindBasis.invert().multiply(qFootWorld);
   }
 
   _calibrateHandFrame(side) {
@@ -453,14 +560,17 @@ export class CharacterRig {
     } else {
       this._hipsOffsetLocal.set(0, this.heightM * 0.52 * SCENE_UNITS_PER_METER, 0);
     }
-    this._applyRootPosition(0, 0);
+    this._seatedPelvisY = this.anchor.benchTopY + this.anchor.thighRadius + this._hipsToHipJointY;
+    this._applyRootPosition(0);
   }
 
-  _applyRootPosition(leanX, leanZ) {
+  _applyRootPosition(leanX) {
+    // Keep pelvis firmly planted over the bench in Z (forward engagement is
+    // driven by spinePitch) and damp lateral hip slide so thighs stay on cushion.
     this.avatarPivot.position.set(
-      this.anchor.pelvisPos[0] - this._hipsOffsetLocal.x + leanX,
-      this.anchor.pelvisPos[1] - this._hipsOffsetLocal.y,
-      this.anchor.pelvisPos[2] - this._hipsOffsetLocal.z + leanZ,
+      this.anchor.pelvisPos[0] - this._hipsOffsetLocal.x + leanX * 0.45,
+      this._seatedPelvisY - this._hipsOffsetLocal.y,
+      this.anchor.pelvisPos[2] - this._hipsOffsetLocal.z,
     );
   }
 
@@ -468,13 +578,15 @@ export class CharacterRig {
     if (pianoModel === this.pianoModel) return;
     this.pianoModel = pianoModel;
     this.anchor = seatedAnchor(pianoModel, this.heightM);
+    this._pedalTargets = pedalTargets(pianoModel);
+    this._seatedPelvisY = this.anchor.benchTopY + this.anchor.thighRadius + this._hipsToHipJointY;
     this.bench.group.position.set(
       this.anchor.benchPos[0],
       this.anchor.benchPos[1],
       this.anchor.benchPos[2],
     );
     this.bench.group.visible = this.anchor.showBench;
-    this._applyRootPosition(this._smoothLeanX, this._smoothLeanZ);
+    this._applyRootPosition(this._smoothLeanX);
   }
 
   _applyDeltaEuler(boneKey, rx, ry, rz) {
@@ -507,6 +619,78 @@ export class CharacterRig {
     this._qA.setFromUnitVectors(this._vD, this._vC);
     bone.quaternion.copy(this._qA).multiply(restQuat);
     bone.updateMatrixWorld(true);
+  }
+
+  _orientFoot(side, anklePitchRad) {
+    const footKey = side === 'L' ? 'leftFoot' : 'rightFoot';
+    const footBone = this.bones[footKey];
+    const calib = this._footCalib[side];
+    if (!footBone || !calib || !footBone.parent) return;
+
+    // Positive anklePitchRad = toe down (plantarflexion) -> negative rotation around +X.
+    // Negative anklePitchRad = toe up (dorsiflexion on raised pedal) -> positive rotation around +X.
+    this._qA.setFromAxisAngle(WORLD_RIGHT, -anklePitchRad);
+    this._qD.copy(this._qA).multiply(calib);
+
+    footBone.parent.updateWorldMatrix(true, false);
+    footBone.parent.getWorldQuaternion(this._qParentInv).invert();
+    footBone.quaternion.copy(this._qParentInv).multiply(this._qD);
+    footBone.updateMatrixWorld(true);
+  }
+
+  _poseLeg(side, footX, pressAmount, anklePitchRad, poleDir) {
+    const isLeft = side === 'L';
+    const upperKey = isLeft ? 'leftUpperLeg' : 'rightUpperLeg';
+    const lowerKey = isLeft ? 'leftLowerLeg' : 'rightLowerLeg';
+    const upperBone = this.bones[upperKey];
+    const lowerBone = this.bones[lowerKey];
+    if (!upperBone || !lowerBone) return;
+
+    const metrics = this._footMetrics[side];
+    const pt = this._pedalTargets;
+
+    upperBone.getWorldPosition(this._vA);
+    this._hipArr[0] = this._vA.x;
+    this._hipArr[1] = this._vA.y;
+    this._hipArr[2] = this._vA.z;
+
+    // With pedals, keep the heel on FLOOR_Y and place the ball sole on the
+    // pedal spoon top. Pitch the foot up around the ankle by the pedal height
+    // so the chunky shoe rests on the blade instead of swallowing it.
+    let ankleY = FLOOR_Y + metrics.ankleToSoleY - (pt.hasPedals ? pressAmount * 0.15 : 0);
+    let ankleZ = pt.hasPedals ? pt.pedalTipZ + metrics.ankleToBallZ : pt.pedalTipZ;
+    let footPitch = anklePitchRad;
+    if (pt.hasPedals) {
+      const ballZ = Math.max(2.5, metrics.ankleToBallZ);
+      const soleY = Math.max(1.5, metrics.ankleToSoleY);
+      const lift = Math.max(0, pt.pedalTopY - pressAmount * (pt.pedalTravelY || 0) - FLOOR_Y);
+      const heelSpan = Math.max(ballZ * 1.35, 4.5);
+      footPitch = -Math.asin(Math.min(0.85, lift / heelSpan));
+      const sinP = Math.sin(footPitch);
+      const cosP = Math.cos(footPitch);
+      ankleY = FLOOR_Y + lift + sinP * ballZ + cosP * soleY;
+      ankleZ = pt.pedalTipZ + cosP * ballZ - sinP * soleY;
+    }
+
+    this._ankleArr[0] = footX;
+    this._ankleArr[1] = Math.max(FLOOR_Y + metrics.ankleToSoleY - 0.15, ankleY);
+    this._ankleArr[2] = ankleZ;
+
+    const L1 = isLeft ? this._legLengths.leftUpper : this._legLengths.rightUpper;
+    const L2 = isLeft ? this._legLengths.leftLower : this._legLengths.rightLower;
+
+    const ik = solveTwoBoneIK(
+      this._hipArr,
+      this._ankleArr,
+      L1,
+      L2,
+      poleDir,
+      this._ikOut,
+    );
+
+    this._aimBoneTowardWorld(upperKey, ik.elbow[0], ik.elbow[1], ik.elbow[2]);
+    this._aimBoneTowardWorld(lowerKey, ik.target[0], ik.target[1], ik.target[2]);
+    this._orientFoot(side, pt.hasPedals ? footPitch : 0);
   }
 
   _orientHand(side, handCtrl) {
@@ -648,6 +832,7 @@ export class CharacterRig {
   update(dt, { hands = null, pedals = null, camera = null, preset = 'perform', energy = 0 } = {}) {
     const step = Math.min(Math.max(dt || 0.016, 0.001), 0.1);
     const alpha = 1 - Math.exp(-9.0 * step);
+    const pedalAlpha = 1 - Math.exp(-18.0 * step);
 
     const posL = hands?.L?.pos;
     const posR = hands?.R?.pos;
@@ -658,7 +843,7 @@ export class CharacterRig {
     this._wristRArr[1] = posR ? posR.y : 1.5;
     this._wristRArr[2] = posR ? posR.z : 5.5;
 
-    // 1. Torso sway & seated pelvis placement
+    // 1. Torso sway & seated pelvis placement (hips stay planted on bench cushion)
     const sway = torsoSway(this._wristLArr[0], this._wristRArr[0], energy, this._swayOut);
     this._smoothLeanX += (sway.leanX - this._smoothLeanX) * alpha;
     this._smoothLeanZ += (sway.leanZ - this._smoothLeanZ) * alpha;
@@ -668,10 +853,10 @@ export class CharacterRig {
 
     // After GLTFLoader, VRM 0.x local forward is -Z (yaw 0) while VRM 1.0 / glTF
     // local forward is +Z (rotated PI around Y). `forwardSign` aligns local X/Z
-    // rotations (torso pitch/roll, thigh/knee/ankle flexion, gaze pitch) for both.
+    // rotations (torso pitch/roll, gaze pitch) for both.
     const forwardSign = this.format === 'vrm0' ? 1 : -1;
 
-    this._applyRootPosition(this._smoothLeanX, this._smoothLeanZ);
+    this._applyRootPosition(this._smoothLeanX);
     this._applyDeltaEuler(
       'spine',
       -forwardSign * this._smoothPitch * 0.55,
@@ -685,17 +870,32 @@ export class CharacterRig {
       forwardSign * this._smoothRoll * 0.5,
     );
 
-    // 2. Seated legs + pedal ankle articulation
-    // Positive X-pitch swings a -Y thigh toward -Z (VRM 0.x forward); negative
-    // X-pitch swings it toward +Z (VRM 1.0 forward). Knees counter-rotate so shins
-    // drop vertically toward the pedals.
-    const foot = pedalFootAngles(pedals, this._pedalOut);
-    this._applyDeltaEuler('leftUpperLeg', forwardSign * 1.45, 0, 0);
-    this._applyDeltaEuler('rightUpperLeg', forwardSign * 1.45, 0, 0);
-    this._applyDeltaEuler('leftLowerLeg', forwardSign * -1.42, 0, 0);
-    this._applyDeltaEuler('rightLowerLeg', forwardSign * -1.42, 0, 0);
-    this._applyDeltaEuler('leftFoot', forwardSign * -foot.leftAnklePitch, 0, 0);
-    this._applyDeltaEuler('rightFoot', forwardSign * -foot.rightAnklePitch, 0, 0);
+    // 2. Smooth pedal state & 2-bone leg IK targeting heel-on-floor + ball-on-pedal
+    const rawUna = pedals?.unaCorda ? Number(pedals.unaCorda) : 0;
+    const rawSos = pedals?.sostenuto ? Number(pedals.sostenuto) : 0;
+    const rawDmp = pedals?.damper ? Number(pedals.damper) : 0;
+    this._smoothPedalState.unaCorda += (rawUna - this._smoothPedalState.unaCorda) * pedalAlpha;
+    this._smoothPedalState.sostenuto += (rawSos - this._smoothPedalState.sostenuto) * pedalAlpha;
+    this._smoothPedalState.damper += (rawDmp - this._smoothPedalState.damper) * pedalAlpha;
+
+    const foot = pedalFootAngles(this._smoothPedalState, this._pedalOut);
+    const targetLeftX = this._pedalTargets.hasPedals ? foot.leftFootX : this._pedalTargets.unaCordaX;
+    const targetRightX = this._pedalTargets.hasPedals ? foot.rightFootX : this._pedalTargets.damperX;
+    this._smoothLeftFootX += (targetLeftX - this._smoothLeftFootX) * alpha;
+
+    this.root.updateMatrixWorld(true);
+    if (this.hasLegChain) {
+      const leftPress = Math.max(this._smoothPedalState.unaCorda, this._smoothPedalState.sostenuto);
+      this._poseLeg('L', this._smoothLeftFootX, leftPress, foot.leftAnklePitch, this._poleLegL);
+      this._poseLeg('R', targetRightX, this._smoothPedalState.damper, foot.rightAnklePitch, this._poleLegR);
+    } else {
+      this._applyDeltaEuler('leftUpperLeg', forwardSign * 1.45, 0, 0);
+      this._applyDeltaEuler('rightUpperLeg', forwardSign * 1.45, 0, 0);
+      this._applyDeltaEuler('leftLowerLeg', forwardSign * -1.42, 0, 0);
+      this._applyDeltaEuler('rightLowerLeg', forwardSign * -1.42, 0, 0);
+      this._applyDeltaEuler('leftFoot', forwardSign * -foot.leftAnklePitch, 0, 0);
+      this._applyDeltaEuler('rightFoot', forwardSign * -foot.rightAnklePitch, 0, 0);
+    }
 
     // 3. Head gaze tracking the active playing region
     const gaze = headGazeTarget(this._wristLArr, this._wristRArr, 0.5, this._gazeOut);
