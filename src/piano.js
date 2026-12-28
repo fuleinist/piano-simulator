@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import { MIDI_MIN } from './layout.js';
-import { keyHighlight } from './keylight.js';
+import { FELT_BOUNCE_HEX, KEY_CONTACT_CONFIG, keyContactResponse, keyHighlight } from './keylight.js';
 import {
   CUSTOM_FINISH_SPEC, DEFAULT_MODEL_OPACITY, DEFAULT_PIANO_FINISH, DEFAULT_PIANO_MODEL,
   PIANO_DIMS, PIANO_FINISH_BY_ID, clampOpacity, findPianoFinish, formatOpacityPercent,
@@ -91,6 +91,9 @@ export class Piano {
     this._lastUnaCorda = 0;
     this._hammerBank = createHammerBank();
     this._hammerDummy = new THREE.Object3D();
+    this._feltBounceColor = new THREE.Color(FELT_BOUNCE_HEX);
+    this._scratchColor = new THREE.Color();
+    this._contactQuery = { depth: 0, velocity: 0, black: false };
     this._body = null;
 
     this._materials = createPianoMaterials();
@@ -334,6 +337,7 @@ export class Piano {
     if (!k) return;
     k.target = PRESS_ANGLE;
     k.glowTarget = 0.4 + 0.6 * velocity;
+    k.velocity = Number.isFinite(velocity) ? Math.min(1, Math.max(0, velocity)) : 0.8;
     k.color.set(colorHex);
     triggerHammer(this._hammerBank, midi - MIDI_MIN, velocity);
     if (this.onPress) this.onPress(midi, velocity);
@@ -351,16 +355,67 @@ export class Piano {
     if (this._disposed) return;
     const k = 1 - Math.pow(0.0001, dt);
     const list = this._keyList;
+    // Pass 1: advance key rotation, glow, and per-key contact shading/bleed response.
     for (let i = 0; i < list.length; i++) {
       const key = list[i];
       key.pivot.rotation.x += (key.target - key.pivot.rotation.x) * k;
       key.glow += (key.glowTarget - key.glow) * k;
+      const depth = key.pivot.rotation.x > 0 ? Math.min(1, key.pivot.rotation.x / PRESS_ANGLE) : 0;
+      const q = this._contactQuery;
+      q.depth = depth;
+      q.velocity = key.velocity;
+      q.black = key.black;
+      keyContactResponse(q, key.contact);
+    }
+
+    // Pass 2: apply highlight, crevice shading, velocity-scaled gap glow, and crimson felt bounce.
+    for (let i = 0; i < list.length; i++) {
+      const key = list[i];
       const light = keyHighlight(key.glow, key.black);
+      const c = key.contact;
       // White keys blend their albedo toward the hand colour because emissive
       // alone washes out on bright ivory under tone mapping. Black keys stay
-      // emissive-only (light.tint === 0) so they keep their neon glow.
+      // emissive-only (light.tint === 0) so they keep their satin-ebony contrast.
       key.mat.color.copy(key.baseColor).lerp(key.color, light.tint);
-      key.mat.emissive.copy(key.color).multiplyScalar(light.emissive);
+      if (!key.black) {
+        const prevAo = i > 0 ? list[i - 1].contact.creviceAo : 0;
+        const nextAo = i + 1 < list.length ? list[i + 1].contact.creviceAo : 0;
+        const neighborAo = prevAo > nextAo ? prevAo : nextAo;
+        const shade = Math.max(
+          0.5,
+          1 - c.creviceAo * KEY_CONTACT_CONFIG.selfCreviceShade
+            - neighborAo * KEY_CONTACT_CONFIG.neighborCreviceShade,
+        );
+        if (shade < 1) key.mat.color.multiplyScalar(shade);
+      }
+
+      const gapScale = key.black
+        ? KEY_CONTACT_CONFIG.blackGapEmissiveScale
+        : KEY_CONTACT_CONFIG.whiteGapEmissiveScale;
+      key.mat.emissive.copy(key.color).multiplyScalar(light.emissive + c.gapGlow * gapScale);
+
+      if (c.feltBounce > 0) {
+        const feltScale = key.black
+          ? KEY_CONTACT_CONFIG.blackFeltBounceScale
+          : KEY_CONTACT_CONFIG.whiteFeltBounceScale;
+        this._scratchColor.copy(this._feltBounceColor).multiplyScalar(c.feltBounce * feltScale);
+        key.mat.emissive.add(this._scratchColor);
+      }
+
+      if (!key.black) {
+        if (i > 0 && list[i - 1].contact.gapGlow > 0) {
+          this._scratchColor
+            .copy(list[i - 1].color)
+            .multiplyScalar(list[i - 1].contact.gapGlow * KEY_CONTACT_CONFIG.neighborGapBleedScale);
+          key.mat.emissive.add(this._scratchColor);
+        }
+        if (i + 1 < list.length && list[i + 1].contact.gapGlow > 0) {
+          this._scratchColor
+            .copy(list[i + 1].color)
+            .multiplyScalar(list[i + 1].contact.gapGlow * KEY_CONTACT_CONFIG.neighborGapBleedScale);
+          key.mat.emissive.add(this._scratchColor);
+        }
+      }
     }
 
     const pk = 1 - Math.pow(PIANO_DIMS.pedalDamping, dt);

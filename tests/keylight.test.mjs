@@ -50,7 +50,6 @@ test('a release fade never overshoots or goes negative', () => {
     assert.ok(emissive >= 0 && emissive <= 1, `emissive ${emissive} at glow ${g}`);
   }
 });
-
 test('keyContactResponse is zero at rest and rises monotonically with press depth and velocity', () => {
   assert.deepEqual(keyContactResponse({ depth: 0, velocity: 1, black: false }), {
     creviceAo: 0,
@@ -77,4 +76,22 @@ test('keyContactResponse restrains black-key gap glow to preserve satin ebony co
     assert.ok(Number.isFinite(res.gapGlow) && res.gapGlow >= 0 && res.gapGlow <= 1);
     assert.ok(Number.isFinite(res.feltBounce) && res.feltBounce >= 0 && res.feltBounce <= 1);
   }
+});
+
+test('keyContactResponse supports zero-allocation out-object reuse and resets cleanly at rest', () => {
+  const scratch = { creviceAo: 99, gapGlow: 99, feltBounce: 99 };
+  const active = keyContactResponse({ depth: 0.75, velocity: 0.9, black: false }, scratch);
+  assert.equal(active, scratch, 'must return the caller-supplied scratch object');
+  assert.ok(scratch.creviceAo > 0 && scratch.gapGlow > 0 && scratch.feltBounce > 0);
+
+  const rest = keyContactResponse({ depth: 0, velocity: 0.9, black: false }, scratch);
+  assert.equal(rest, scratch);
+  assert.deepEqual(scratch, { creviceAo: 0, gapGlow: 0, feltBounce: 0 });
+});
+
+test('src/piano.js wires keyContactResponse into the live key update loop', async () => {
+  const fs = await import('node:fs');
+  const pianoSrc = fs.readFileSync(new URL('../src/piano.js', import.meta.url), 'utf8');
+  assert.match(pianoSrc, /keyContactResponse\s*\(/, 'Piano.update must invoke keyContactResponse');
+  assert.match(pianoSrc, /KEY_CONTACT_CONFIG/, 'Piano.update must apply KEY_CONTACT_CONFIG multipliers');
 });
