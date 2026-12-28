@@ -10,6 +10,8 @@ function buildSpringTestScene({
   stiffness = 0.6,
   gravityPower = 0.8,
   dragForce = 0.35,
+  bustGravityPower = 0.5,
+  bustDragForce = 0.5,
   withCapsuleCollider = false,
   withSphereCollider = false,
 } = {}) {
@@ -103,7 +105,7 @@ function buildSpringTestScene({
           {
             name: 'Bust',
             joints: [
-              { node: 5, hitRadius: 0.03, stiffness: 1.2, gravityPower: 0.5, gravityDir: [0, -1, 0], dragForce: 0.5 },
+              { node: 5, hitRadius: 0.03, stiffness: 1.2, gravityPower: bustGravityPower, gravityDir: [0, -1, 0], dragForce: bustDragForce },
               { node: 6 },
             ],
             colliderGroups: [],
@@ -215,5 +217,42 @@ describe('CharacterSpringRig Verlet solver', () => {
     // Reset restores rest pose with zero residual velocity.
     springRig.reset();
     assert.ok(hair0.quaternion.angleTo(initialHairQ) < 1e-6, 'reset must restore rest orientation');
+  });
+
+  it('push() kicks only the requested group root joints and decays back to rest', () => {
+    const unit = buildSpringTestScene({ scale: 1.0, gravityPower: 0.0, dragForce: 0.05, bustGravityPower: 0.0, bustDragForce: 0.05 });
+    const scaled = buildSpringTestScene({ scale: SCENE_UNITS_PER_METER, gravityPower: 0.0, dragForce: 0.05, bustGravityPower: 0.0, bustDragForce: 0.05 });
+
+    for (const { bust0, hair0, springRig } of [unit, scaled]) {
+      springRig.reset();
+      const bustRestQ = bust0.quaternion.clone();
+      const hairQ = hair0.quaternion.clone();
+
+      const kicked = springRig.push('chest', new THREE.Vector3(0, 0.02, 0));
+      assert.ok(kicked >= 1, 'push must kick at least one bust chain root');
+
+      let peak = 0;
+      for (let i = 0; i < 12; i++) {
+        springRig.update(1 / 60);
+        peak = Math.max(peak, bust0.quaternion.angleTo(bustRestQ));
+      }
+      assert.ok(peak > 0.02, `push must deflect the bust bone (peak ${peak})`);
+      assert.ok(Number.isFinite(bust0.quaternion.x), 'push must stay finite');
+      assert.ok(hair0.quaternion.angleTo(hairQ) < 1e-3, 'push on chest must not move hair');
+
+      for (let i = 0; i < 240; i++) springRig.update(1 / 60);
+      assert.ok(bust0.quaternion.angleTo(bustRestQ) < 0.05, 'bust must settle back near rest');
+    }
+
+    // Same push produces the same angular response at both scales.
+    unit.springRig.reset();
+    scaled.springRig.reset();
+    unit.springRig.push('chest', new THREE.Vector3(0, 0.02, 0));
+    scaled.springRig.push('chest', new THREE.Vector3(0, 0.02, 0));
+    for (let i = 0; i < 10; i++) {
+      unit.springRig.update(1 / 60);
+      scaled.springRig.update(1 / 60);
+    }
+    assert.ok(unit.bust0.quaternion.angleTo(scaled.bust0.quaternion) < 1e-4, 'push response must be scale-invariant');
   });
 });
