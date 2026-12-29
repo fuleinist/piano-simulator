@@ -568,3 +568,122 @@ export function fingerStrikeEnvelope(
   const w = 1 - easeInOut(u);
   return { weight: w, preLift: 0 };
 }
+
+/**
+ * Phalanx-staggered ballistic strike/release weights `[wMCP, wPIP, wDIP]` in
+ * song time.
+ *
+ * - Downstroke: MCP leads slightly ahead of PIP and DIP so the knuckle initiates
+ *   the strike, while all three phalanges converge to `1.0` at exact `noteTime`.
+ * - Hold: all phalanges stay at `1.0` through `holdEnd`.
+ * - Release: MCP initiates lift first while PIP and DIP peel off with a small
+ *   tempo-clamped lag (`<= 15 ms`), guaranteeing all phalanges reach `0.0` at or
+ *   before `releaseEnd` so rapid `< 90 ms` repeats rebound cleanly.
+ *
+ * Pass caller-owned `outWeights` (length 3) and `outMeta` (`{ preLift, baseWeight }`)
+ * for zero hot-path allocations.
+ */
+export function phalanxStrikeWeights(
+  noteTime,
+  noteEnd,
+  nextNoteTime = Infinity,
+  t = 0,
+  isSustainingPrev = false,
+  outWeights = [0, 0, 0],
+  outMeta = null,
+) {
+  if (!Number.isFinite(noteTime) || !Number.isFinite(t)) {
+    outWeights[0] = 0;
+    outWeights[1] = 0;
+    outWeights[2] = 0;
+    if (outMeta) {
+      outMeta.preLift = 0;
+      outMeta.baseWeight = 0;
+      return outWeights;
+    }
+    return { weights: outWeights, preLift: 0, baseWeight: 0 };
+  }
+
+  const nextGap = Number.isFinite(nextNoteTime) && nextNoteTime > noteTime
+    ? nextNoteTime - noteTime
+    : Infinity;
+  const attackS = Math.min(0.024, Math.max(0.010, nextGap * 0.25));
+  const releaseS = Math.min(0.042, Math.max(0.012, nextGap * 0.26));
+  const minHold = Math.min(0.052, nextGap * 0.36);
+
+  const rawEnd = Number.isFinite(noteEnd) ? noteEnd - 0.012 : noteTime + minHold;
+  const maxHoldEnd = Number.isFinite(nextNoteTime)
+    ? nextNoteTime - attackS - releaseS
+    : Infinity;
+  const holdEnd = Math.max(noteTime + 0.004, Math.min(Math.max(rawEnd, noteTime + minHold), maxHoldEnd));
+  const releaseEnd = holdEnd + releaseS;
+
+  // Anticipatory pre-lift (finger cocking) just before the downstroke.
+  let preLift = 0;
+  if (!isSustainingPrev) {
+    const liftDur = Math.min(0.045, Math.max(0.014, nextGap * 0.28));
+    const liftStart = noteTime - attackS - liftDur;
+    const liftEnd = noteTime - attackS * 0.35;
+    if (t > liftStart && t < liftEnd) {
+      const u = (t - liftStart) / (liftEnd - liftStart);
+      preLift = Math.sin(Math.PI * u);
+    }
+  }
+
+  // Downstroke durations: MCP starts earliest, DIP latest; all hit 1.0 at noteTime.
+  const mcpAttackS = Math.min(attackS * 1.35, Math.max(attackS, nextGap * 0.30));
+  const pipAttackS = attackS;
+  const dipAttackS = Math.max(0.006, attackS * 0.72);
+
+  // Release stagger: MCP lifts first; PIP/DIP peel off slightly after while
+  // still completing by releaseEnd so rapid repeats always reach 0.0.
+  const mcpRelS = Math.max(1e-6, releaseS * 0.78);
+  const lagPIP = Math.min(0.008, releaseS * 0.20);
+  const lagDIP = Math.min(0.015, releaseS * 0.36);
+  const pipRelS = Math.max(1e-6, releaseS - lagPIP);
+  const dipRelS = Math.max(1e-6, releaseS - lagDIP);
+
+  let w0 = 0;
+  let w1 = 0;
+  let w2 = 0;
+  if (t >= releaseEnd) {
+    w0 = 0;
+    w1 = 0;
+    w2 = 0;
+  } else if (t < noteTime) {
+    if (t > noteTime - mcpAttackS) {
+      const u = (t - (noteTime - mcpAttackS)) / mcpAttackS;
+      w0 = 1 - (1 - u) * (1 - u) * (1 - u);
+    }
+    if (t > noteTime - pipAttackS) {
+      const u = (t - (noteTime - pipAttackS)) / pipAttackS;
+      w1 = 1 - (1 - u) * (1 - u) * (1 - u);
+    }
+    if (t > noteTime - dipAttackS) {
+      const u = (t - (noteTime - dipAttackS)) / dipAttackS;
+      w2 = 1 - (1 - u) * (1 - u) * (1 - u);
+    }
+  } else if (t <= holdEnd) {
+    w0 = 1;
+    w1 = 1;
+    w2 = 1;
+    preLift = 0;
+  } else {
+    preLift = 0;
+    const elapsed = t - holdEnd;
+    w0 = elapsed >= mcpRelS ? 0 : 1 - easeInOut(elapsed / mcpRelS);
+    w1 = elapsed <= lagPIP ? 1 : 1 - easeInOut((elapsed - lagPIP) / pipRelS);
+    w2 = elapsed <= lagDIP ? 1 : 1 - easeInOut((elapsed - lagDIP) / dipRelS);
+  }
+
+  outWeights[0] = w0;
+  outWeights[1] = w1;
+  outWeights[2] = w2;
+
+  if (outMeta) {
+    outMeta.preLift = preLift;
+    outMeta.baseWeight = w1;
+    return outWeights;
+  }
+  return { weights: outWeights, preLift, baseWeight: w1 };
+}

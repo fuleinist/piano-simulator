@@ -452,3 +452,69 @@ export function wristRotationCompensation(solvedOffsets, rotatedOffsets) {
   if (count === 0) return [0, 0, 0];
   return [dx / count, dy / count, dz / count];
 }
+
+/**
+ * Anatomical inter-finger sympathetic coupling matrix (juncturae tendinum /
+ * shared flexor-extensor enslavement). Row `i` gives the influence of neighbor
+ * finger `j` on idle finger `i` (indices 0..4 correspond to fingers 1..5).
+ */
+export const SYMPATHETIC_COUPLING_MATRIX = Object.freeze([
+  Object.freeze([0.00, 0.04, 0.00, 0.00, 0.00]), // 1: thumb (nearly independent)
+  Object.freeze([0.04, 0.00, 0.12, 0.02, 0.00]), // 2: index
+  Object.freeze([0.00, 0.12, 0.00, 0.24, 0.04]), // 3: middle
+  Object.freeze([0.00, 0.02, 0.24, 0.00, 0.20]), // 4: ring (strongest coupling)
+  Object.freeze([0.00, 0.00, 0.04, 0.20, 0.00]), // 5: pinky
+]);
+
+/** Maximum downward sympathetic curl offset (rad) clamped to protect key clearance. */
+export const SYMPATHETIC_MAX_DOWN_RAD = 0.075;
+
+/** Maximum upward sympathetic pre-lift offset (rad) when a neighbor cocks up. */
+export const SYMPATHETIC_MAX_UP_RAD = 0.065;
+
+/** Per-phalanx distribution weights `[MCP, PIP, DIP]` for sympathetic curl offsets. */
+export const SYMPATHETIC_PHALANX_WEIGHTS = Object.freeze([1.0, 0.65, 0.25]);
+
+/**
+ * Compute anatomical sympathetic curl offsets (radians) for idle fingers based
+ * on neighboring fingers' strike depth (`weights`) and anticipatory pre-lift
+ * (`preLifts`). Active or sustaining fingers (`activeMask[i] !== 0`) always
+ * receive `0` so struck and pinned key contacts are never disturbed.
+ *
+ * Writes into optional caller-owned `outCoupling` (length 5) for zero hot-path
+ * allocations.
+ *
+ * @param {ArrayLike<number>} weights per-finger strike weights in `[0, 1]` (length 5)
+ * @param {ArrayLike<number>} preLifts per-finger pre-lift amounts in `[0, 1]` (length 5)
+ * @param {ArrayLike<number|boolean>} activeMask truthy for active/sustaining fingers (length 5)
+ * @param {number[]|Float32Array} [outCoupling] optional 5-element output buffer
+ * @returns {number[]|Float32Array} per-finger sympathetic curl offsets in radians
+ */
+export function sympatheticFingerCoupling(
+  weights,
+  preLifts,
+  activeMask,
+  outCoupling = [0, 0, 0, 0, 0],
+) {
+  for (let i = 0; i < 5; i++) {
+    if (activeMask && activeMask[i]) {
+      outCoupling[i] = 0;
+      continue;
+    }
+    const row = SYMPATHETIC_COUPLING_MATRIX[i];
+    let down = 0;
+    let up = 0;
+    for (let j = 0; j < 5; j++) {
+      if (j === i) continue;
+      const k = row[j];
+      if (k <= 0) continue;
+      const w = weights ? clamp(Number(weights[j]) || 0, 0, 1) : 0;
+      const p = preLifts ? clamp(Number(preLifts[j]) || 0, 0, 1) : 0;
+      down += k * w;
+      up += k * p;
+    }
+    const raw = down * 0.26 - up * 0.22;
+    outCoupling[i] = clamp(raw, -SYMPATHETIC_MAX_UP_RAD, SYMPATHETIC_MAX_DOWN_RAD) || 0;
+  }
+  return outCoupling;
+}

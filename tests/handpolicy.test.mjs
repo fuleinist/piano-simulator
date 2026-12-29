@@ -23,6 +23,11 @@ import {
   smoothForearmRoll,
   rotateWristOffset,
   wristRotationCompensation,
+  SYMPATHETIC_COUPLING_MATRIX,
+  SYMPATHETIC_MAX_DOWN_RAD,
+  SYMPATHETIC_MAX_UP_RAD,
+  SYMPATHETIC_PHALANX_WEIGHTS,
+  sympatheticFingerCoupling,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -209,4 +214,46 @@ test('rotateWristOffset and wristRotationCompensation cancel post-solve yaw, pit
 
   // Empty inputs return zero vector cleanly.
   assert.deepEqual(wristRotationCompensation([], []), [0, 0, 0]);
+});
+
+test('Phase 1: sympatheticFingerCoupling follows anatomical hierarchy, zeroes active fingers, and clamps clearance', () => {
+  // Middle finger (index 2) striking at full weight pulls idle ring (3) > index (1) > thumb (0).
+  const out = new Float32Array(5);
+  const ret = sympatheticFingerCoupling(
+    [0, 0, 1, 0, 0],
+    [0, 0, 0, 0, 0],
+    [0, 0, 1, 0, 0],
+    out,
+  );
+  assert.strictEqual(ret, out, 'reuses caller-owned scratch buffer with zero allocations');
+  assert.equal(out[2], 0, 'active striking finger receives zero sympathetic offset');
+  assert.ok(out[3] > out[1] && out[1] > out[0] && out[0] === 0,
+    `anatomical hierarchy holds: ring(${out[3].toFixed(4)}) > index(${out[1].toFixed(4)}) > thumb(${out[0].toFixed(4)})`);
+  assert.ok(out[3] <= SYMPATHETIC_MAX_DOWN_RAD + 1e-6, 'downward dip respects clearance clamp');
+
+  // Flanking strikes (middle + pinky) clamp idle ring finger to SYMPATHETIC_MAX_DOWN_RAD.
+  sympatheticFingerCoupling([0, 0, 1, 0, 1], [0, 0, 0, 0, 0], [0, 0, 1, 0, 1], out);
+  assert.ok(out[3] > 0.05 && out[3] <= SYMPATHETIC_MAX_DOWN_RAD + 1e-6,
+    `flanked ring finger stays within clearance clamp (${out[3].toFixed(4)})`);
+
+  // Active/sustaining mask always zeros target finger even when neighbors strike hard.
+  sympatheticFingerCoupling([0, 0, 1, 1, 1], [0, 0, 0, 0, 0], [0, 0, 1, 1, 1], out);
+  assert.equal(out[2], 0);
+  assert.equal(out[3], 0);
+  assert.equal(out[4], 0);
+
+  // Neighbor pre-lift induces subtle upward (negative) sympathetic lift on idle ring finger.
+  sympatheticFingerCoupling([0, 0, 0, 0, 0], [0, 0, 1, 0, 1], [0, 0, 1, 0, 1], out);
+  assert.ok(out[3] < 0 && out[3] >= -SYMPATHETIC_MAX_UP_RAD - 1e-6,
+    `pre-lift sympathy lifts idle neighbor within bounds (${out[3].toFixed(4)})`);
+
+  // Coupling matrix is symmetric with zero diagonal and monotonically decreasing phalanx weights.
+  for (let i = 0; i < 5; i++) {
+    assert.equal(SYMPATHETIC_COUPLING_MATRIX[i][i], 0);
+    for (let j = 0; j < 5; j++) {
+      assert.equal(SYMPATHETIC_COUPLING_MATRIX[i][j], SYMPATHETIC_COUPLING_MATRIX[j][i]);
+    }
+  }
+  assert.ok(SYMPATHETIC_PHALANX_WEIGHTS[0] > SYMPATHETIC_PHALANX_WEIGHTS[1]
+    && SYMPATHETIC_PHALANX_WEIGHTS[1] > SYMPATHETIC_PHALANX_WEIGHTS[2]);
 });
