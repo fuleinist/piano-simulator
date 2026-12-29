@@ -475,3 +475,179 @@ describe('CharacterSpringRig seated clothing colliders and warm-start settle', (
     assert.ok(Number.isFinite(tip.x) && Number.isFinite(tip.y) && Number.isFinite(tip.z));
   });
 });
+
+function buildRadialSkirtRingScene({ scale = SCENE_UNITS_PER_METER, stiffness = 0.9 } = {}) {
+  const pivot = new THREE.Group();
+  pivot.scale.setScalar(scale);
+  const modelRoot = new THREE.Group();
+  pivot.add(modelRoot);
+
+  const hips = new THREE.Bone();
+  hips.name = 'hips';
+  hips.position.set(0, 0.90, 0);
+  modelRoot.add(hips);
+
+  const chest = new THREE.Bone();
+  chest.name = 'chest';
+  chest.position.set(0, 0.40, 0);
+  hips.add(chest);
+
+  const nodes = new Map();
+  let nextIdx = 0;
+  const reg = (bone) => {
+    const idx = nextIdx++;
+    nodes.set(idx, bone);
+    return idx;
+  };
+  reg(hips);
+  reg(chest);
+
+  // 6 radial skirt chains around hips (front -Z, frontL, backL, back +Z, backR, frontR).
+  const radius = 0.13;
+  const specs = [
+    ['Skirt_Front', 0],
+    ['Skirt_FrontL', -Math.PI / 3],
+    ['Skirt_BackL', -(2 * Math.PI) / 3],
+    ['Skirt_Back', Math.PI],
+    ['Skirt_BackR', (2 * Math.PI) / 3],
+    ['Skirt_FrontR', Math.PI / 3],
+  ];
+
+  const springs = [];
+  const skirtBones = {};
+  for (const [name, az] of specs) {
+    const rx = Math.sin(az) * radius;
+    const rz = -Math.cos(az) * radius;
+    const b0 = new THREE.Bone();
+    b0.name = `J_Sec_${name}_01`;
+    b0.position.set(rx, -0.02, rz);
+    hips.add(b0);
+    const b1 = new THREE.Bone();
+    b1.name = `J_Sec_${name}_02`;
+    b1.position.set(0, -0.18, 0);
+    b0.add(b1);
+    const bEnd = new THREE.Bone();
+    bEnd.name = `J_Sec_${name}_End`;
+    bEnd.position.set(0, -0.18, 0);
+    b1.add(bEnd);
+
+    const i0 = reg(b0);
+    const i1 = reg(b1);
+    const i2 = reg(bEnd);
+    skirtBones[name] = { b0, b1, bEnd };
+    springs.push({
+      name,
+      joints: [
+        { node: i0, hitRadius: 0.02, stiffness, gravityPower: 0.2, gravityDir: [0, -1, 0], dragForce: 0.3 },
+        { node: i1, hitRadius: 0.02, stiffness, gravityPower: 0.2, gravityDir: [0, -1, 0], dragForce: 0.3 },
+        { node: i2 },
+      ],
+      colliderGroups: [],
+    });
+  }
+
+  // Upper-body necktie (clothing group, above hips) must NOT be treated as a seated skirt.
+  const tie0 = new THREE.Bone();
+  tie0.name = 'J_Sec_Necktie_01';
+  tie0.position.set(0, 0.05, -0.08);
+  chest.add(tie0);
+  const tieEnd = new THREE.Bone();
+  tieEnd.name = 'J_Sec_Necktie_End';
+  tieEnd.position.set(0, -0.16, 0);
+  tie0.add(tieEnd);
+  const t0 = reg(tie0);
+  const t1 = reg(tieEnd);
+  springs.push({
+    name: 'Necktie',
+    joints: [
+      { node: t0, hitRadius: 0.01, stiffness: 0.8, gravityPower: 0.2, gravityDir: [0, -1, 0], dragForce: 0.3 },
+      { node: t1 },
+    ],
+    colliderGroups: [],
+  });
+
+  const gltfJson = {
+    extensions: {
+      VRMC_springBone: { colliders: [], colliderGroups: [], springs },
+    },
+  };
+
+  pivot.updateMatrixWorld(true);
+  const springRig = new CharacterSpringRig(gltfJson, (i) => nodes.get(i) || null, modelRoot, {
+    bones: { hips, chest },
+    scale,
+  });
+
+  return { pivot, hips, skirtBones, tie0, springRig };
+}
+
+describe('Phase 2 seated skirt rest-pose pre-folding and circumferential ring cohesion', () => {
+  it('biases front skirt forward and back skirt backward while excluding upper-body necktie', () => {
+    const { hips, skirtBones, springRig } = buildRadialSkirtRingScene();
+    springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+
+    const tieChain = springRig.chains.find((c) => c.name === 'Necktie');
+    assert.equal(tieChain.isSkirt, false, 'necktie must not be classified as a lower-body skirt');
+    assert.equal(tieChain.joints[0].seatedPitchForward, 0);
+
+    const frontChain = springRig.chains.find((c) => c.name === 'Skirt_Front');
+    const backChain = springRig.chains.find((c) => c.name === 'Skirt_Back');
+    assert.equal(frontChain.isSkirt, true);
+    assert.equal(backChain.isSkirt, true);
+    assert.ok(frontChain.joints[0].seatedPitchForward > 0.3);
+    assert.ok(backChain.joints[0].seatedFlareZ > 0.15);
+
+    // 6 radial panels x 2 joints per chain = 12 circumferential ring links.
+    assert.equal(springRig.clothingRingLinks.length, 12);
+
+    springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, { onlyGroup: 'clothing' });
+    for (let i = 0; i < 20; i++) springRig.update(1 / 60);
+
+    const hipsPos = new THREE.Vector3();
+    const frontTip = new THREE.Vector3();
+    const backTip = new THREE.Vector3();
+    hips.getWorldPosition(hipsPos);
+    skirtBones.Skirt_Front.bEnd.getWorldPosition(frontTip);
+    skirtBones.Skirt_Back.bEnd.getWorldPosition(backTip);
+
+    assert.ok(frontTip.z < hipsPos.z - 8.0, `front skirt should pitch forward over lap (z=${frontTip.z.toFixed(2)} vs hips=${hipsPos.z.toFixed(2)})`);
+    assert.ok(backTip.z > hipsPos.z + 5.5, `back skirt should flare backward over bench (z=${backTip.z.toFixed(2)} vs hips=${hipsPos.z.toFixed(2)})`);
+  });
+
+  it('ring cohesion pulls neighboring skirt panels along and stays scale-invariant', () => {
+    const unit = buildRadialSkirtRingScene({ scale: 1.0 });
+    const scaled = buildRadialSkirtRingScene({ scale: SCENE_UNITS_PER_METER });
+
+    for (const s of [unit, scaled]) {
+      s.springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+      const hipsPos = new THREE.Vector3();
+      s.hips.getWorldPosition(hipsPos);
+      // Single thigh capsule under Skirt_Front only; ring cohesion must carry Skirt_FrontL with it.
+      s.springRig.addWorldCollider({
+        id: 'front-thigh',
+        shape: 'capsule',
+        groups: ['clothing'],
+        topBias: true,
+        start: [0, hipsPos.y - 0.08 * s.springRig.scale, hipsPos.z],
+        end: [0, hipsPos.y - 0.08 * s.springRig.scale, hipsPos.z - 0.35 * s.springRig.scale],
+        radius: 0.09 * s.springRig.scale,
+      });
+      s.springRig.settle(16, { onlyGroup: 'clothing' });
+      for (let i = 0; i < 20; i++) s.springRig.update(1 / 60);
+    }
+
+    const angleDiff = unit.skirtBones.Skirt_FrontL.b0.quaternion.angleTo(scaled.skirtBones.Skirt_FrontL.b0.quaternion);
+    assert.ok(angleDiff < 5e-3, `ring cohesion must remain scale-invariant across 42.55x scale (diff=${angleDiff})`);
+
+    const fPos = new THREE.Vector3();
+    const flPos = new THREE.Vector3();
+    scaled.skirtBones.Skirt_Front.bEnd.getWorldPosition(fPos);
+    scaled.skirtBones.Skirt_FrontL.bEnd.getWorldPosition(flPos);
+    const hemGap = fPos.distanceTo(flPos);
+    const restGap = 0.13 * SCENE_UNITS_PER_METER;
+    assert.ok(
+      hemGap < restGap * 1.65,
+      `ring cohesion must bound hem splitting between adjacent panels (gap=${hemGap.toFixed(2)} vs rest=${restGap.toFixed(2)})`,
+    );
+  });
+});
