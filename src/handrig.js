@@ -274,11 +274,40 @@ export function applyCalibration(rig, v) {
 }
 
 // --- finger kinematics ----------------------------------------------------
+const _axisScratch = [0, 0, 0];
+
+/**
+ * Write the flexion axis of one finger in model space into caller-owned `out`.
+ * Shared between `flexionAxis` and `fingerTipInto` so both paths stay locked together.
+ */
+function flexionAxisInto(rig, finger, out) {
+  const chain = CHAINS[finger];
+  const cmc = rig.worldPos.get(chain[0]);
+  const tipBind = rig.worldPos.get(chain[chain.length - 1]);
+  const nrm = rig.normal;
+  const nx = nrm[0], ny = nrm[1], nz = nrm[2];
+
+  let dx = tipBind[0] - cmc[0];
+  let dy = tipBind[1] - cmc[1];
+  let dz = tipBind[2] - cmc[2];
+  const dLen = Math.hypot(dx, dy, dz);
+  if (!(dLen > 1e-9)) throw new Error('zero-length vector');
+  dx /= dLen; dy /= dLen; dz /= dLen;
+
+  const ax = dy * nz - dz * ny;
+  const ay = dz * nx - dx * nz;
+  const az = dx * ny - dy * nx;
+  const aLen = Math.hypot(ax, ay, az);
+  if (!(aLen > 1e-9)) throw new Error('zero-length vector');
+  out[0] = ax / aLen;
+  out[1] = ay / aLen;
+  out[2] = az / aLen;
+  return out;
+}
+
 /** Flexion axis of one finger, in model space, from its bind geometry. */
 export function flexionAxis(rig, finger) {
-  const chain = CHAINS[finger];
-  const dir = normalize(sub(rig.worldPos.get(chain[chain.length - 1]), rig.worldPos.get(chain[0])));
-  return normalize(cross(dir, rig.normal));
+  return flexionAxisInto(rig, finger, [0, 0, 0]);
 }
 
 /**
@@ -335,23 +364,13 @@ export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out =
   const chain = CHAINS[finger];
   const cmc = rig.worldPos.get(chain[0]);
   const mcp = rig.worldPos.get(chain[1]);
-  const tipBind = rig.worldPos.get(chain[chain.length - 1]);
   const nrm = rig.normal;
   const nx = nrm[0], ny = nrm[1], nz = nrm[2];
 
-  // Flexion axis = normalize(cross(normalize(tipBind - cmc), rig.normal)).
-  let dx = tipBind[0] - cmc[0];
-  let dy = tipBind[1] - cmc[1];
-  let dz = tipBind[2] - cmc[2];
-  const dLen = Math.hypot(dx, dy, dz);
-  if (!(dLen > 1e-9)) throw new Error('zero-length vector');
-  dx /= dLen; dy /= dLen; dz /= dLen;
-  let ax = dy * nz - dz * ny;
-  let ay = dz * nx - dx * nz;
-  let az = dx * ny - dy * nx;
-  const aLen = Math.hypot(ax, ay, az);
-  if (!(aLen > 1e-9)) throw new Error('zero-length vector');
-  ax /= aLen; ay /= aLen; az /= aLen;
+  flexionAxisInto(rig, finger, _axisScratch);
+  const ax = _axisScratch[0];
+  const ay = _axisScratch[1];
+  const az = _axisScratch[2];
 
   const hasAbd = abduction !== 0;
   let abx = 0, aby = 0, abz = 0, abw = 1;

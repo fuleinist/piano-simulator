@@ -166,18 +166,41 @@ test('Phase 1: 60 fps bundled corpus replay keeps all sympathetically coupled id
   }
 });
 
-test('Phase 1: fingerTipInto matches fingerTip exactly with caller-owned scratch buffer reuse', () => {
+test('Phase 1: fingerTipInto matches fingerTip across REST_CURLS and randomized poses with scratch buffer reuse', () => {
   const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+  const lh = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
   const buf = new Float32Array(3);
-  for (const finger of [1, 2, 3, 4, 5]) {
-    const curls = REST_CURLS[finger];
-    for (const [abd, roll] of [[0, 0], [0.18, 0], [-0.14, 0.22]]) {
-      const expected = fingerTip(rh.rig, finger, curls, abd, roll);
-      const ret = fingerTipInto(rh.rig, finger, curls, abd, roll, buf);
-      assert.strictEqual(ret, buf, 'reuses caller-owned scratch buffer');
-      for (let k = 0; k < 3; k++) {
-        assert.ok(Math.abs(buf[k] - expected[k]) < 1e-6,
-          `finger ${finger} abd=${abd} roll=${roll} axis ${k}: ${buf[k]} vs ${expected[k]}`);
+
+  // Deterministic LCG so test runs are reproducible.
+  let seed = 0x12345678;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+
+  for (const hand of [rh, lh]) {
+    for (const finger of [1, 2, 3, 4, 5]) {
+      const base = REST_CURLS[finger];
+      for (const [abd, roll] of [[0, 0], [0.18, 0], [-0.14, 0.22]]) {
+        const expected = fingerTip(hand.rig, finger, base, abd, roll);
+        const ret = fingerTipInto(hand.rig, finger, base, abd, roll, buf);
+        assert.strictEqual(ret, buf, 'reuses caller-owned scratch buffer');
+        for (let k = 0; k < 3; k++) {
+          assert.ok(Math.abs(buf[k] - expected[k]) < 1e-6,
+            `${hand.rig.name} finger ${finger} abd=${abd} roll=${roll} axis ${k}: ${buf[k]} vs ${expected[k]}`);
+        }
+      }
+      for (let sample = 0; sample < 20; sample++) {
+        const curls = base.map(() => -0.15 + rand() * 1.45);
+        const abd = -0.55 + rand() * 1.1;
+        const roll = -0.5 + rand() * 1.0;
+        const expected = fingerTip(hand.rig, finger, curls, abd, roll);
+        const ret = fingerTipInto(hand.rig, finger, curls, abd, roll, buf);
+        assert.strictEqual(ret, buf, 'reuses caller-owned scratch buffer');
+        for (let k = 0; k < 3; k++) {
+          assert.ok(Math.abs(buf[k] - expected[k]) < 1e-6,
+            `${hand.rig.name} finger ${finger} sample ${sample} axis ${k}: ${buf[k]} vs ${expected[k]}`);
+        }
       }
     }
   }
