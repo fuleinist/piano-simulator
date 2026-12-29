@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { keyX, keyTopY, isBlack, keyStrikeRange } from './layout.js';
+import { keyX, keyTopY, keyTopAtX, isBlack, keyStrikeRange } from './layout.js';
 import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
 import { createHandSkinMaterial } from './handmaterial.js';
@@ -22,7 +22,7 @@ import {
   travelLead, easeInOut, blendPose,
   ANCHOR_ERROR_MAX, WRIST_SPRING_OMEGA, PRELIFT_CURLS,
   wristArcHeight, sampleWristPosition, sampleWristHermite, chordWaypointVelocity,
-  stepCriticallyDamped, fingerStrikeEnvelope, phalanxStrikeWeights,
+  stepCriticallyDamped, phalanxStrikeWeights,
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from './motion.js';
@@ -33,7 +33,8 @@ import {
   shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
   stabilizePhraseWristZ, forearmRotation, smoothForearmRoll, FOREARM_ROLL_OMEGA,
   rotateWristOffset, wristRotationCompensation,
-  SYMPATHETIC_PHALANX_WEIGHTS, sympatheticFingerCoupling,
+  SYMPATHETIC_PHALANX_WEIGHTS, SYMPATHETIC_MIN_CLEARANCE,
+  sympatheticFingerCoupling, clampSympatheticByClearance,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -480,6 +481,23 @@ export class RiggedHand {
       new Float32Array(3),
     ];
     this._phalanxMeta = { preLift: 0, baseWeight: 0 };
+    this._sympBaseCurls = [
+      new Float32Array(2),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+    ];
+    this._sympCandCurls = [
+      new Float32Array(2),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+    ];
+    this._sympTipVec = new THREE.Vector3();
+    this._sympApplied = new Float32Array(5);
+    this._poseAbduction = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     this.roll = 0;
     this._rollPos = 0;
     this._rollVel = 0;
@@ -876,6 +894,8 @@ export class RiggedHand {
       this._lastPinnedCurls[finger] = null;
       this._lastPinnedAbd[finger] = 0;
     }
+    this._sympApplied.fill(0);
+    this._preparePose(tr, 0);
     this._pose(tr, t, 0);
     this._place();
   }
@@ -928,6 +948,7 @@ export class RiggedHand {
     this._tiltEuler.set(0, this._tiltY, this._tiltZ);
     this.tilt.setFromEuler(this._tiltEuler);
 
+    this._preparePose(tr, dt);
     this._curl(t, dt, tr, active);
     this._pose(tr, t, dt);
     this._place();
@@ -1028,6 +1049,7 @@ export class RiggedHand {
         : 1;
 
       if (mode === 1) {
+        this._sympApplied[fIdx] = 0;
         const note = c.fingers[finger];
         const scale = velocityStrikeScale(note.velocity);
         const liftOff = PRELIFT_CURLS[finger];
@@ -1043,6 +1065,7 @@ export class RiggedHand {
           curCurls[i] += (tgt - curCurls[i]) * rate;
         }
       } else if (mode === 2 || mode === 3) {
+        this._sympApplied[fIdx] = 0;
         const target = mode === 2
           ? ((prev.strikeCurls && prev.strikeCurls[finger]) || rest)
           : (solved || rest);
@@ -1050,17 +1073,93 @@ export class RiggedHand {
           curCurls[i] += (target[i] - curCurls[i]) * rate;
         }
       } else {
-        const symp = this._sympOut[fIdx];
+        let symp = this._anchorWeight[finger] > 0 ? 0 : this._sympOut[fIdx];
+        const prevSymp = this._sympApplied[fIdx];
+        // Undo any previous sympathetic offset on a scratch copy so clearance is
+        // evaluated against the exact base pose this frame would reach without coupling.
+        const base = this._sympBaseCurls[fIdx];
+        const cand = this._sympCandCurls[fIdx];
+        const abd = this._poseAbduction[finger] || 0;
+        const tipVec = this._sympTipVec;
+
         for (let i = 0; i < curCurls.length; i++) {
           const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
-          const tgt = rest[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
-          curCurls[i] += (tgt - curCurls[i]) * rate;
+          const w = SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+          const curBase = curCurls[i] - prevSymp * w;
+          base[i] = curBase + (rest[i] - curBase) * rate;
+        }
+
+        if (symp !== 0) {
+          this._worldTip(finger, base, abd, tipVec);
+          const baseX = tipVec.x;
+          const baseY = tipVec.y;
+          const baseZ = tipVec.z;
+          const baseSurfaceY = keyTopAtX(baseX, baseZ);
+
+          let nextSymp = prevSymp + (symp - prevSymp) * rate;
+          if (symp > 0 && nextSymp > symp) nextSymp = symp;
+          if (symp < 0 && nextSymp < symp) nextSymp = symp;
+
+          for (let i = 0; i < curCurls.length; i++) {
+            const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+            cand[i] = base[i] + nextSymp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+          }
+          this._worldTip(finger, cand, abd, tipVec);
+          const candSurfaceY = keyTopAtX(tipVec.x, tipVec.z);
+
+          if (nextSymp > 0) {
+            const surfaceY = Math.max(baseSurfaceY, candSurfaceY);
+            nextSymp = clampSympatheticByClearance(nextSymp, baseY, tipVec.y, surfaceY);
+            if (nextSymp > 0) {
+              for (let i = 0; i < curCurls.length; i++) {
+                const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+                cand[i] = base[i] + nextSymp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+              }
+              this._worldTip(finger, cand, abd, tipVec);
+              const verifySurfaceY = Math.max(surfaceY, keyTopAtX(tipVec.x, tipVec.z));
+              if (tipVec.y < verifySurfaceY + SYMPATHETIC_MIN_CLEARANCE) {
+                nextSymp = 0;
+              }
+            }
+          } else if (nextSymp < 0) {
+            // Ensure upward pre-lift does not swing the tip backward into a black key.
+            if (candSurfaceY > baseSurfaceY && tipVec.y < candSurfaceY + SYMPATHETIC_MIN_CLEARANCE) {
+              nextSymp = 0;
+            }
+          }
+          symp = nextSymp;
+        } else {
+          symp = prevSymp * (1 - rate);
+          if (Math.abs(symp) < 1e-4) symp = 0;
+          if (symp > 0) {
+            this._worldTip(finger, base, abd, tipVec);
+            const baseY = tipVec.y;
+            const baseSurfaceY = keyTopAtX(tipVec.x, tipVec.z);
+            for (let i = 0; i < curCurls.length; i++) {
+              const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+              cand[i] = base[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+            }
+            this._worldTip(finger, cand, abd, tipVec);
+            const surfaceY = Math.max(baseSurfaceY, keyTopAtX(tipVec.x, tipVec.z));
+            symp = clampSympatheticByClearance(symp, baseY, tipVec.y, surfaceY);
+          }
+        }
+
+        this._sympApplied[fIdx] = symp;
+        for (let i = 0; i < curCurls.length; i++) {
+          const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+          curCurls[i] = base[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
         }
       }
     }
   }
 
-  _pose(tr, t = tr.to.time, dt = 0) {
+  _worldTip(finger, curls, abduction, outVec) {
+    const tip = fingerTip(this.rig, finger, curls, abduction, 0);
+    return outVec.set(tip[0], tip[1], tip[2]).applyQuaternion(this._extraQuat).add(this.pos);
+  }
+
+  _preparePose(tr, dt = 0) {
     const eased = easeInOut(tr.s);
     // The spread and the palm roll travel with the hand. The press stays with
     // the note: `_curl` animates each strike off its own onset, so a finger
@@ -1070,6 +1169,9 @@ export class RiggedHand {
       { abduction: tr.to.solve.spread },
       eased,
     );
+    for (let f = 1; f <= 5; f++) {
+      this._poseAbduction[f] = pose.abduction[f] || 0;
+    }
     const rollFrom = tr.from.totalRoll ?? (tr.from.solve.roll || 0);
     const rollTo = tr.to.totalRoll ?? (tr.to.solve.roll || 0);
     const targetRoll = rollFrom + (rollTo - rollFrom) * eased;
@@ -1102,14 +1204,16 @@ export class RiggedHand {
       .multiply(this.rollQuat)
       .multiply(this.tilt);
     this._invExtraQuat.copy(this._extraQuat).invert();
+  }
 
+  _pose(tr, t = tr.to.time, dt = 0) {
     this._lastAnchorChord = tr.to;
     this._lastAnchorTime = t;
     for (const finger of [1, 2, 3, 4, 5]) {
       // Every finger takes its place from the ordered solve, so idle fingers
       // fan out with the playing ones instead of staying put and colliding.
       let curls = this.curls[finger];
-      let abduction = pose.abduction[finger];
+      let abduction = this._poseAbduction[finger];
       this._activeAnchors[finger] = null;
 
       // Pin any reachable sustaining fingertip to its held world-space key
