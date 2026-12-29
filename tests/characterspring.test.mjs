@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 import { CharacterSpringRig } from '../src/characterspring.js';
-import { SCENE_UNITS_PER_METER } from '../src/characterpolicy.js';
+import { SCENE_UNITS_PER_METER, SEATED_CLOTHING_POLICY } from '../src/characterpolicy.js';
 
 function buildSpringTestScene({
   scale = 1.0,
@@ -254,5 +254,224 @@ describe('CharacterSpringRig Verlet solver', () => {
       scaled.springRig.update(1 / 60);
     }
     assert.ok(unit.bust0.quaternion.angleTo(scaled.bust0.quaternion) < 1e-4, 'push response must be scale-invariant');
+  });
+});
+
+function buildSkirtTestScene({ scale = SCENE_UNITS_PER_METER, gravityPower = 0.0, stiffness = 1.4 } = {}) {
+  const pivot = new THREE.Group();
+  pivot.scale.setScalar(scale);
+
+  const modelRoot = new THREE.Group();
+  pivot.add(modelRoot);
+
+  const hips = new THREE.Bone();
+  hips.name = 'hips';
+  hips.position.set(0, 0.90, 0);
+  modelRoot.add(hips);
+
+  // Back skirt chain hanging straight down (-Y) behind hips (+Z).
+  const back0 = new THREE.Bone();
+  back0.name = 'J_Sec_Skirt_Back_01';
+  back0.position.set(0, -0.02, 0.12);
+  hips.add(back0);
+  const back1 = new THREE.Bone();
+  back1.name = 'J_Sec_Skirt_Back_02';
+  back1.position.set(0, -0.18, 0.02);
+  back0.add(back1);
+  const backEnd = new THREE.Bone();
+  backEnd.name = 'J_Sec_Skirt_Back_End';
+  backEnd.position.set(0, -0.18, 0.01);
+  back1.add(backEnd);
+
+  // Front skirt chain hanging straight down (-Y) forward of hips (-Z).
+  const front0 = new THREE.Bone();
+  front0.name = 'J_Sec_Skirt_Front_01';
+  front0.position.set(0, -0.02, -0.14);
+  hips.add(front0);
+  const front1 = new THREE.Bone();
+  front1.name = 'J_Sec_Skirt_Front_02';
+  front1.position.set(0, -0.18, -0.04);
+  front0.add(front1);
+  const frontEnd = new THREE.Bone();
+  frontEnd.name = 'J_Sec_Skirt_Front_End';
+  frontEnd.position.set(0, -0.18, -0.02);
+  front1.add(frontEnd);
+
+  // Hair chain to verify clothing profile & bench collider never touch hair.
+  const head = new THREE.Bone();
+  head.name = 'head';
+  head.position.set(0, 0.65, 0);
+  hips.add(head);
+  const hair0 = new THREE.Bone();
+  hair0.name = 'J_Sec_Hair_01';
+  hair0.position.set(0.1, 0, 0);
+  head.add(hair0);
+  const hairEnd = new THREE.Bone();
+  hairEnd.name = 'J_Sec_Hair_End';
+  hairEnd.position.set(0.12, 0, 0);
+  hair0.add(hairEnd);
+
+  const nodes = new Map([
+    [0, hips],
+    [1, back0],
+    [2, back1],
+    [3, backEnd],
+    [4, front0],
+    [5, front1],
+    [6, frontEnd],
+    [7, head],
+    [8, hair0],
+    [9, hairEnd],
+  ]);
+
+  const gltfJson = {
+    extensions: {
+      VRMC_springBone: {
+        colliders: [],
+        colliderGroups: [],
+        springs: [
+          {
+            name: 'SkirtBack',
+            joints: [
+              { node: 1, hitRadius: 0.02, stiffness, gravityPower, gravityDir: [0, -1, 0], dragForce: 0.25 },
+              { node: 2, hitRadius: 0.02, stiffness, gravityPower, gravityDir: [0, -1, 0], dragForce: 0.25 },
+              { node: 3 },
+            ],
+            colliderGroups: [],
+          },
+          {
+            name: 'SkirtFront',
+            joints: [
+              { node: 4, hitRadius: 0.02, stiffness, gravityPower, gravityDir: [0, -1, 0], dragForce: 0.25 },
+              { node: 5, hitRadius: 0.02, stiffness, gravityPower, gravityDir: [0, -1, 0], dragForce: 0.25 },
+              { node: 6 },
+            ],
+            colliderGroups: [],
+          },
+          {
+            name: 'Hair',
+            joints: [
+              { node: 8, hitRadius: 0.02, stiffness: 1.0, gravityPower: 0.1, gravityDir: [0, -1, 0], dragForce: 0.3 },
+              { node: 9 },
+            ],
+            colliderGroups: [],
+          },
+        ],
+      },
+    },
+  };
+
+  pivot.updateMatrixWorld(true);
+  const springRig = new CharacterSpringRig(gltfJson, (i) => nodes.get(i) || null, modelRoot, {
+    bones: { hips, head },
+    scale,
+  });
+
+  return { pivot, hips, back0, back1, backEnd, front0, front1, frontEnd, hair0, springRig };
+}
+
+describe('CharacterSpringRig seated clothing colliders and warm-start settle', () => {
+  it('applySeatedClothingProfile adjusts only clothing chains and preserves hair', () => {
+    const { springRig } = buildSkirtTestScene({ gravityPower: 0.0, stiffness: 1.4 });
+    assert.equal(springRig.hasClothingSprings, true);
+
+    const hairChain = springRig.chains.find((c) => c.group === 'hair');
+    const origHairGrav = hairChain.joints[0].gravityPower;
+    const origHairStiff = hairChain.joints[0].stiffness;
+
+    const adjusted = springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+    assert.equal(adjusted, 4, 'should adjust all 4 clothing joints across back & front skirt');
+
+    const skirtChain = springRig.chains.find((c) => c.group === 'clothing');
+    assert.ok(skirtChain.joints[0].gravityPower >= SEATED_CLOTHING_POLICY.gravityFloor);
+    assert.ok(skirtChain.joints[0].stiffness < 1.4);
+    assert.ok(skirtChain.joints[0].dragForce >= SEATED_CLOTHING_POLICY.dragFloor);
+
+    assert.equal(hairChain.joints[0].gravityPower, origHairGrav, 'hair gravity must remain untouched');
+    assert.equal(hairChain.joints[0].stiffness, origHairStiff, 'hair stiffness must remain untouched');
+  });
+
+  it('finite bench box collider keeps back skirt above bench top while allowing front hem to drape over front edge', () => {
+    const { hips, back1, backEnd, frontEnd, springRig } = buildSkirtTestScene();
+    springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+
+    const hipsPos = new THREE.Vector3();
+    hips.getWorldPosition(hipsPos);
+    const benchTopY = hipsPos.y - 4.5;
+    // Finite bench extends behind hips (+Z) and stops just before the front skirt lip (-Z).
+    const benchFrontZ = hipsPos.z - 5.5;
+    const benchBackZ = hipsPos.z + 20.0;
+
+    springRig.addWorldCollider({
+      id: 'bench',
+      shape: 'box',
+      groups: ['clothing'],
+      min: [-14, benchTopY - 4.0, benchFrontZ],
+      max: [14, benchTopY, benchBackZ],
+      topBiasMargin: SEATED_CLOTHING_POLICY.benchTopBiasMargin,
+    });
+
+    springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, {
+      onlyGroup: 'clothing',
+      liftBiasY: SEATED_CLOTHING_POLICY.settleLiftBiasY,
+      stepDt: SEATED_CLOTHING_POLICY.settleStepDt,
+      dragFloor: SEATED_CLOTHING_POLICY.settleDragFloor,
+    });
+
+    for (let i = 0; i < 30; i++) {
+      springRig.update(1 / 60);
+    }
+
+    const backMid = new THREE.Vector3();
+    const backTip = new THREE.Vector3();
+    const frontTip = new THREE.Vector3();
+    back1.getWorldPosition(backMid);
+    backEnd.getWorldPosition(backTip);
+    frontEnd.getWorldPosition(frontTip);
+
+    assert.ok(
+      backMid.y >= benchTopY - 0.15,
+      `back skirt mid-joint (${backMid.y.toFixed(2)}) must stay on/above bench top (${benchTopY.toFixed(2)})`,
+    );
+    assert.ok(
+      backTip.y >= benchTopY - 0.15,
+      `back skirt tip (${backTip.y.toFixed(2)}) must not poke beneath bench top (${benchTopY.toFixed(2)})`,
+    );
+    assert.ok(
+      frontTip.y < benchTopY - 1.0,
+      `front skirt past bench front lip (${frontTip.z.toFixed(2)} < ${benchFrontZ.toFixed(2)}) should drape downward (${frontTip.y.toFixed(2)} < ${benchTopY.toFixed(2)})`,
+    );
+  });
+
+  it('world capsule collider pushes front skirt forward over seated thigh', () => {
+    const { hips, frontEnd, springRig } = buildSkirtTestScene();
+    springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+
+    const hipsPos = new THREE.Vector3();
+    hips.getWorldPosition(hipsPos);
+
+    // Thigh capsule extending forward (-Z) directly beneath the front skirt chain.
+    springRig.addWorldCollider({
+      id: 'thigh',
+      shape: 'capsule',
+      groups: ['clothing'],
+      topBias: true,
+      start: [0, hipsPos.y - 3.5, hipsPos.z],
+      end: [0, hipsPos.y - 3.5, hipsPos.z - 16.0],
+      radius: 3.6,
+    });
+
+    springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, {
+      onlyGroup: 'clothing',
+      liftBiasY: SEATED_CLOTHING_POLICY.settleLiftBiasY,
+    });
+
+    const tip = new THREE.Vector3();
+    frontEnd.getWorldPosition(tip);
+    assert.ok(
+      tip.y > hipsPos.y - 6.0 || tip.z < hipsPos.z - 9.0,
+      `thigh capsule must hold front skirt above/in front of thigh (tip=${tip.x.toFixed(2)},${tip.y.toFixed(2)},${tip.z.toFixed(2)})`,
+    );
+    assert.ok(Number.isFinite(tip.x) && Number.isFinite(tip.y) && Number.isFinite(tip.z));
   });
 });
