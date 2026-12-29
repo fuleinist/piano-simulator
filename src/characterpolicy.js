@@ -538,9 +538,9 @@ export const SEATED_CLOTHING_POLICY = Object.freeze({
   // Joints whose parent head is above `benchTopY - topBiasMargin` pop upward onto the seat.
   benchTopBiasMargin: 2.5,
   // Warm-start settle pass on the first seated frame so skirts never spawn inside the bench.
-  settleSteps: 24,
+  settleSteps: 48,
   settleStepDt: 1 / 60,
-  settleDragFloor: 0.72,
+  settleDragFloor: 0.55,
   settleLiftBiasY: 2.5,
   // Phase 2: Directional seated skirt rest-pose pre-folding around hips (radians).
   // Front skirt roots pitch forward over thighs; side/back roots flare gently across the bench;

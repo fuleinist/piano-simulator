@@ -614,15 +614,29 @@ describe('Phase 2 seated skirt rest-pose pre-folding and circumferential ring co
     assert.ok(backTip.z > hipsPos.z + 5.5, `back skirt should flare backward over bench (z=${backTip.z.toFixed(2)} vs hips=${hipsPos.z.toFixed(2)})`);
   });
 
-  it('ring cohesion pulls neighboring skirt panels along and stays scale-invariant', () => {
+  it('ring cohesion recalibrates seated rest distances, pulls neighbors during live motion, and stays scale-invariant', () => {
     const unit = buildRadialSkirtRingScene({ scale: 1.0 });
     const scaled = buildRadialSkirtRingScene({ scale: SCENE_UNITS_PER_METER });
+    let seatedRestGap = 0;
 
     for (const s of [unit, scaled]) {
       s.springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+      s.springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, {
+        onlyGroup: 'clothing',
+        dragFloor: SEATED_CLOTHING_POLICY.settleDragFloor,
+      });
+
       const hipsPos = new THREE.Vector3();
       s.hips.getWorldPosition(hipsPos);
-      // Single thigh capsule under Skirt_Front only; ring cohesion must carry Skirt_FrontL with it.
+      if (s === scaled) {
+        const a = new THREE.Vector3();
+        const b = new THREE.Vector3();
+        s.skirtBones.Skirt_Front.bEnd.getWorldPosition(a);
+        s.skirtBones.Skirt_FrontL.bEnd.getWorldPosition(b);
+        seatedRestGap = a.distanceTo(b);
+      }
+
+      // Live thigh lift under Skirt_Front after settle: ring cohesion must carry free Skirt_FrontL along.
       s.springRig.addWorldCollider({
         id: 'front-thigh',
         shape: 'capsule',
@@ -632,7 +646,6 @@ describe('Phase 2 seated skirt rest-pose pre-folding and circumferential ring co
         end: [0, hipsPos.y - 0.08 * s.springRig.scale, hipsPos.z - 0.35 * s.springRig.scale],
         radius: 0.09 * s.springRig.scale,
       });
-      s.springRig.settle(16, { onlyGroup: 'clothing' });
       for (let i = 0; i < 20; i++) s.springRig.update(1 / 60);
     }
 
@@ -644,10 +657,9 @@ describe('Phase 2 seated skirt rest-pose pre-folding and circumferential ring co
     scaled.skirtBones.Skirt_Front.bEnd.getWorldPosition(fPos);
     scaled.skirtBones.Skirt_FrontL.bEnd.getWorldPosition(flPos);
     const hemGap = fPos.distanceTo(flPos);
-    const restGap = 0.13 * SCENE_UNITS_PER_METER;
     assert.ok(
-      hemGap < restGap * 1.65,
-      `ring cohesion must bound hem splitting between adjacent panels (gap=${hemGap.toFixed(2)} vs rest=${restGap.toFixed(2)})`,
+      hemGap < seatedRestGap * 1.65,
+      `ring cohesion must bound hem splitting between adjacent panels (gap=${hemGap.toFixed(2)} vs seatedRest=${seatedRestGap.toFixed(2)})`,
     );
   });
 });

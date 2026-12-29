@@ -797,4 +797,91 @@ describe('Phase 2 CharacterRig radial skirt pre-folding and ring cohesion integr
       rig.dispose();
     });
   }
+
+  it('stays oscillation-free on an 8-panel x 4-joint radial skirt in seated side pose', () => {
+    const gltf = buildSyntheticVrmGltf('vrm1');
+    const { scene, parser } = gltf;
+    const nodes = parser.json.nodes;
+    const associations = parser.associations;
+    const hips = scene.getObjectByName('hips');
+
+    const addBone = (name, parent, x, y, z) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      const idx = nodes.length;
+      nodes.push({ name });
+      associations.set(b, { nodes: idx });
+      return { bone: b, idx };
+    };
+
+    const springs = [];
+    const tipBones = [];
+    for (let p = 0; p < 8; p++) {
+      const az = (p / 8) * Math.PI * 2;
+      let parent = hips;
+      const joints = [];
+      for (let j = 0; j < 4; j++) {
+        const b = addBone(
+          `J_Sec_Skirt_${p}_0${j + 1}`,
+          parent,
+          j === 0 ? Math.sin(az) * 0.13 : 0,
+          j === 0 ? -0.02 : -0.14,
+          j === 0 ? Math.cos(az) * 0.13 : 0,
+        );
+        parent = b.bone;
+        joints.push({ node: b.idx, stiffness: 0.9, gravityPower: 0.1, gravityDir: [0, -1, 0], dragForce: 0.3, hitRadius: 0.02 });
+      }
+      const end = addBone(`J_Sec_Skirt_${p}_End`, parent, 0, -0.14, 0);
+      joints.push({ node: end.idx });
+      tipBones.push(end.bone);
+      springs.push({ name: `Skirt_${p}`, joints, colliderGroups: [] });
+    }
+
+    parser.json.extensions.VRMC_springBone = { colliders: [], colliderGroups: [], springs };
+
+    const rig = new CharacterRig(gltf, { preset: { id: 'vrm1', defaultHeightM: 1.62 }, pianoModel: 'grand' });
+    assert.equal(rig.springRig.clothingRingLinks.length, 32);
+
+    // Warm up 60 frames, then measure 600 idle frames at 60 fps.
+    for (let i = 0; i < 60; i++) rig.update(1 / 60, { preset: 'side', energy: 0 });
+    const prevPos = tipBones.map((b) => { const v = new THREE.Vector3(); b.getWorldPosition(v); return v; });
+    const currPos = tipBones.map(() => new THREE.Vector3());
+    const prevDy = tipBones.map(() => 0);
+    const minPos = prevPos.map((v) => v.clone());
+    const maxPos = prevPos.map((v) => v.clone());
+    let stepSum = 0;
+    let stepCount = 0;
+    let reversals = 0;
+
+    for (let f = 0; f < 600; f++) {
+      rig.update(1 / 60, { preset: 'side', energy: 0 });
+      for (let i = 0; i < tipBones.length; i++) {
+        tipBones[i].getWorldPosition(currPos[i]);
+        stepSum += currPos[i].distanceTo(prevPos[i]);
+        stepCount++;
+        const dy = currPos[i].y - prevPos[i].y;
+        if (Math.abs(dy) > 1e-4 && Math.abs(prevDy[i]) > 1e-4 && Math.sign(dy) !== Math.sign(prevDy[i])) {
+          reversals++;
+        }
+        if (Math.abs(dy) > 1e-4) prevDy[i] = dy;
+        minPos[i].min(currPos[i]);
+        maxPos[i].max(currPos[i]);
+        prevPos[i].copy(currPos[i]);
+      }
+    }
+
+    let peakAmp = 0;
+    for (let i = 0; i < tipBones.length; i++) {
+      peakAmp = Math.max(peakAmp, minPos[i].distanceTo(maxPos[i]));
+    }
+    const meanStep = stepSum / stepCount;
+
+    assert.ok(meanStep < 0.002, `expected settled skirt meanStep < 0.002 (got ${meanStep.toFixed(6)})`);
+    assert.equal(reversals, 0, `expected 0 oscillation reversals (got ${reversals})`);
+    assert.ok(peakAmp < 0.05, `expected peak amplitude < 0.05 units (got ${peakAmp.toFixed(6)})`);
+
+    rig.dispose();
+  });
 });

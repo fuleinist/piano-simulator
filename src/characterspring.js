@@ -48,6 +48,7 @@ export class CharacterSpringRig {
     this._tailAW = new THREE.Vector3();
     this._tailBW = new THREE.Vector3();
     this._ringDiff = new THREE.Vector3();
+    this._ringPrevDelta = new THREE.Vector3();
     this._midW = new THREE.Vector3();
     this._midBeforeW = new THREE.Vector3();
     this._boxClamped = new THREE.Vector3();
@@ -143,6 +144,7 @@ export class CharacterSpringRig {
           seatedPitchForward: 0,
           seatedFlareX: 0,
           seatedFlareZ: 0,
+          collidingWorld: false,
           prevTail: new THREE.Vector3(),
           currentTail: new THREE.Vector3(),
         };
@@ -277,8 +279,35 @@ export class CharacterSpringRig {
           jointA,
           chainB,
           jointB,
+          standingRestDistM: restDistM,
           restDistM,
         });
+      }
+    }
+  }
+
+  _recalibrateClothingRingRestDistances() {
+    const links = this.clothingRingLinks;
+    if (links.length === 0) return;
+    const invScale = 1 / this.scale;
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i];
+      const { chainA, jointA, chainB, jointB } = link;
+      if (chainA.centerNode) {
+        chainA.centerNode.updateWorldMatrix(true, false);
+        this._tailAW.copy(jointA.currentTail).applyMatrix4(chainA.centerNode.matrixWorld);
+      } else {
+        this._tailAW.copy(jointA.currentTail);
+      }
+      if (chainB.centerNode) {
+        chainB.centerNode.updateWorldMatrix(true, false);
+        this._tailBW.copy(jointB.currentTail).applyMatrix4(chainB.centerNode.matrixWorld);
+      } else {
+        this._tailBW.copy(jointB.currentTail);
+      }
+      const seatedDistM = this._tailAW.distanceTo(this._tailBW) * invScale;
+      if (Number.isFinite(seatedDistM) && seatedDistM >= 0.005) {
+        link.restDistM = seatedDistM;
       }
     }
   }
@@ -435,6 +464,7 @@ export class CharacterSpringRig {
         if (center) {
           this._currW.applyMatrix4(this._centerInv);
         }
+        joint.collidingWorld = false;
         joint.currentTail.copy(this._currW);
         joint.prevTail.copy(this._currW);
       }
@@ -457,6 +487,12 @@ export class CharacterSpringRig {
     } = {},
   ) {
     if (!this.hasSprings || steps <= 0) return;
+
+    if (!onlyGroup || onlyGroup === 'clothing') {
+      for (let i = 0; i < this.clothingRingLinks.length; i++) {
+        this.clothingRingLinks[i].restDistM = this.clothingRingLinks[i].standingRestDistM;
+      }
+    }
 
     this.reset(onlyGroup);
 
@@ -502,7 +538,13 @@ export class CharacterSpringRig {
     const dt = Math.min(Math.max(Number(stepDt) || MAX_SUBSTEP, 1 / 120), MAX_SUBSTEP);
     const nSteps = Math.min(120, Math.max(1, Math.trunc(steps)));
     for (let i = 0; i < nSteps; i++) {
-      this.update(dt, { onlyGroup, dragFloorOverride: dragFloor });
+      this.update(dt, { onlyGroup, dragFloorOverride: dragFloor, skipRing: true });
+    }
+
+    // Recalibrate skirt-ring rest distances to the settled seated pose so every
+    // link starts centered inside its dead-band instead of fighting bench/thigh spread.
+    if (!onlyGroup || onlyGroup === 'clothing') {
+      this._recalibrateClothingRingRestDistances();
     }
 
     // Zero residual velocity after warm-start so frame 1 is completely calm.
@@ -763,11 +805,15 @@ export class CharacterSpringRig {
       }
     }
 
+    this._ringPrevDelta.copy(joint.currentTail);
     if (chain.centerNode) {
       joint.currentTail.copy(tailW).applyMatrix4(centerInv);
     } else {
       joint.currentTail.copy(tailW);
     }
+    // Keep ring cohesion purely positional so constraint projection never pumps Verlet velocity.
+    this._ringPrevDelta.subVectors(joint.currentTail, this._ringPrevDelta);
+    joint.prevTail.add(this._ringPrevDelta);
 
     this._parentQInv.copy(this._parentQ).invert();
     this._dirParent.copy(this._dirW).applyQuaternion(this._parentQInv).normalize();
@@ -788,6 +834,10 @@ export class CharacterSpringRig {
       for (let i = 0; i < links.length; i++) {
         const link = links[i];
         const { chainA, jointA, chainB, jointB, restDistM } = link;
+        const pinA = Boolean(jointA.collidingWorld);
+        const pinB = Boolean(jointB.collidingWorld);
+        // When both endpoints rest on a world collider (bench/thigh), the collider wins.
+        if (pinA && pinB) continue;
 
         if (chainA.centerNode) {
           chainA.centerNode.updateWorldMatrix(true, false);
@@ -810,16 +860,19 @@ export class CharacterSpringRig {
         const corr = computeSkirtRingConstraint(dist, restDistM * s, policy);
         if (corr === 0) continue;
 
-        this._tailAW.addScaledVector(this._ringDiff, corr);
-        this._tailBW.addScaledVector(this._ringDiff, -corr);
+        if (!pinA) {
+          this._tailAW.addScaledVector(this._ringDiff, corr);
+          jointA.node.updateWorldMatrix(true, false);
+          jointA.node.getWorldPosition(this._headW);
+          this._applyJointWorldTail(chainA, jointA, this._tailAW, this._headW, this._centerInv, useWorldCols);
+        }
 
-        jointA.node.updateWorldMatrix(true, false);
-        jointA.node.getWorldPosition(this._headW);
-        this._applyJointWorldTail(chainA, jointA, this._tailAW, this._headW, this._centerInv, useWorldCols);
-
-        jointB.node.updateWorldMatrix(true, false);
-        jointB.node.getWorldPosition(this._headBW);
-        this._applyJointWorldTail(chainB, jointB, this._tailBW, this._headBW, this._centerInvB, useWorldCols);
+        if (!pinB) {
+          this._tailBW.addScaledVector(this._ringDiff, -corr);
+          jointB.node.updateWorldMatrix(true, false);
+          jointB.node.getWorldPosition(this._headBW);
+          this._applyJointWorldTail(chainB, jointB, this._tailBW, this._headBW, this._centerInvB, useWorldCols);
+        }
       }
     }
   }
@@ -884,7 +937,7 @@ export class CharacterSpringRig {
    * Step Verlet spring-bone integration forward by `dt` seconds.
    * Safe against frame drops (`dt` clamped & substepped) and scale-invariant.
    */
-  update(dt, { skipHair = false, onlyGroup = null, dragFloorOverride = 0 } = {}) {
+  update(dt, { skipHair = false, onlyGroup = null, dragFloorOverride = 0, skipRing = false } = {}) {
     if (!this.hasSprings) return;
     const clampedDt = Math.min(Math.max(Number(dt) || 0, 0), MAX_DT);
     if (clampedDt <= 1e-6) return;
@@ -975,9 +1028,11 @@ export class CharacterSpringRig {
           // Resolve procedural world colliders (bench box, seated thigh/lap/shin capsules)
           // with 2 projection passes + segment midpoint check so steep downward skirt bones
           // fold smoothly along the seat and over the thighs without re-entering on length clamp.
+          let hitWorldCol = false;
           if (useWorldCols) {
             for (let pass = 0; pass < 2; pass++) {
               if (this._resolveWorldColliders(this._nextW, this._headW, hitRadiusW, chain.group, boneLenW)) {
+                hitWorldCol = true;
                 this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
               } else {
                 break;
@@ -987,6 +1042,7 @@ export class CharacterSpringRig {
             this._midW.copy(this._headW).add(this._nextW).multiplyScalar(0.5);
             this._midBeforeW.copy(this._midW);
             if (this._resolveWorldColliders(this._midW, this._headW, hitRadiusW, chain.group, boneLenW * 0.5)) {
+              hitWorldCol = true;
               this._nextW.x += (this._midW.x - this._midBeforeW.x) * 1.5;
               this._nextW.y += (this._midW.y - this._midBeforeW.y) * 1.5;
               this._nextW.z += (this._midW.z - this._midBeforeW.z) * 1.5;
@@ -996,6 +1052,7 @@ export class CharacterSpringRig {
               }
             }
           }
+          joint.collidingWorld = hitWorldCol;
 
           // Persist Verlet tail state.
           if (center) {
@@ -1018,7 +1075,7 @@ export class CharacterSpringRig {
       }
 
       // Phase 2: Circumferential skirt-ring neighbor cohesion pass.
-      if (this.clothingRingLinks.length > 0 && (!onlyGroup || onlyGroup === 'clothing')) {
+      if (!skipRing && this.clothingRingLinks.length > 0 && (!onlyGroup || onlyGroup === 'clothing')) {
         this._solveClothingRingConstraints(clothingHasWorldCols);
       }
     }
