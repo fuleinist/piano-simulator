@@ -4,10 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as THREE from 'three';
+import MidiPkg from '@tonejs/midi';
+const { Midi } = MidiPkg;
 
 import { phalanxStrikeWeights } from '../src/motion.js';
+import { assignFingering } from '../src/fingering.js';
+import { SYMPATHETIC_MIN_CLEARANCE } from '../src/handpolicy.js';
 import { CHAINS, REST_CURLS } from '../src/handrig.js';
-import { keyX, keyTopY } from '../src/layout.js';
+import { keyX, keyTopAtX } from '../src/layout.js';
 import { RiggedHand } from '../src/hands.js';
 
 function buildFixtureGltf(file) {
@@ -27,6 +31,26 @@ function buildFixtureGltf(file) {
     else root.add(b);
   }
   return { scene: root };
+}
+
+function loadBundledNotes(relPath) {
+  const buf = fs.readFileSync(new URL(relPath, import.meta.url));
+  const midi = new Midi(buf);
+  const raw = [];
+  midi.tracks.forEach((tr, trackIndex) => {
+    for (const n of tr.notes) {
+      raw.push({
+        midi: n.midi,
+        time: n.time,
+        duration: n.duration,
+        end: n.time + n.duration,
+        velocity: n.velocity,
+        track: trackIndex,
+      });
+    }
+  });
+  raw.sort((a, b) => a.time - b.time || a.midi - b.midi);
+  return { notes: assignFingering(raw), duration: midi.duration };
 }
 
 test('Phase 1: phalanxStrikeWeights leads with MCP on attack, peels MCP first on release, and rebounds on 75 ms repeats', () => {
@@ -63,7 +87,7 @@ test('Phase 1: phalanxStrikeWeights leads with MCP on attack, peels MCP first on
   assert.equal(minSum, 0, `all 3 phalanges rebound to 0 on 75 ms repeat (minSum=${minSum})`);
 });
 
-test('Phase 1: RiggedHand applies sympathetic idle-finger curl without disturbing struck key contact or idle clearance', () => {
+test('Phase 1: RiggedHand applies sympathetic idle-finger curl with strict positive keyTopAtX clearance', () => {
   const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
   rh.load([
     { midi: 64, time: 0.5, duration: 0.35, end: 0.85, velocity: 0.9, hand: 'R', finger: 3 },
@@ -71,10 +95,10 @@ test('Phase 1: RiggedHand applies sympathetic idle-finger curl without disturbin
   rh.seek(0.5);
   rh.update(0.5, 0);
 
-  // Idle ring finger (4) should sympathetically flex slightly above its pure rest MCP curl.
+  // Idle ring finger (4) sympathetically flexes slightly above its pure rest MCP curl.
   const chord = rh.chords[0];
   const rest4 = (chord.idleCurls && chord.idleCurls[4]) || REST_CURLS[4];
-  assert.ok(rh.curls[4][0] > rest4[0] + 0.02,
+  assert.ok(rh.curls[4][0] > rest4[0] + 0.01,
     `idle ring finger flexes sympathetically (${rh.curls[4][0].toFixed(4)} > rest ${rest4[0].toFixed(4)})`);
 
   // Struck middle finger (3) still lands squarely on E4 (midi 64).
@@ -84,9 +108,60 @@ test('Phase 1: RiggedHand applies sympathetic idle-finger curl without disturbin
   assert.ok(Math.abs(tipWorld.x - keyX(64)) < 0.15,
     `struck finger 3 stays aligned on E4 (|dx|=${Math.abs(tipWorld.x - keyX(64)).toFixed(3)})`);
 
-  // Idle ring finger (4) remains strictly above white-key top surface (no false strike).
+  // Idle ring finger (4) stays strictly above keyTopAtX with a positive clearance margin.
   const tip4 = CHAINS[4][CHAINS[4].length - 1];
   rh.bones[tip4].getWorldPosition(tipWorld);
-  assert.ok(tipWorld.y > keyTopY(65) - 0.05,
-    `idle ring finger stays clear of adjacent key top (y=${tipWorld.y.toFixed(3)}, keyTop=${keyTopY(65).toFixed(3)})`);
+  const surfaceY = keyTopAtX(tipWorld.x, tipWorld.z);
+  assert.ok(tipWorld.y > surfaceY + SYMPATHETIC_MIN_CLEARANCE - 1e-4,
+    `idle ring finger stays strictly above keyTopAtX (y=${tipWorld.y.toFixed(4)}, surface=${surfaceY.toFixed(4)}, minClear=${SYMPATHETIC_MIN_CLEARANCE})`);
+});
+
+test('Phase 1: 60 fps bundled corpus replay keeps all sympathetically coupled idle tips above keyTopAtX', () => {
+  const pieces = [
+    '../public/midi/elise.mid',
+    '../public/midi/mz_331_3.mid',
+    '../public/midi/mond_1.mid',
+  ];
+  const dt = 1 / 60;
+  const tipWorld = new THREE.Vector3();
+
+  for (const relPath of pieces) {
+    const { notes, duration } = loadBundledNotes(relPath);
+    const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+    const lh = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+    rh.load(notes, 'R');
+    lh.load(notes, 'L');
+    rh.seek(0);
+    lh.seek(0);
+
+    let coupledIdleFrames = 0;
+    let violations = 0;
+    let worstMargin = Infinity;
+    const replayEnd = Math.min(duration, 60);
+
+    for (let t = 0; t <= replayEnd; t += dt) {
+      for (const h of [rh, lh]) {
+        h.update(t, dt);
+        h.root.updateMatrixWorld(true);
+        for (let fIdx = 0; fIdx < 5; fIdx++) {
+          if (h._fingerMode[fIdx] !== 0 || !(h._sympApplied[fIdx] > 0)) continue;
+          coupledIdleFrames++;
+          const f = fIdx + 1;
+          const tipName = CHAINS[f][CHAINS[f].length - 1];
+          h.bones[tipName].getWorldPosition(tipWorld);
+          const surfaceY = keyTopAtX(tipWorld.x, tipWorld.z);
+          const margin = tipWorld.y - surfaceY;
+          if (margin < worstMargin) worstMargin = margin;
+          if (margin < SYMPATHETIC_MIN_CLEARANCE - 1e-3) {
+            violations++;
+          }
+        }
+      }
+    }
+
+    assert.ok(coupledIdleFrames > 100,
+      `${relPath}: expected active sympathetic coupling frames, got ${coupledIdleFrames}`);
+    assert.equal(violations, 0,
+      `${relPath}: expected 0 sympathetically coupled idle frames below keyTopAtX + ${SYMPATHETIC_MIN_CLEARANCE}, got ${violations} (worstMargin=${worstMargin.toFixed(4)})`);
+  }
 });

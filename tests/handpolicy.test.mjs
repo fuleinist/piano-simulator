@@ -26,8 +26,11 @@ import {
   SYMPATHETIC_COUPLING_MATRIX,
   SYMPATHETIC_MAX_DOWN_RAD,
   SYMPATHETIC_MAX_UP_RAD,
+  SYMPATHETIC_MIN_CLEARANCE,
+  SYMPATHETIC_MAX_DROP_UNITS,
   SYMPATHETIC_PHALANX_WEIGHTS,
   sympatheticFingerCoupling,
+  clampSympatheticByClearance,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -256,4 +259,31 @@ test('Phase 1: sympatheticFingerCoupling follows anatomical hierarchy, zeroes ac
   }
   assert.ok(SYMPATHETIC_PHALANX_WEIGHTS[0] > SYMPATHETIC_PHALANX_WEIGHTS[1]
     && SYMPATHETIC_PHALANX_WEIGHTS[1] > SYMPATHETIC_PHALANX_WEIGHTS[2]);
+});
+
+test('clampSympatheticByClearance bounds downward sympathetic drop in world units', () => {
+  // Upward pre-lift increases clearance and passes through unchanged.
+  assert.equal(clampSympatheticByClearance(-0.04, 0.14, 0.25, 0), -0.04);
+  assert.equal(clampSympatheticByClearance(0, 0.14, 0.14, 0), 0);
+
+  // Already at or below floor (surfaceY + minClearance) -> zero downward curl.
+  assert.equal(clampSympatheticByClearance(0.05, 0.04, -0.1, 0), 0);
+  assert.equal(clampSympatheticByClearance(0.05, 0.52, 0.35, 0.5), 0);
+
+  // When candidate drop exceeds remaining clearance, scales symp proportionally.
+  // restTipY=0.14, surfaceY=0, minClearance=0.04 -> clearance=0.10, maxDrop=0.08 -> allowed=0.08.
+  // candTipY=-0.16 -> drop=0.30 -> scale = 0.08 / 0.30.
+  const scaled = clampSympatheticByClearance(0.075, 0.14, -0.16, 0);
+  assert.ok(Math.abs(scaled - 0.075 * (SYMPATHETIC_MAX_DROP_UNITS / 0.30)) < 1e-9,
+    `expected drop-capped symp, got ${scaled}`);
+
+  // When remaining clearance is tighter than maxDrop, clearance governs.
+  // restTipY=0.57, surfaceY=0.5, minClearance=0.04 -> clearance=0.03 < maxDrop(0.08).
+  const tight = clampSympatheticByClearance(0.06, 0.57, 0.45, 0.5);
+  assert.ok(Math.abs(tight - 0.06 * (0.03 / 0.12)) < 1e-9,
+    `expected clearance-capped symp, got ${tight}`);
+
+  // Non-finite inputs fail closed to 0.
+  assert.equal(clampSympatheticByClearance(NaN, 0.2, 0.1, 0), 0);
+  assert.equal(clampSympatheticByClearance(0.05, NaN, 0.1, 0), 0);
 });

@@ -466,11 +466,17 @@ export const SYMPATHETIC_COUPLING_MATRIX = Object.freeze([
   Object.freeze([0.00, 0.00, 0.04, 0.20, 0.00]), // 5: pinky
 ]);
 
-/** Maximum downward sympathetic curl offset (rad) clamped to protect key clearance. */
+/** Maximum downward sympathetic curl offset (rad) before world-space clearance clamping. */
 export const SYMPATHETIC_MAX_DOWN_RAD = 0.075;
 
 /** Maximum upward sympathetic pre-lift offset (rad) when a neighbor cocks up. */
 export const SYMPATHETIC_MAX_UP_RAD = 0.065;
+
+/** Minimum positive clearance (world units, ~0.94 mm) an idle tip must keep above keyTopAtX. */
+export const SYMPATHETIC_MIN_CLEARANCE = 0.04;
+
+/** Maximum downward tip drop (world units, ~1.9 mm) allowed from sympathetic coupling. */
+export const SYMPATHETIC_MAX_DROP_UNITS = 0.08;
 
 /** Per-phalanx distribution weights `[MCP, PIP, DIP]` for sympathetic curl offsets. */
 export const SYMPATHETIC_PHALANX_WEIGHTS = Object.freeze([1.0, 0.65, 0.25]);
@@ -517,4 +523,44 @@ export function sympatheticFingerCoupling(
     outCoupling[i] = clamp(raw, -SYMPATHETIC_MAX_UP_RAD, SYMPATHETIC_MAX_DOWN_RAD) || 0;
   }
   return outCoupling;
+}
+
+/**
+ * Clamp a downward sympathetic curl offset (`symp > 0`) in world units so an
+ * idle fingertip never drops below `surfaceY + minClearance` and never drops
+ * more than `maxDrop` world units below its solved rest pose.
+ *
+ * Upward sympathetic pre-lift (`symp <= 0`) increases clearance and is returned
+ * unchanged. Pure and allocation-free.
+ *
+ * @param {number} symp raw sympathetic curl offset in radians
+ * @param {number} restTipY idle fingertip world Y at rest curls
+ * @param {number} candTipY idle fingertip world Y at `rest + symp * weights`
+ * @param {number} surfaceY key surface Y under the tip (`keyTopAtX`)
+ * @param {number} [minClearance] minimum positive margin above `surfaceY`
+ * @param {number} [maxDrop] maximum allowed downward tip drop in world units
+ * @returns {number} clearance-safe sympathetic curl offset in radians
+ */
+export function clampSympatheticByClearance(
+  symp,
+  restTipY,
+  candTipY,
+  surfaceY,
+  minClearance = SYMPATHETIC_MIN_CLEARANCE,
+  maxDrop = SYMPATHETIC_MAX_DROP_UNITS,
+) {
+  if (!Number.isFinite(symp)) return 0;
+  if (symp <= 0) return symp;
+  if (!Number.isFinite(restTipY) || !Number.isFinite(candTipY) || !Number.isFinite(surfaceY)) {
+    return 0;
+  }
+  const floorY = surfaceY + Math.max(0, minClearance);
+  const clearance = restTipY - floorY;
+  if (clearance <= 0) return 0;
+  const drop = restTipY - candTipY;
+  if (drop <= 0) return symp;
+  const allowedDrop = Math.min(clearance, Math.max(0, maxDrop));
+  if (allowedDrop <= 0) return 0;
+  if (drop <= allowedDrop) return symp;
+  return symp * (allowedDrop / drop);
 }
