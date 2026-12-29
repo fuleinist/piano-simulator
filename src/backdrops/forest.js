@@ -930,7 +930,7 @@ function buildSnowFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.
     .mul(gustLift)
     .add(vec3(0.22, 0.25, 0.30).mul(core));
   const fin = ctx.finish(snowCol);
-  const alpha = clamp(disc.add(core.mul(0.35)).mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.96);
+  const alpha = clamp(disc.add(core.mul(0.35)).mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.50);
   return vec4(fin.rgb, alpha);
 }
 

@@ -99,10 +99,10 @@ export function stepForestMotion(state, dt, input = {}) {
 /** Bounded per-flake speed variation around the blizzard stream speed. */
 export const SNOW_SPEED_MULT_MIN = 0.8;
 export const SNOW_SPEED_MULT_MAX = 1.4;
-/** Base stream speed multiplier over the blizzard wind vector (`>= 1.5` at flightFactor 1). */
-export const SNOW_STREAM_BASE_MULT = 1.55;
+/** Base stream speed multiplier over the blizzard wind vector (10x the 1.55 drift baseline). */
+export const SNOW_STREAM_BASE_MULT = 15.5;
 /** Additional stream speed multiplier at peak gust (`gust = 1`). */
-export const SNOW_STREAM_GUST_BOOST = 0.55;
+export const SNOW_STREAM_GUST_BOOST = 5.5;
 /** Max along-wind surge flutter amplitude as a fraction of 1 s drift distance (`<= 0.12`). */
 export const SNOW_ALONG_FLUTTER_SHARE = 0.04;
 
