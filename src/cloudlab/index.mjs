@@ -69,6 +69,7 @@ void main(){
 const cellsSize = [96, 96, 96];
 const shapeSize = [160, 112, 160];
 const lightSize = [96, 72, 96];
+const DEFAULT_WIND_DIR = [0.923, -0.385];
 
 // The renderer owns its WebGL2 context. No DOM, input events or animation loop.
 export async function createCloudRenderer(canvas) {
@@ -205,7 +206,12 @@ export async function createCloudRenderer(canvas) {
   let sizeKey = '';
   let disposed = false;
 
-  function draw(options = {}, camera, time = 0, { quality = 1, accumulate = true, history = 0.88 } = {}) {
+  function draw(
+    options = {},
+    camera,
+    time = 0,
+    { quality = 1, accumulate = true, history = 0.42, filtering = null } = {},
+  ) {
     if (disposed) return canvas;
     const s = scene(options);
     const { cloud, seed, erosion, density, elevation, bearing, wind, scattering, rays, haze, exposure } = s;
@@ -269,12 +275,18 @@ export async function createCloudRenderer(canvas) {
       sizeKey = res;
     }
 
+    // Only reset temporal history on discrete structural, lighting-rig, or
+    // camera changes so smooth MIDI flow/scattering modulation never flashes.
     const id = [
-      lightID, s.lighting, position, yaw, pitch, fov, scattering, rays, haze,
-      exposure, s.shear, s.lift, s.swirl, s.pass, s.reveal, s.slice, roll, s.assembly, res, quality,
+      lightID, s.lighting, position, yaw, pitch, fov,
+      s.pass, s.reveal, s.slice, roll, s.assembly, res, quality,
     ].join();
     if (id !== previous || !accumulate || s.pass >= 5) sequence = 0;
     previous = id;
+
+    const windDir = Array.isArray(options.windDir) && options.windDir.length >= 2
+      ? options.windDir
+      : DEFAULT_WIND_DIR;
 
     const write = targets[sequence % 2];
     const read = targets[1 - (sequence % 2)];
@@ -294,6 +306,7 @@ export async function createCloudRenderer(canvas) {
       quality,
       roll,
       flow: [s.shear, s.lift, s.swirl],
+      windDir,
       diagnostic: s.pass,
       reveal: s.reveal,
       cutPlane: s.slice,
@@ -324,7 +337,8 @@ export async function createCloudRenderer(canvas) {
       ? Math.min(1, Math.max(0, edge * 8)) * rays * haze * lamp.halo
       : 0;
     const shaft = lamp.direct.map((c) => Math.sqrt(c) * energy * 1.54);
-    finishFrame({ imageTex: 4, resolution: [w, h], emitter, shaft, filtering: quality === 0 ? 0.74 : 0 });
+    const denoiseStrength = Number.isFinite(filtering) ? filtering : (quality === 0 ? 0.74 : 0.36);
+    finishFrame({ imageTex: 4, resolution: [w, h], emitter, shaft, filtering: denoiseStrength });
     triangle();
     sequence++;
     return canvas;
@@ -332,7 +346,7 @@ export async function createCloudRenderer(canvas) {
 
   function still(options, camera, time = 0, samples = 8) {
     for (let i = 0; i < samples; i++) {
-      draw(options, camera, time, { quality: 2, accumulate: i !== 0, history: 1 });
+      draw(options, camera, time, { quality: 2, accumulate: i !== 0, history: 1, filtering: 0 });
     }
     return canvas;
   }

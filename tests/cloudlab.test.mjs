@@ -6,9 +6,12 @@ import {
   CLOUD_LAB_DEFAULTS,
   CLOUD_LAB_TIERS,
   cloudLabCanvasSize,
+  cloudLabGustMultiplier,
   cloudLabSimParams,
   cloudLabTierConfig,
+  cloudLabWindDirection,
   stageCameraToCloudLabCamera,
+  stepCloudLabMotion,
 } from '../src/cloudlabpolicy.js';
 import { clouds as CLOUD_FAMILIES, lighting as CLOUD_LIGHTING, scene as cloudScene, frame as cloudFrame } from '../src/cloudlab/library.mjs';
 import { buildForm, grid as FORM_GRID } from '../src/cloudlab/forms.mjs';
@@ -24,7 +27,7 @@ test('src/cloudlabpolicy.js is pure (no Three.js or DOM imports)', () => {
   assert.equal(CLOUD_LAB_DEFAULTS.lighting, 'gold');
 });
 
-test('cloudLabTierConfig and cloudLabCanvasSize step down resolution and quality across tiers', () => {
+test('cloudLabTierConfig and cloudLabCanvasSize step down resolution and quality across tiers with motion-safe history', () => {
   const t0 = cloudLabTierConfig(0);
   const t1 = cloudLabTierConfig(1);
   const t2 = cloudLabTierConfig(2);
@@ -32,6 +35,10 @@ test('cloudLabTierConfig and cloudLabCanvasSize step down resolution and quality
   assert.equal(t1.quality, 0);
   assert.equal(t2.quality, 0);
   assert.ok(t0.scale > t1.scale && t1.scale > t2.scale);
+  for (const cfg of [t0, t1, t2]) {
+    assert.ok(cfg.history > 0 && cfg.history <= 0.5, 'motion-safe temporal history avoids ghosting trails');
+    assert.ok(cfg.filtering > 0 && cfg.filtering <= 0.8, 'bilateral denoising suppresses single-sample dither');
+  }
   assert.deepEqual(cloudLabTierConfig(-5), t0);
   assert.deepEqual(cloudLabTierConfig(99), CLOUD_LAB_TIERS[2]);
 
@@ -48,6 +55,37 @@ test('cloudLabTierConfig and cloudLabCanvasSize step down resolution and quality
   assert.ok(pw >= 160 && ph >= 90 && pw <= t0.maxWidth && ph <= t0.maxHeight);
   const [fallbackW, fallbackH] = cloudLabCanvasSize(NaN, -1, 0);
   assert.ok(fallbackW >= 160 && fallbackH >= 90);
+});
+
+test('cloudLabWindDirection normalizes stage 2D wind into Cloud Lab XZ and reuses out array', () => {
+  const out = [0, 0];
+  const dir = cloudLabWindDirection(0.923, 0.385, out);
+  assert.equal(dir, out, 'reuses pre-allocated out array');
+  assert.ok(Math.abs(Math.hypot(dir[0], dir[1]) - 1) < 1e-6, 'normalized to unit length');
+  assert.ok(dir[0] > 0 && dir[1] < 0, 'maps stage +X,+Z wind to Cloud Lab +X,-Z');
+
+  const fallback = cloudLabWindDirection(0, 0, out);
+  assert.ok(Math.abs(Math.hypot(fallback[0], fallback[1]) - 1) < 1e-3, 'zero wind falls back to default unit vector');
+});
+
+test('cloudLabGustMultiplier and stepCloudLabMotion advance phase smoothly without backward jumps', () => {
+  let minGust = Infinity;
+  let maxGust = -Infinity;
+  for (let i = 0; i < 400; i++) {
+    const g = cloudLabGustMultiplier(i * 0.5, 0);
+    if (g < minGust) minGust = g;
+    if (g > maxGust) maxGust = g;
+  }
+  assert.ok(minGust > 0.65 && maxGust < 1.35, `idle gust swell stays gently positive (${minGust.toFixed(2)}..${maxGust.toFixed(2)})`);
+  assert.ok(cloudLabGustMultiplier(10, 0.9) > cloudLabGustMultiplier(10, 0), 'MIDI energy lifts gust breeze');
+
+  // Stepping across sudden energy or wind drops must remain strictly monotonic (zero time teleport).
+  const state = { clock: 120, phase: 200, speed: 0 };
+  stepCloudLabMotion(state, 1 / 60, { baseWind: 1.4, drift: 0.12, energy: 1.0 });
+  const phaseHigh = state.phase;
+  assert.ok(phaseHigh > 200);
+  stepCloudLabMotion(state, 1 / 60, { baseWind: 0.6, drift: 0.12, energy: 0.0 });
+  assert.ok(state.phase > phaseHigh, 'lowering wind or energy never jumps cloud phase backward');
 });
 
 test('stageCameraToCloudLabCamera maps all 5 piano camera presets cleanly without NaNs or gimbal poles', () => {
@@ -87,22 +125,24 @@ test('stageCameraToCloudLabCamera maps all 5 piano camera presets cleanly withou
 });
 
 test('cloudLabSimParams modulates lift, scattering, and rays with MIDI energy and reuses out object', () => {
-  const out = {};
+  const out = { windDir: [0, 0] };
   const idle = cloudLabSimParams({ time: 5, energy: 0, pitchBalance: 0.5 }, out);
   assert.equal(idle, out);
   const idleRays = idle.rays;
   const idleLift = idle.lift;
   const idleScattering = idle.scattering;
 
-  const active = cloudLabSimParams({ time: 5, energy: 0.8, pitchBalance: 0.9 }, out);
+  const active = cloudLabSimParams({ time: 5, phase: 12.5, energy: 0.8, pitchBalance: 0.9 }, out);
   assert.equal(active, out);
   assert.ok(active.rays > idleRays, 'MIDI energy brightens volumetric light shafts');
   assert.ok(active.lift > idleLift, 'MIDI energy boosts convective lift');
   assert.ok(active.scattering > idleScattering, 'MIDI energy and treble balance warm multiple scattering');
-  assert.equal(active.seconds, 5);
+  assert.equal(active.seconds, 12.5, 'uses integrated phase when provided');
+  assert.equal(active.wind, 1.0, 'keeps wind multiplier at 1.0 when phase is pre-integrated');
+  assert.ok(Math.abs(Math.hypot(active.windDir[0], active.windDir[1]) - 1) < 1e-6, 'provides normalized windDir');
 });
 
-test('vendored Cloud Lab library, SDF builder, and bundled shaders are complete and deterministic', () => {
+test('vendored Cloud Lab library, SDF builder, and bundled shaders support wind-aligned natural motion', () => {
   assert.equal(Object.keys(CLOUD_FAMILIES).length, 8);
   assert.equal(Object.keys(CLOUD_LIGHTING).length, 7);
   const s = cloudScene({ cloud: 'sea', lighting: 'gold', seed: 18 });
@@ -125,9 +165,11 @@ test('vendored Cloud Lab library, SDF builder, and bundled shaders are complete 
   ]) {
     assert.ok(typeof src === 'string' && src.length > 200, `${name} is bundled`);
   }
+  assert.ok(TRACE_GLSL.includes('uniform vec2 windDir;'), 'TRACE_GLSL declares windDir uniform');
+  assert.ok(TRACE_GLSL.includes('q.xz-=wDir*(seconds*.22);'), 'infinite cloud decks translate steadily downwind');
 });
 
-test('CloudsWorld initializes Cloud Lab offscreen canvas, tracks camera & tiers, and disposes cleanly', async () => {
+test('CloudsWorld initializes Cloud Lab offscreen canvas, integrates smooth drift, tracks camera & tiers, and disposes cleanly', async () => {
   const u = createUniforms();
   const draws = [];
   let disposedCount = 0;
@@ -151,6 +193,8 @@ test('CloudsWorld initializes Cloud Lab offscreen canvas, tracks camera & tiers,
         draws.push({
           cloud: state.cloud,
           lighting: state.lighting,
+          wind: state.wind,
+          windDir: [...state.windDir],
           cam: { ...cam, position: [...cam.position] },
           time,
           opts: { ...opts },
@@ -176,19 +220,25 @@ test('CloudsWorld initializes Cloud Lab offscreen canvas, tracks camera & tiers,
   assert.equal(world.cloudLabState().ready, true);
   assert.equal(draws[0].cloud, 'sea');
   assert.equal(draws[0].lighting, 'gold');
+  assert.equal(draws[0].wind, 1.0);
   assert.equal(draws[0].opts.quality, 1);
+  assert.equal(draws[0].opts.filtering, 0.36);
   assert.equal(draws[0].w, 960);
   assert.equal(draws[0].h, 540);
+  assert.ok(draws[0].time > 0, 'integrated cloud phase advances on first frame');
 
   // Switching to tier 2 lowers Cloud Lab quality and resizes the offscreen canvas without rebuilding Three.js meshes.
   const quadBefore = world.group.children[0];
   world.setTier(2);
   world.setCloudOptions({ cloud: 'cumulus', lighting: 'dawn' });
+  u.uEnergy.value = 0.0;
   world.update(1 / 60, { tier: 2, uniforms: u });
 
   assert.equal(world.group.children[0], quadBefore, 'setTier does not rebuild Three.js quad');
   assert.equal(draws.length, 2);
+  assert.ok(draws[1].time > draws[0].time, 'cloud phase increases monotonically across frames');
   assert.equal(draws[1].opts.quality, 0);
+  assert.equal(draws[1].opts.filtering, 0.74);
   assert.equal(draws[1].w, 480);
   assert.equal(draws[1].h, 270);
   assert.equal(draws[1].cloud, 'cumulus');
