@@ -22,7 +22,7 @@ import {
   travelLead, easeInOut, blendPose,
   ANCHOR_ERROR_MAX, WRIST_SPRING_OMEGA, PRELIFT_CURLS,
   wristArcHeight, sampleWristPosition, sampleWristHermite, chordWaypointVelocity,
-  stepCriticallyDamped, fingerStrikeEnvelope,
+  stepCriticallyDamped, fingerStrikeEnvelope, phalanxStrikeWeights,
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
 } from './motion.js';
@@ -33,6 +33,7 @@ import {
   shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
   stabilizePhraseWristZ, forearmRotation, smoothForearmRoll, FOREARM_ROLL_OMEGA,
   rotateWristOffset, wristRotationCompensation,
+  SYMPATHETIC_PHALANX_WEIGHTS, sympatheticFingerCoupling,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -465,6 +466,20 @@ export class RiggedHand {
     this._hermiteVel = [0, 0, 0];
     this._idleHoverY = 0;
     this._idleHoverVy = 0;
+    // Phase 1 natural-finger scratch buffers (zero hot-path allocations).
+    this._fingerWeights = new Float32Array(5);
+    this._fingerPreLifts = new Float32Array(5);
+    this._activeMask = new Uint8Array(5);
+    this._fingerMode = new Uint8Array(5);
+    this._sympOut = new Float32Array(5);
+    this._phalanxW = [
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+    ];
+    this._phalanxMeta = { preLift: 0, baseWeight: 0 };
     this.roll = 0;
     this._rollPos = 0;
     this._rollVel = 0;
@@ -962,50 +977,84 @@ export class RiggedHand {
   _curl(t, dt, tr, active) {
     const c = tr.to;
     const prev = tr.from !== tr.to ? tr.from : null;
-    for (const finger of [1, 2, 3, 4, 5]) {
+
+    // Pass 1: sample phalanx-staggered envelopes and classify active/idle mask.
+    for (let fIdx = 0; fIdx < 5; fIdx++) {
+      const finger = fIdx + 1;
       const note = c.fingers[finger];
       const sustainingPrevRaw = Boolean(prev && (
         isFingerSustaining(prev, finger, t)
         || Boolean(prev.sustained?.[finger] && isFingerSustaining({ fingers: prev.sustained }, finger, t))
       ));
-      const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
-      const solved = c.strikeCurls && c.strikeCurls[finger];
 
-      let env = null;
+      const pw = this._phalanxW[fIdx];
+      let preLift = 0;
+      let baseWeight = 0;
       if (note) {
         const noteEnd = noteEndForFade(note);
         const nextTime = c.nextFingerTime ? c.nextFingerTime[finger] : Infinity;
-        env = fingerStrikeEnvelope(note.time, noteEnd, nextTime, t, sustainingPrevRaw);
+        phalanxStrikeWeights(note.time, noteEnd, nextTime, t, sustainingPrevRaw, pw, this._phalanxMeta);
+        preLift = this._phalanxMeta.preLift;
+        baseWeight = this._phalanxMeta.baseWeight;
+      } else {
+        pw[0] = 0;
+        pw[1] = 0;
+        pw[2] = 0;
       }
 
-      const striking = Boolean(env && (env.weight > 0 || env.preLift > 0));
+      const striking = Boolean(note && (pw[0] > 0 || pw[1] > 0 || pw[2] > 0 || preLift > 0));
       const sustainingPrev = !striking && sustainingPrevRaw;
       const sustainingHeld = !striking && !sustainingPrev
         && Boolean(c.sustained?.[finger] && isFingerSustaining({ fingers: c.sustained }, finger, t));
 
+      this._fingerMode[fIdx] = striking ? 1 : sustainingPrev ? 2 : sustainingHeld ? 3 : 0;
+      this._activeMask[fIdx] = (striking || sustainingPrev || sustainingHeld) ? 1 : 0;
+      this._fingerWeights[fIdx] = (sustainingPrev || sustainingHeld) ? 1 : baseWeight;
+      this._fingerPreLifts[fIdx] = preLift;
+    }
+
+    // Anatomical tendon coupling: idle neighbors sympathetically dip/lift.
+    sympatheticFingerCoupling(this._fingerWeights, this._fingerPreLifts, this._activeMask, this._sympOut);
+
+    // Pass 2: apply per-phalanx strike curves and idle sympathetic offsets.
+    for (let fIdx = 0; fIdx < 5; fIdx++) {
+      const finger = fIdx + 1;
+      const mode = this._fingerMode[fIdx];
+      const rest = (c.idleCurls && c.idleCurls[finger]) || REST_CURLS[finger];
+      const solved = c.strikeCurls && c.strikeCurls[finger];
       const curCurls = this.curls[finger];
       const rate = dt > 0
-        ? Math.min(1, dt * (striking ? 65 : (sustainingPrev || sustainingHeld) ? 24 : 20))
+        ? Math.min(1, dt * (mode === 1 ? 65 : (mode === 2 || mode === 3) ? 24 : 20))
         : 1;
 
-      if (striking) {
+      if (mode === 1) {
+        const note = c.fingers[finger];
         const scale = velocityStrikeScale(note.velocity);
-        const baseStrike = solved || rest.map((v, i) => v + STRIKE_CURL[finger][i]);
         const liftOff = PRELIFT_CURLS[finger];
+        const preLift = this._fingerPreLifts[fIdx];
+        const pw = this._phalanxW[fIdx];
+        const strikeDelta = STRIKE_CURL[finger];
         for (let i = 0; i < curCurls.length; i++) {
-          const strikeVal = rest[i] + (baseStrike[i] - rest[i]) * scale;
-          const liftedRest = rest[i] + (liftOff[i] || 0) * env.preLift;
-          const tgt = liftedRest + (strikeVal - liftedRest) * env.weight;
+          const baseStrikeVal = solved ? solved[i] : (rest[i] + strikeDelta[i]);
+          const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+          const strikeVal = rest[i] + (baseStrikeVal - rest[i]) * scale;
+          const liftedRest = rest[i] + (liftOff[i] || 0) * preLift;
+          const tgt = liftedRest + (strikeVal - liftedRest) * pw[pIdx];
           curCurls[i] += (tgt - curCurls[i]) * rate;
         }
-      } else {
-        const target = sustainingPrev
+      } else if (mode === 2 || mode === 3) {
+        const target = mode === 2
           ? ((prev.strikeCurls && prev.strikeCurls[finger]) || rest)
-          : sustainingHeld
-            ? (solved || rest)
-            : rest;
+          : (solved || rest);
         for (let i = 0; i < curCurls.length; i++) {
           curCurls[i] += (target[i] - curCurls[i]) * rate;
+        }
+      } else {
+        const symp = this._sympOut[fIdx];
+        for (let i = 0; i < curCurls.length; i++) {
+          const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+          const tgt = rest[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+          curCurls[i] += (tgt - curCurls[i]) * rate;
         }
       }
     }
