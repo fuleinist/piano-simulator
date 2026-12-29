@@ -538,10 +538,22 @@ export const SEATED_CLOTHING_POLICY = Object.freeze({
   // Joints whose parent head is above `benchTopY - topBiasMargin` pop upward onto the seat.
   benchTopBiasMargin: 2.5,
   // Warm-start settle pass on the first seated frame so skirts never spawn inside the bench.
-  settleSteps: 24,
+  settleSteps: 48,
   settleStepDt: 1 / 60,
-  settleDragFloor: 0.72,
+  settleDragFloor: 0.55,
   settleLiftBiasY: 2.5,
+  // Phase 2: Directional seated skirt rest-pose pre-folding around hips (radians).
+  // Front skirt roots pitch forward over thighs; side/back roots flare gently across the bench;
+  // lower hem joints decay toward vertical gravity so the skirt drapes over the knees.
+  frontLapPitchRad: 0.68,
+  sideFlareRad: 0.24,
+  backFlareRad: 0.30,
+  hemBiasDecay: 0.42,
+  // Phase 2: Circumferential skirt-ring neighbor cohesion constraints (anti-splitting).
+  ringMaxStretch: 1.24,
+  ringMinCompress: 0.68,
+  ringStiffness: 0.35,
+  ringIterations: 3,
 });
 
 /**
@@ -577,4 +589,86 @@ export function benchColliderBounds(anchor, out = null) {
   res.frontZ = bz - halfD;
   res.backZ = bz + halfD;
   return res;
+}
+
+/**
+ * Compute directional seated rest-pose angular bias (radians) for a lower-body
+ * skirt/dress spring joint given its chain root XZ offset `(relX, relZ)` from
+ * the pelvis (`-Z` = forward toward keyboard/knees, `+Z` = back over bench)
+ * and its `jointIndex` down the chain.
+ *
+ * Reuses `out` when provided so initialization/hot paths stay allocation-free.
+ */
+export function seatedSkirtRestBias(
+  relX,
+  relZ,
+  jointIndex = 0,
+  policy = SEATED_CLOTHING_POLICY,
+  out = null,
+) {
+  const res = out || { pitchForward: 0, flareX: 0, flareZ: 0, weight: 0 };
+  const rx = Number(relX) || 0;
+  const rz = Number(relZ) || 0;
+  const r = Math.hypot(rx, rz);
+  if (r < 1e-5) {
+    res.pitchForward = 0;
+    res.flareX = 0;
+    res.flareZ = 0;
+    res.weight = 0;
+    return res;
+  }
+
+  const ux = rx / r;
+  const uz = rz / r;
+  const frontWeight = uz < 0 ? -uz : 0;
+  const backWeight = uz > 0 ? uz : 0;
+  const sideWeight = Math.abs(ux);
+
+  const decay = clamp(Number(policy?.hemBiasDecay ?? SEATED_CLOTHING_POLICY.hemBiasDecay), 0.05, 0.95);
+  const depth = Math.max(0, Math.trunc(Number(jointIndex) || 0));
+  const weight = Math.pow(decay, depth);
+
+  const frontPitch = clamp(Number(policy?.frontLapPitchRad ?? SEATED_CLOTHING_POLICY.frontLapPitchRad), 0, 1.35);
+  const sideFlare = clamp(Number(policy?.sideFlareRad ?? SEATED_CLOTHING_POLICY.sideFlareRad), 0, 0.8);
+  const backFlare = clamp(Number(policy?.backFlareRad ?? SEATED_CLOTHING_POLICY.backFlareRad), 0, 0.8);
+
+  res.pitchForward = frontWeight * frontPitch * weight;
+  res.flareX = ux * sideWeight * sideFlare * weight;
+  res.flareZ = backWeight * backFlare * weight;
+  res.weight = weight;
+  return res;
+}
+
+/**
+ * Compute symmetric distance-correction scalar for two adjacent skirt chains
+ * at the same ring depth. Returns `0` inside the natural fold dead-band
+ * `[restDist * ringMinCompress, restDist * ringMaxStretch]`, a positive factor
+ * when stretched (pull endpoints together), or a negative factor when crushed
+ * (push endpoints apart).
+ *
+ * Caller shifts `pA += diff * corr` and `pB -= diff * corr` where `diff = pB - pA`.
+ */
+export function computeSkirtRingConstraint(dist, restDist, policy = SEATED_CLOTHING_POLICY) {
+  if (!Number.isFinite(dist) || !Number.isFinite(restDist) || dist <= 1e-6 || restDist <= 1e-6) {
+    return 0;
+  }
+  const maxStretch = clamp(Number(policy?.ringMaxStretch ?? SEATED_CLOTHING_POLICY.ringMaxStretch), 1.0, 2.0);
+  const minCompress = clamp(Number(policy?.ringMinCompress ?? SEATED_CLOTHING_POLICY.ringMinCompress), 0.25, 1.0);
+  const stiffness = clamp(Number(policy?.ringStiffness ?? SEATED_CLOTHING_POLICY.ringStiffness), 0.0, 0.8);
+
+  const maxDist = restDist * maxStretch;
+  const minDist = restDist * minCompress;
+
+  let targetDist = dist;
+  if (dist > maxDist) {
+    targetDist = maxDist;
+  } else if (dist < minDist) {
+    targetDist = minDist;
+  } else {
+    return 0;
+  }
+
+  // Symmetric half-correction scaled by stiffness, capped to stay unconditionally stable.
+  const rawCorr = ((dist - targetDist) / dist) * 0.5 * stiffness;
+  return clamp(rawCorr, -0.35, 0.35);
 }

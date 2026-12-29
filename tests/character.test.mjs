@@ -702,3 +702,186 @@ describe('CharacterRig seated clothing bench & leg collider integration', () => 
     });
   }
 });
+
+describe('Phase 2 CharacterRig radial skirt pre-folding and ring cohesion integration', () => {
+  for (const format of ['vrm0', 'vrm1']) {
+    it(`builds circumferential skirt ring links and folds 4-panel skirt over seated lap for ${format}`, () => {
+      const gltf = buildSyntheticVrmGltf(format);
+      const { scene, parser } = gltf;
+      const nodes = parser.json.nodes;
+      const associations = parser.associations;
+      const hips = scene.getObjectByName('hips');
+      const fwd = format === 'vrm0' ? -1 : 1;
+
+      const addBone = (name, parent, x, y, z) => {
+        const b = new THREE.Bone();
+        b.name = name;
+        b.position.set(x, y, z);
+        parent.add(b);
+        const idx = nodes.length;
+        nodes.push({ name });
+        associations.set(b, { nodes: idx });
+        return { bone: b, idx };
+      };
+
+      const panels = [
+        ['SkirtFront', 0, fwd * 0.12],
+        ['SkirtLeft', -0.12, 0],
+        ['SkirtBack', 0, -fwd * 0.12],
+        ['SkirtRight', 0.12, 0],
+      ];
+
+      const boneGroups = [];
+      const springs = [];
+      const tips = {};
+
+      for (const [label, rx, rz] of panels) {
+        const b0 = addBone(`J_Sec_${label}_01`, hips, rx, -0.02, rz);
+        const b1 = addBone(`J_Sec_${label}_02`, b0.bone, 0, -0.18, 0);
+        const b2 = addBone(`J_Sec_${label}_End`, b1.bone, 0, -0.18, 0);
+        tips[label] = b2.bone;
+
+        if (format === 'vrm0') {
+          boneGroups.push({
+            comment: label,
+            stiffiness: 1.0,
+            gravityPower: 0.1,
+            gravityDir: { x: 0, y: -1, z: 0 },
+            dragForce: 0.3,
+            center: -1,
+            hitRadius: 0.02,
+            bones: [b0.idx],
+            colliderGroups: [],
+          });
+        } else {
+          springs.push({
+            name: label,
+            joints: [
+              { node: b0.idx, stiffness: 1.0, gravityPower: 0.1, gravityDir: [0, -1, 0], dragForce: 0.3, hitRadius: 0.02 },
+              { node: b1.idx, stiffness: 1.0, gravityPower: 0.1, gravityDir: [0, -1, 0], dragForce: 0.3, hitRadius: 0.02 },
+              { node: b2.idx },
+            ],
+            colliderGroups: [],
+          });
+        }
+      }
+
+      if (format === 'vrm0') {
+        parser.json.extensions.VRM.secondaryAnimation = { colliderGroups: [], boneGroups };
+      } else {
+        parser.json.extensions.VRMC_springBone = { colliders: [], colliderGroups: [], springs };
+      }
+
+      const rig = new CharacterRig(gltf, { preset: { id: format, defaultHeightM: 1.62 }, pianoModel: 'grand' });
+      assert.ok(rig.springRig.clothingRingLinks.length >= 4, `${format} must build circumferential skirt ring links`);
+
+      for (let i = 0; i < 30; i++) {
+        rig.update(0.016, { preset: 'side', energy: 0.3 });
+      }
+
+      const hipsPos = new THREE.Vector3();
+      const frontTip = new THREE.Vector3();
+      const backTip = new THREE.Vector3();
+      rig.bones.hips.getWorldPosition(hipsPos);
+      tips.SkirtFront.getWorldPosition(frontTip);
+      tips.SkirtBack.getWorldPosition(backTip);
+
+      const benchBackZ = rig.anchor.benchPos[2] + rig.anchor.benchDepth * 0.5;
+      assert.ok(frontTip.z < hipsPos.z - 5.0, `${format} front skirt tip must fold forward over seated lap`);
+      assert.ok(
+        backTip.y >= BENCH_TOP_Y - 0.5 || backTip.z >= benchBackZ - 0.2,
+        `${format} back skirt tip (y=${backTip.y.toFixed(2)}, z=${backTip.z.toFixed(2)}) must rest on bench or clear back edge`,
+      );
+      assert.ok(Number.isFinite(frontTip.x) && Number.isFinite(backTip.x));
+
+      rig.dispose();
+    });
+  }
+
+  it('stays oscillation-free on an 8-panel x 4-joint radial skirt in seated side pose', () => {
+    const gltf = buildSyntheticVrmGltf('vrm1');
+    const { scene, parser } = gltf;
+    const nodes = parser.json.nodes;
+    const associations = parser.associations;
+    const hips = scene.getObjectByName('hips');
+
+    const addBone = (name, parent, x, y, z) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      const idx = nodes.length;
+      nodes.push({ name });
+      associations.set(b, { nodes: idx });
+      return { bone: b, idx };
+    };
+
+    const springs = [];
+    const tipBones = [];
+    for (let p = 0; p < 8; p++) {
+      const az = (p / 8) * Math.PI * 2;
+      let parent = hips;
+      const joints = [];
+      for (let j = 0; j < 4; j++) {
+        const b = addBone(
+          `J_Sec_Skirt_${p}_0${j + 1}`,
+          parent,
+          j === 0 ? Math.sin(az) * 0.13 : 0,
+          j === 0 ? -0.02 : -0.14,
+          j === 0 ? Math.cos(az) * 0.13 : 0,
+        );
+        parent = b.bone;
+        joints.push({ node: b.idx, stiffness: 0.9, gravityPower: 0.1, gravityDir: [0, -1, 0], dragForce: 0.3, hitRadius: 0.02 });
+      }
+      const end = addBone(`J_Sec_Skirt_${p}_End`, parent, 0, -0.14, 0);
+      joints.push({ node: end.idx });
+      tipBones.push(end.bone);
+      springs.push({ name: `Skirt_${p}`, joints, colliderGroups: [] });
+    }
+
+    parser.json.extensions.VRMC_springBone = { colliders: [], colliderGroups: [], springs };
+
+    const rig = new CharacterRig(gltf, { preset: { id: 'vrm1', defaultHeightM: 1.62 }, pianoModel: 'grand' });
+    assert.equal(rig.springRig.clothingRingLinks.length, 32);
+
+    // Warm up 60 frames, then measure 600 idle frames at 60 fps.
+    for (let i = 0; i < 60; i++) rig.update(1 / 60, { preset: 'side', energy: 0 });
+    const prevPos = tipBones.map((b) => { const v = new THREE.Vector3(); b.getWorldPosition(v); return v; });
+    const currPos = tipBones.map(() => new THREE.Vector3());
+    const prevDy = tipBones.map(() => 0);
+    const minPos = prevPos.map((v) => v.clone());
+    const maxPos = prevPos.map((v) => v.clone());
+    let stepSum = 0;
+    let stepCount = 0;
+    let reversals = 0;
+
+    for (let f = 0; f < 600; f++) {
+      rig.update(1 / 60, { preset: 'side', energy: 0 });
+      for (let i = 0; i < tipBones.length; i++) {
+        tipBones[i].getWorldPosition(currPos[i]);
+        stepSum += currPos[i].distanceTo(prevPos[i]);
+        stepCount++;
+        const dy = currPos[i].y - prevPos[i].y;
+        if (Math.abs(dy) > 1e-4 && Math.abs(prevDy[i]) > 1e-4 && Math.sign(dy) !== Math.sign(prevDy[i])) {
+          reversals++;
+        }
+        if (Math.abs(dy) > 1e-4) prevDy[i] = dy;
+        minPos[i].min(currPos[i]);
+        maxPos[i].max(currPos[i]);
+        prevPos[i].copy(currPos[i]);
+      }
+    }
+
+    let peakAmp = 0;
+    for (let i = 0; i < tipBones.length; i++) {
+      peakAmp = Math.max(peakAmp, minPos[i].distanceTo(maxPos[i]));
+    }
+    const meanStep = stepSum / stepCount;
+
+    assert.ok(meanStep < 0.002, `expected settled skirt meanStep < 0.002 (got ${meanStep.toFixed(6)})`);
+    assert.equal(reversals, 0, `expected 0 oscillation reversals (got ${reversals})`);
+    assert.ok(peakAmp < 0.05, `expected peak amplitude < 0.05 units (got ${peakAmp.toFixed(6)})`);
+
+    rig.dispose();
+  });
+});

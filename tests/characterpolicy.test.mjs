@@ -21,6 +21,8 @@ import {
   seatedAnchor,
   benchColliderBounds,
   SEATED_CLOTHING_POLICY,
+  seatedSkirtRestBias,
+  computeSkirtRingConstraint,
   pedalTargets,
   handTargetOffset,
   solveTwoBoneIK,
@@ -286,5 +288,53 @@ describe('seated clothing bench collider policy', () => {
     assert.ok(SEATED_CLOTHING_POLICY.gravityFloor >= 0.25 && SEATED_CLOTHING_POLICY.gravityFloor <= 0.8);
     assert.ok(SEATED_CLOTHING_POLICY.stiffnessScale > 0.1 && SEATED_CLOTHING_POLICY.stiffnessScale < 1.0);
     assert.ok(SEATED_CLOTHING_POLICY.settleSteps >= 12 && SEATED_CLOTHING_POLICY.settleSteps <= 60);
+  });
+});
+
+describe('Phase 2 seated skirt rest-pose bias and circumferential ring cohesion policy', () => {
+  it('computes directional seated skirt rest bias with depth decay and zero allocation', () => {
+    const out = { pitchForward: 0, flareX: 0, flareZ: 0, weight: 0 };
+
+    // Front chain (-Z) pitches forward over seated thighs and decays toward the hem.
+    const front0 = seatedSkirtRestBias(0, -1, 0, SEATED_CLOTHING_POLICY, out);
+    assert.equal(front0, out, 'must reuse caller-supplied out object');
+    assert.ok(front0.pitchForward > 0.3, `expected positive forward pitch (${front0.pitchForward})`);
+    assert.equal(front0.flareX, 0);
+    assert.equal(front0.flareZ, 0);
+    const rootPitch = front0.pitchForward;
+
+    const front1 = seatedSkirtRestBias(0, -1, 1, SEATED_CLOTHING_POLICY, out);
+    assert.ok(front1.pitchForward > 0 && front1.pitchForward < rootPitch * 0.6, 'hem bias must decay down the chain');
+
+    // Back chain (+Z) flares gently backward over the bench cushion.
+    const back0 = seatedSkirtRestBias(0, 1, 0, SEATED_CLOTHING_POLICY);
+    assert.equal(back0.pitchForward, 0);
+    assert.ok(back0.flareZ > 0.15, `expected positive back flare (${back0.flareZ})`);
+
+    // Left (-X) and right (+X) side chains flare symmetrically outward.
+    const left0 = seatedSkirtRestBias(-1, 0, 0, SEATED_CLOTHING_POLICY);
+    const right0 = seatedSkirtRestBias(1, 0, 0, SEATED_CLOTHING_POLICY);
+    assert.ok(left0.flareX < 0 && right0.flareX > 0);
+    assert.ok(Math.abs(left0.flareX + right0.flareX) < 1e-9);
+  });
+
+  it('computes dead-banded, stability-bounded circumferential skirt ring corrections', () => {
+    const rest = 10.0;
+    // Inside dead-band: zero correction.
+    assert.equal(computeSkirtRingConstraint(rest, rest, SEATED_CLOTHING_POLICY), 0);
+    assert.equal(computeSkirtRingConstraint(rest * 1.1, rest, SEATED_CLOTHING_POLICY), 0);
+    assert.equal(computeSkirtRingConstraint(rest * 0.8, rest, SEATED_CLOTHING_POLICY), 0);
+
+    // Over-stretched: positive pull-together correction, bounded <= 0.35.
+    const stretchCorr = computeSkirtRingConstraint(rest * 2.0, rest, SEATED_CLOTHING_POLICY);
+    assert.ok(stretchCorr > 0 && stretchCorr <= 0.35, `stretchCorr=${stretchCorr}`);
+
+    // Over-compressed: negative push-apart correction, bounded >= -0.35.
+    const compCorr = computeSkirtRingConstraint(rest * 0.3, rest, SEATED_CLOTHING_POLICY);
+    assert.ok(compCorr < 0 && compCorr >= -0.35, `compCorr=${compCorr}`);
+
+    // Degenerate inputs stay safe.
+    assert.equal(computeSkirtRingConstraint(0, rest, SEATED_CLOTHING_POLICY), 0);
+    assert.equal(computeSkirtRingConstraint(NaN, rest, SEATED_CLOTHING_POLICY), 0);
   });
 });
