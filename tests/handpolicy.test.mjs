@@ -31,6 +31,11 @@ import {
   SYMPATHETIC_PHALANX_WEIGHTS,
   sympatheticFingerCoupling,
   clampSympatheticByClearance,
+  ANTICIPATION_LOOKAHEAD_S,
+  CROSSING_MAX_GAP_S,
+  fingerAnticipationWeight,
+  crossingPrepEnvelope,
+  detectScaleCrossing,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -286,4 +291,81 @@ test('clampSympatheticByClearance bounds downward sympathetic drop in world unit
   // Non-finite inputs fail closed to 0.
   assert.equal(clampSympatheticByClearance(NaN, 0.2, 0.1, 0), 0);
   assert.equal(clampSympatheticByClearance(0.05, NaN, 0.1, 0), 0);
+});
+
+test('Phase 2: fingerAnticipationWeight ramps monotonically over lookahead window and clamps cleanly', () => {
+  assert.equal(fingerAnticipationWeight(ANTICIPATION_LOOKAHEAD_S + 0.1), 0);
+  assert.equal(fingerAnticipationWeight(ANTICIPATION_LOOKAHEAD_S), 0);
+  assert.equal(fingerAnticipationWeight(0), 1);
+  assert.equal(fingerAnticipationWeight(-0.05), 1);
+  assert.equal(fingerAnticipationWeight(Infinity), 0);
+  assert.equal(fingerAnticipationWeight(NaN), 0);
+
+  let prev = 0;
+  for (let i = 0; i <= 20; i++) {
+    const timeToNext = ANTICIPATION_LOOKAHEAD_S * (1 - i / 20);
+    const w = fingerAnticipationWeight(timeToNext);
+    assert.ok(w >= prev - 1e-12, `monotonicity failed at dt=${timeToNext}`);
+    assert.ok(w >= 0 && w <= 1);
+    prev = w;
+  }
+
+  assert.equal(crossingPrepEnvelope(0), 0);
+  assert.equal(crossingPrepEnvelope(1), 0);
+  assert.ok(Math.abs(crossingPrepEnvelope(0.5) - 1) < 1e-12);
+});
+
+test('Phase 2: detectScaleCrossing identifies RH/LH thumb-under and finger-over crossings and rejects non-crossings', () => {
+  // RH ascending thumb-under: 3 on E4(64) -> 1 on F4(65) within 0.2 s
+  const rhUnder = detectScaleCrossing(
+    { time: 1.0, fingers: { 3: { midi: 64 } } },
+    { time: 1.2, fingers: { 1: { midi: 65 } } },
+    'R',
+  );
+  assert.equal(rhUnder.kind, 'thumb-under');
+  assert.equal(rhUnder.direction, 1);
+  assert.ok(Math.abs(rhUnder.gap - 0.2) < 1e-12, `expected gap ~0.2, got ${rhUnder.gap}`);
+
+  // RH descending finger-over: 1 on F4(65) -> 3 on E4(64) within 0.2 s
+  const rhOver = detectScaleCrossing(
+    { time: 1.0, fingers: { 1: { midi: 65 } } },
+    { time: 1.2, fingers: { 3: { midi: 64 } } },
+    'R',
+  );
+  assert.equal(rhOver.kind, 'finger-over');
+  assert.equal(rhOver.direction, -1);
+  assert.ok(Math.abs(rhOver.gap - 0.2) < 1e-12, `expected gap ~0.2, got ${rhOver.gap}`);
+
+  // LH descending thumb-under: 3 on G3(55) -> 1 on F3(53)
+  const lhUnder = detectScaleCrossing(
+    { time: 1.0, fingers: { 3: { midi: 55 } } },
+    { time: 1.18, fingers: { 1: { midi: 53 } } },
+    'L',
+  );
+  assert.ok(lhUnder && lhUnder.kind === 'thumb-under' && lhUnder.direction === -1);
+
+  // LH ascending finger-over: 1 on F3(53) -> 4 on G3(55)
+  const lhOver = detectScaleCrossing(
+    { time: 1.0, fingers: { 1: { midi: 53 } } },
+    { time: 1.18, fingers: { 4: { midi: 55 } } },
+    'L',
+  );
+  assert.ok(lhOver && lhOver.kind === 'finger-over' && lhOver.direction === 1);
+
+  // Non-crossings: gap too long, wrong direction, or adjacent fingers.
+  assert.equal(detectScaleCrossing(
+    { time: 1.0, fingers: { 3: { midi: 64 } } },
+    { time: 1.0 + CROSSING_MAX_GAP_S + 0.05, fingers: { 1: { midi: 65 } } },
+    'R',
+  ), null);
+  assert.equal(detectScaleCrossing(
+    { time: 1.0, fingers: { 3: { midi: 64 } } },
+    { time: 1.2, fingers: { 1: { midi: 60 } } },
+    'R',
+  ), null);
+  assert.equal(detectScaleCrossing(
+    { time: 1.0, fingers: { 2: { midi: 62 } } },
+    { time: 1.2, fingers: { 1: { midi: 65 } } },
+    'R',
+  ), null);
 });

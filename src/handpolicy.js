@@ -564,3 +564,114 @@ export function clampSympatheticByClearance(
   if (drop <= allowedDrop) return symp;
   return symp * (allowedDrop / drop);
 }
+
+// --- Phase 2: Per-finger anticipatory pre-positioning & scale crossings -----
+
+/** Lookahead window (seconds) over which idle fingers pre-spread toward upcoming keys. */
+export const ANTICIPATION_LOOKAHEAD_S = 0.24;
+
+/** Blend gain toward the upcoming finger's solved abduction (0.35–0.55 range). */
+export const ANTICIPATION_SPREAD_GAIN = 0.45;
+
+/** Max per-finger anticipatory abduction delta (rad) so idle tips avoid neighbor collisions. */
+export const ANTICIPATION_MAX_ABD_DELTA = 0.14;
+
+/** Maximum inter-chord gap (seconds) classified as a connected scale crossing. */
+export const CROSSING_MAX_GAP_S = 0.35;
+
+/** Subtle wrist-Y arch clearance (white-key units, ~9.9 mm) during thumb-under / finger-over crossings. */
+export const CROSSING_WRIST_ARCH_Y = 0.42;
+
+/** Subtle pronation pivot (rad, <= 0.06) during a thumb-under crossing. */
+export const CROSSING_PRONATION_RAD = 0.05;
+
+/** Early thumb CMC adduction/tuck offset (rad) toward the palm during thumb-under preparation. */
+export const CROSSING_THUMB_TUCK_RAD = 0.18;
+
+/**
+ * Smoothstep anticipation weight over `[0, lookaheadS]` seconds before a
+ * finger's next chord onset: `0` when far away (`>= lookaheadS`), `1` at onset.
+ *
+ * @param {number} timeToNext seconds until the finger's next chord onset
+ * @param {number} [lookaheadS] lookahead window in seconds
+ * @returns {number} weight in `[0, 1]`
+ */
+export function fingerAnticipationWeight(timeToNext, lookaheadS = ANTICIPATION_LOOKAHEAD_S) {
+  if (!Number.isFinite(timeToNext) || !Number.isFinite(lookaheadS) || lookaheadS <= 0) return 0;
+  if (timeToNext >= lookaheadS) return 0;
+  if (timeToNext <= 0) return 1;
+  return 1 - smoothstep(0, lookaheadS, timeToNext);
+}
+
+/**
+ * Smooth bell envelope `sin(pi * u)` for scale-crossing prep so wrist arch,
+ * pronation pivot, and early thumb tuck all resolve cleanly to `0` at onset.
+ *
+ * @param {number} progress normalized progress in `[0, 1]`
+ * @returns {number} envelope in `[0, 1]`
+ */
+export function crossingPrepEnvelope(progress) {
+  if (!Number.isFinite(progress) || progress <= 0 || progress >= 1) return 0;
+  return Math.sin(Math.PI * progress);
+}
+
+function chordFingerMidiSummary(chord) {
+  const fingers = chord?.fingers;
+  if (!fingers || typeof fingers !== 'object') return null;
+  let has1 = false;
+  let has34 = false;
+  let midiSum = 0;
+  let count = 0;
+  for (const key of Object.keys(fingers)) {
+    const note = fingers[key];
+    if (!note) continue;
+    const f = Number(key);
+    if (f === 1) has1 = true;
+    if (f === 3 || f === 4) has34 = true;
+    if (Number.isFinite(note.midi)) {
+      midiSum += note.midi;
+      count++;
+    }
+  }
+  if (count === 0) return null;
+  return { has1, has34, avgMidi: midiSum / count };
+}
+
+/**
+ * Detect thumb-under and finger-over scale crossings between consecutive chords.
+ *
+ * - **Thumb-under:** `prev` plays `{3, 4}` (without `1`) -> `next` plays `1`
+ *   moving in the crossing direction (`+X` / ascending for RH, `-X` / descending for LH)
+ *   within `CROSSING_MAX_GAP_S`.
+ * - **Finger-over:** `prev` plays `1` (without `{3, 4}`) -> `next` plays `{3, 4}`
+ *   moving in the opposite direction within `CROSSING_MAX_GAP_S`.
+ *
+ * @param {{time:number, fingers:object}} prevChord
+ * @param {{time:number, fingers:object}} nextChord
+ * @param {'R'|'L'|number} side hand side (`'R'`/`1` or `'L'`/`-1`)
+ * @returns {{kind:'thumb-under'|'finger-over', gap:number, direction:1|-1}|null}
+ */
+export function detectScaleCrossing(prevChord, nextChord, side) {
+  if (!prevChord || !nextChord) return null;
+  const gap = nextChord.time - prevChord.time;
+  if (!Number.isFinite(gap) || gap <= 0 || gap > CROSSING_MAX_GAP_S) return null;
+
+  const prev = chordFingerMidiSummary(prevChord);
+  const next = chordFingerMidiSummary(nextChord);
+  if (!prev || !next) return null;
+
+  const dMidi = next.avgMidi - prev.avgMidi;
+  if (!Number.isFinite(dMidi) || dMidi === 0) return null;
+
+  const isRight = side === 'R' || side === 1;
+  const crossDir = isRight ? 1 : -1;
+  const moveDir = dMidi > 0 ? 1 : -1;
+
+  if (prev.has34 && !prev.has1 && next.has1 && moveDir === crossDir) {
+    return { kind: 'thumb-under', gap, direction: crossDir };
+  }
+  if (prev.has1 && !prev.has34 && next.has34 && moveDir === -crossDir) {
+    return { kind: 'finger-over', gap, direction: -crossDir };
+  }
+  return null;
+}

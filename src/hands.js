@@ -35,6 +35,9 @@ import {
   rotateWristOffset, wristRotationCompensation,
   SYMPATHETIC_PHALANX_WEIGHTS, SYMPATHETIC_MIN_CLEARANCE,
   sympatheticFingerCoupling, clampSympatheticByClearance,
+  ANTICIPATION_SPREAD_GAIN, ANTICIPATION_MAX_ABD_DELTA,
+  CROSSING_WRIST_ARCH_Y, CROSSING_PRONATION_RAD, CROSSING_THUMB_TUCK_RAD,
+  fingerAnticipationWeight, crossingPrepEnvelope, detectScaleCrossing,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -499,6 +502,10 @@ export class RiggedHand {
     this._sympTipVec = new THREE.Vector3();
     this._sympApplied = new Float32Array(5);
     this._poseAbduction = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    // Phase 2 crossing kinematics scalars (zero hot-path allocations).
+    this._crossingArchY = 0;
+    this._crossingPronation = 0;
+    this._crossingThumbTuck = 0;
     this.roll = 0;
     this._rollPos = 0;
     this._rollVel = 0;
@@ -818,8 +825,10 @@ export class RiggedHand {
       cur.wristVel = chordWaypointVelocity(prev, cur, next);
     }
     const nextOnset = { 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity, 5: Infinity };
+    const nextSpread = { 1: null, 2: null, 3: null, 4: null, 5: null };
     for (let i = this.chords.length - 1; i >= 0; i--) {
       const cur = this.chords[i];
+      const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
       cur.nextFingerTime = {
         1: nextOnset[1],
         2: nextOnset[2],
@@ -827,8 +836,19 @@ export class RiggedHand {
         4: nextOnset[4],
         5: nextOnset[5],
       };
+      cur.nextFingerSpread = {
+        1: nextSpread[1],
+        2: nextSpread[2],
+        3: nextSpread[3],
+        4: nextSpread[4],
+        5: nextSpread[5],
+      };
+      cur.crossingPrep = next ? detectScaleCrossing(cur, next, isRight ? 'R' : 'L') : null;
       for (const f of [1, 2, 3, 4, 5]) {
-        if (cur.fingers[f]) nextOnset[f] = cur.fingers[f].time;
+        if (cur.fingers[f]) {
+          nextOnset[f] = cur.fingers[f].time;
+          nextSpread[f] = cur.solve?.spread?.[f] ?? null;
+        }
       }
     }
 
@@ -896,7 +916,10 @@ export class RiggedHand {
       this._lastPinnedAbd[finger] = 0;
     }
     this._sympApplied.fill(0);
-    this._preparePose(tr, 0);
+    this._crossingArchY = 0;
+    this._crossingPronation = 0;
+    this._crossingThumbTuck = 0;
+    this._preparePose(tr, 0, t);
     this._pose(tr, t, 0);
     this._place();
   }
@@ -931,7 +954,21 @@ export class RiggedHand {
       this._idleHoverY = idleHoverTarget;
       this._idleHoverVy = 0;
     }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHoverY;
+    // Phase 2: smooth scale-crossing wrist arch, pronation pivot, and thumb tuck
+    // scaled by sin(pi * u) over [from.time, to.time] so all offsets vanish at onset.
+    const cross = tr.from !== tr.to ? tr.from.crossingPrep : null;
+    if (cross && tr.to.time > tr.from.time) {
+      const u = (t - tr.from.time) / (tr.to.time - tr.from.time);
+      const env = crossingPrepEnvelope(u);
+      this._crossingArchY = env * CROSSING_WRIST_ARCH_Y;
+      this._crossingPronation = env * CROSSING_PRONATION_RAD * (cross.kind === 'thumb-under' ? 1 : -0.6);
+      this._crossingThumbTuck = env * (cross.kind === 'thumb-under' ? CROSSING_THUMB_TUCK_RAD : 0);
+    } else {
+      this._crossingArchY = 0;
+      this._crossingPronation = 0;
+      this._crossingThumbTuck = 0;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHoverY + this._crossingArchY;
     this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
 
@@ -949,7 +986,7 @@ export class RiggedHand {
     this._tiltEuler.set(0, this._tiltY, this._tiltZ);
     this.tilt.setFromEuler(this._tiltEuler);
 
-    this._preparePose(tr, dt);
+    this._preparePose(tr, dt, t);
     this._curl(t, dt, tr, active);
     this._pose(tr, t, dt);
     this._place();
@@ -1160,7 +1197,7 @@ export class RiggedHand {
     return outVec.set(tip[0], tip[1], tip[2]).applyQuaternion(this._extraQuat).add(this.pos);
   }
 
-  _preparePose(tr, dt = 0) {
+  _preparePose(tr, dt = 0, t = tr.to.time) {
     const eased = easeInOut(tr.s);
     // The spread and the palm roll travel with the hand. The press stays with
     // the note: `_curl` animates each strike off its own onset, so a finger
@@ -1171,7 +1208,26 @@ export class RiggedHand {
       eased,
     );
     for (let f = 1; f <= 5; f++) {
-      this._poseAbduction[f] = pose.abduction[f] || 0;
+      let abduction = pose.abduction[f] || 0;
+      // Phase 2: anticipatory pre-spread for idle, non-sustaining fingers and
+      // early thumb-under CMC tuck before onset (applied before `_curl()` so
+      // sympathetic tip-clearance clamps evaluate the exact final abduction).
+      const isIdle = !tr.to.fingers[f] && !tr.to.sustained?.[f];
+      if (isIdle && this._anchorWeight[f] <= 0) {
+        const nextT = tr.to.nextFingerTime?.[f];
+        const nextAbd = tr.to.nextFingerSpread?.[f];
+        if (Number.isFinite(nextT) && Number.isFinite(nextAbd)) {
+          const w = fingerAnticipationWeight(nextT - t);
+          if (w > 0) {
+            const rawDelta = (nextAbd - abduction) * w * ANTICIPATION_SPREAD_GAIN;
+            abduction += Math.max(-ANTICIPATION_MAX_ABD_DELTA, Math.min(ANTICIPATION_MAX_ABD_DELTA, rawDelta));
+          }
+        }
+        if (f === 1 && this._crossingThumbTuck > 0) {
+          abduction += this._crossingThumbTuck * (-this.rig.thumbSign);
+        }
+      }
+      this._poseAbduction[f] = abduction;
     }
     const rollFrom = tr.from.totalRoll ?? (tr.from.solve.roll || 0);
     const rollTo = tr.to.totalRoll ?? (tr.to.solve.roll || 0);
@@ -1196,7 +1252,7 @@ export class RiggedHand {
     const pitchTo = tr.to.wristPitch || 0;
     this.wristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
 
-    this.rollQuat.setFromAxisAngle(FORWARD_AXIS, (this.roll || 0) * this.rig.rollSign);
+    this.rollQuat.setFromAxisAngle(FORWARD_AXIS, ((this.roll || 0) + this._crossingPronation) * this.rig.rollSign);
     this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
     this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
     this._extraQuat
