@@ -19,8 +19,14 @@ import { createCloudRenderer as defaultCreateCloudRenderer } from '../cloudlab/i
 import { cloudLabSimParams, stepCloudLabMotion } from '../cloudlabpolicy.js';
 import {
   FOREST_CLOUD_DEFAULTS,
+  SNOW_ALONG_FLUTTER_SHARE,
+  SNOW_STREAM_BASE_MULT,
+  createStormWindState,
   forestCloudTierConfig,
+  rotateWindHeading,
+  snowStreamVelocity,
   stepForestMotion,
+  stepStormWindHeading,
 } from '../forestpolicy.js';
 
 // 3D snowing pine forest fly-through built inside the plate's own frame
@@ -927,7 +933,7 @@ function buildSnowFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.
     .mul(gustLift)
     .add(vec3(0.22, 0.25, 0.30).mul(core));
   const fin = ctx.finish(snowCol);
-  const alpha = clamp(disc.add(core.mul(0.35)).mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.96);
+  const alpha = clamp(disc.add(core.mul(0.35)).mul(vMetaNode.x).mul(vMetaNode.y), 0.0, 0.50);
   return vec4(fin.rgb, alpha);
 }
 
@@ -935,7 +941,7 @@ function createSnowMaterial(u, storm, forestU) {
   const vUv = varying(uv(), 'vSnowUv');
   const vMeta = varying(vec4(1.0, 1.0, 1.0, 0.0), 'vSnowMeta');
   const mat = new MeshBasicNodeMaterial({
-    transparent: true, depthWrite: false, depthTest: true, fog: false, toneMapped: false, lights: false,
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide, fog: false, toneMapped: false, lights: false,
   });
 
   mat.positionNode = Fn(() => {
@@ -950,20 +956,24 @@ function createSnowMaterial(u, storm, forestU) {
     const zSpan = float(82.0);
 
     const speedMult = aMeta.x;
-    const fallMult = speedMult.mul(0.78).add(0.35);
     const gust = storm.uGust;
     const windPhase = forestU ? forestU.uWindPhase : t.mul(1.2);
 
-    // Integrate smooth flight-driven travel + strong 3D curl-like blizzard eddies coupled to gusts.
-    const flutterAmp = float(1.35).add(gust.mul(1.65));
-    const eddyPhaseA = windPhase.mul(1.05).add(aMeta.y).add(aPos.z.mul(0.11));
-    const eddyPhaseB = windPhase.mul(0.68).add(aMeta.y.mul(1.7)).add(aPos.x.mul(0.05));
-    const flutterX = sin(eddyPhaseA).mul(3.6).add(cos(eddyPhaseB).mul(2.2)).mul(flutterAmp);
-    const eddyZ = cos(eddyPhaseA.mul(0.95)).mul(1.55).mul(flutterAmp);
+    // Every flake streams fast in ONE direction along storm.uSnowVel (gust-scaled in uSnowStreamVel /
+    // uSnowStreamTravel). Only a small bounded pulse along the wind axis itself (no cross-wind flutter).
+    const streamVel = storm.uSnowStreamVel;
+    const streamSpeed = length(streamVel);
+    const windDir = streamVel.div(max(streamSpeed, float(0.001)));
+    const alongPhase = windPhase.mul(1.15).add(aMeta.y);
+    const alongOffset = sin(alongPhase).mul(streamSpeed.mul(speedMult).mul(float(SNOW_ALONG_FLUTTER_SHARE)));
 
-    const wx = mod(aPos.x.add(storm.uSnowTravel.x.mul(speedMult)).add(flutterX).add(xSpan.mul(0.5)), xSpan).sub(xSpan.mul(0.5));
-    const wy = yMin.add(mod(aPos.y.add(storm.uSnowTravel.y.mul(speedMult)).sub(yMin), ySpan));
-    const wz = zMin.add(mod(aPos.z.add(storm.uSnowTravel.z.mul(fallMult)).add(eddyZ).sub(zMin), zSpan));
+    const driftX = storm.uSnowStreamTravel.x.mul(speedMult).add(windDir.x.mul(alongOffset));
+    const driftY = storm.uSnowStreamTravel.y.mul(speedMult).add(windDir.y.mul(alongOffset));
+    const driftZ = storm.uSnowStreamTravel.z.mul(speedMult).add(windDir.z.mul(alongOffset));
+
+    const wx = mod(aPos.x.add(driftX).add(xSpan.mul(0.5)), xSpan).sub(xSpan.mul(0.5));
+    const wy = yMin.add(mod(aPos.y.add(driftY).sub(yMin), ySpan));
+    const wz = zMin.add(mod(aPos.z.add(driftZ).sub(zMin), zSpan));
 
     // Smooth boundary fade so flakes never pop at the edges of the snow volume or near the lens.
     const fadeY = smoothstep(yMin, yMin.add(22.0), wy).mul(smoothstep(yMin.add(ySpan), yMin.add(ySpan).sub(30.0), wy));
@@ -974,16 +984,10 @@ function createSnowMaterial(u, storm, forestU) {
     // Soft near-lens bokeh bloom for blizzard flakes sweeping close past the camera.
     const nearBokeh = float(1.0).sub(smoothstep(14.0, 44.0, camDist));
 
-    // Project instantaneous flake velocity (flight vector + gust crosswind + eddy + fall) into camera view space
-    // so every billboard stretches along its true projected motion in every preset (including top view).
+    // Project directional flake velocity along the blizzard wind into camera view space
+    // so every billboard stretches cleanly along the wind direction in every preset.
     const basis = billboardBasisPlate();
-    const swirlVelX = cos(eddyPhaseA).mul(3.2).mul(flutterAmp);
-    const swirlVelZ = sin(eddyPhaseA.mul(0.95)).mul(-1.45).mul(flutterAmp);
-    const velPlate = vec3(
-      storm.uSnowVel.x.mul(speedMult).add(swirlVelX),
-      storm.uSnowVel.y.mul(speedMult),
-      storm.uSnowVel.z.mul(fallMult).add(swirlVelZ),
-    );
+    const velPlate = streamVel.mul(speedMult);
     const vxView = dot(velPlate, basis.right);
     const vyView = dot(velPlate, basis.up);
     const vProjLen = length(vec2(vxView, vyView));
@@ -1038,8 +1042,8 @@ function createSnowMesh(count, material) {
       ? 0.42 + rand() * 0.48
       : (rSize < 0.88 ? 0.82 + rand() * 0.52 : 1.25 + rand() * 0.55);
     const speedMult = rSize < 0.55
-      ? 1.05 + rand() * 0.55
-      : 0.78 + rand() * 0.48;
+      ? 1.02 + rand() * 0.36
+      : 0.82 + rand() * 0.34;
     posArr.set([
       (rand() - 0.5) * 190,
       -55 + rand() * 210,
@@ -1111,6 +1115,12 @@ export class ForestWorld extends World {
       uGust: uniform(0.0),
       uSnowVel: uniform(new THREE.Vector3(0, -SNOW_FLY_SPEED, -SNOW_FALL_SPEED)),
       uSnowTravel: uniform(new THREE.Vector3(0, 0, 0)),
+      uSnowStreamVel: uniform(new THREE.Vector3(
+        0,
+        -SNOW_FLY_SPEED * SNOW_STREAM_BASE_MULT,
+        -SNOW_FALL_SPEED * SNOW_STREAM_BASE_MULT,
+      )),
+      uSnowStreamTravel: uniform(new THREE.Vector3(0, 0, 0)),
     };
 
     // Monotonic gust-coupled canopy/mist/eddy uniforms (allocated once, mutated in-place).
@@ -1124,6 +1134,11 @@ export class ForestWorld extends World {
     };
 
     // Pre-allocated scratch buffers for zero hot-path allocations in update().
+    this._stormWind = createStormWindState((Math.random() * 1e9) | 0);
+    this._stormWindRot = { x: 0, y: 0 };
+    this._snowStreamWind = { x: 0, y: -SNOW_FLY_SPEED, z: -SNOW_FALL_SPEED };
+    this._snowStreamInput = { wind: this._snowStreamWind, gust: 0, speedMult: 1.0 };
+    this._snowStreamOut = { x: 0, y: 0, z: 0, speed: 0, scale: 1, dirX: 0, dirY: -1, dirZ: 0, flutterAmp: 0 };
     this._forestMotion = {
       clock: 0, windPhase: 0, flutterPhase: 0, mistPhase: 0, spindriftPhase: 0,
       canopyBendX: 0, canopyBendY: 0, gustSmooth: 0,
@@ -1376,16 +1391,34 @@ export class ForestWorld extends World {
     const vy = -fy * headwindSpeed + py * crossSpeed;
     const vz = -fz * headwindSpeed - fallSpeed;
 
+    stepStormWindHeading(this._stormWind, step);
+    const windRot = rotateWindHeading(vx, vy, this._stormWind.windHeading, this._stormWindRot);
+    const rx = windRot.x;
+    const ry = windRot.y;
+
     this.stormUniforms.uFlightDir.value.set(fx, fy, fz);
     this.stormUniforms.uFlightSpeed.value = this._flightSpeed;
     this.stormUniforms.uGust.value = gust;
-    this.stormUniforms.uSnowVel.value.set(vx, vy, vz);
+    this.stormUniforms.uSnowVel.value.set(rx, ry, vz);
+
+    this._snowStreamWind.x = rx;
+    this._snowStreamWind.y = ry;
+    this._snowStreamWind.z = vz;
+    this._snowStreamInput.gust = gust;
+    this._snowStreamInput.speedMult = 1.0;
+    const stream = snowStreamVelocity(this._snowStreamInput, this._snowStreamOut);
+    this.stormUniforms.uSnowStreamVel.value.set(stream.x, stream.y, stream.z);
 
     if (step > 0) {
       const travel = this.stormUniforms.uSnowTravel.value;
-      travel.x += vx * step;
-      travel.y += vy * step;
+      travel.x += rx * step;
+      travel.y += ry * step;
       travel.z += vz * step;
+
+      const streamTravel = this.stormUniforms.uSnowStreamTravel.value;
+      streamTravel.x += stream.x * step;
+      streamTravel.y += stream.y * step;
+      streamTravel.z += stream.z * step;
     }
 
     // Integrate monotonic canopy wind/flutter, valley mist, and spindrift phases.
