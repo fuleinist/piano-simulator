@@ -149,32 +149,6 @@ function createMountainRingGeometry(segments, radius = MOUNTAIN_RADIUS, baseZ = 
 }
 
 /**
- * Pure analytic polygonal Salar de Uyuni salt-crust ridge detector in plate XY
- * (zero extra noise/loop cost). Warps a 2-sublattice hexagonal Voronoi tiling
- * with gentle organic harmonics so foreground shallows form smooth hexagonal
- * salt rims enclosing flat brine mirror pools.
- */
-function evalSaltPolygonRidge(pXY) {
-  const scale = float(0.24);
-  const warpX = sin(pXY.y.mul(0.21).add(0.4)).mul(0.26).add(cos(pXY.x.mul(0.17)).mul(0.14));
-  const warpY = cos(pXY.x.mul(0.19).sub(0.7)).mul(0.26).add(sin(pXY.y.mul(0.23)).mul(0.14));
-  const q = pXY.mul(scale).add(vec2(warpX, warpY));
-
-  // True 2-sublattice hexagonal Voronoi tiling (avoids 3-axis triangular grid artifacts).
-  const s = vec2(1.0, 1.7320508);
-  const halfS = vec2(0.5, 0.8660254);
-  const a = fract(q.div(s)).mul(s).sub(halfS);
-  const b = fract(q.add(halfS).div(s)).mul(s).sub(halfS);
-  const useA = step(dot(a, a), dot(b, b));
-  const gv = mix(b, a, useA);
-
-  // Smooth hexagonal distance from cell center (0.0) to hexagonal rim (0.5).
-  const agv = abs(gv);
-  const hexDist = max(agv.x, dot(agv, halfS));
-  return smoothstep(0.38, 0.485, hexDist);
-}
-
-/**
  * Shared golden-hour sky + volumetric Cloud Lab canopy (with seamless analytic
  * fallback) in scene-linear space. Evaluated by BOTH the sky dome and the
  * mirror lake reflection so clouds, sunset gold undersides, and twilight
@@ -306,6 +280,10 @@ function buildLakeSun(_ctx, u) {
 }
 
 /**
+ * Build a panoramic mountain ridge layer with sunlit ridge-facet relief,
+ * high-altitude snow dust (far layer), and slow-drifting warm valley mist.
+ */
+/**
  * Shared scene-linear mountain shading evaluated identically by BOTH the 3D
  * panoramic mountain rings and the mirror-lake reflection so peaks, snow
  * crests, sunlit facets, and valley mist mirror 1:1 across the water.
@@ -340,10 +318,6 @@ function evalMountainColorLinear(az, ridgeT, sunAlign, layer, mistT, fogLin) {
   );
 }
 
-/**
- * Build a panoramic mountain ridge layer with sunlit ridge-facet relief,
- * high-altitude snow dust (far layer), and slow-drifting warm valley mist.
- */
 function buildLakeMountains(_ctx, u, layer = 0, uMistPhase = null) {
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.lake.fog));
   const dir = normalize(positionWorld.sub(cameraPosition));
@@ -378,7 +352,7 @@ function evalSaltCrustMask(pXY) {
 
 /**
  * Vertex stage: glass-flat mirror lake plane with monotonic C¹ directional
- * swell heave in open water and smooth low-frequency salt-flat undulation in
+ * swell heave in open water and 3D sculpted hexagonal salt-crust relief in
  * the foreground shallows.
  */
 function buildLakeVertex(_ctx, u, vLakeNormal, vCrustMask, vViewDepth, lakeUniforms = null) {
@@ -472,10 +446,9 @@ function buildLakeFragment(
   const flowDetail = float(1.0).sub(smoothstep(30.0, 280.0, viewDist));
   const V = normalize(positionWorld.sub(cameraPosition));
 
-  // Fine salt-crust granular relief + crisp polygonal Salar de Uyuni cell rims.
+  // Fine organic salt-crust granular relief (zero geometric/hexagonal tiling).
   const crustDetail = ctx.fbm(ROT.mul(vec2(px.mul(0.46), py.mul(0.52))));
   const crustAA = float(1.0).sub(smoothstep(0.65, 2.2, fwidth(px.mul(0.46)).add(fwidth(py.mul(0.52)))));
-  const polyRidge = evalSaltPolygonRidge(vec2(px, py));
 
   // Anisotropic cat's-paw wind ripple patches drifting across the glass-calm lake.
   const flowAlong = px.mul(LAKE_FLOW_DIR.x).add(py.mul(LAKE_FLOW_DIR.y));
@@ -498,11 +471,9 @@ function buildLakeFragment(
   const flowSlopeCross = sin(flowPhase1).mul(0.007).add(flowStreak.mul(0.008))
     .mul(flowDetail).mul(flowAA).mul(catsPawMask);
 
-  // Foreground polygonal salt-crust emergence: raised salt borders emerge while
-  // cell interiors stay glass-flat brine mirror pools.
+  // Foreground organic salt-crust emergence driven purely by smooth FBM relief.
   const rawCrust = evalSaltCrustMask(vec2(px, py));
-  const ridgeBoost = polyRidge.mul(0.72).mul(crustAA).mul(nearDetail);
-  const crustPatch = smoothstep(0.44, 0.70, crustDetail.mul(0.56).add(rawCrust.mul(0.44)).add(ridgeBoost));
+  const crustPatch = smoothstep(0.46, 0.72, crustDetail.mul(0.58).add(rawCrust.mul(0.42)));
   const emergentCrust = clamp(rawCrust.mul(crustPatch).mul(1.22), 0.0, 1.0);
   const openWater = float(1.0).sub(emergentCrust);
 
@@ -578,11 +549,11 @@ function buildLakeFragment(
   const pillarFade = float(1.0).sub(emergentCrust.mul(0.82));
   lakeCol.addAssign(sunTrackCol.mul(pillarCore.add(pillarGlow)).mul(pillarFade));
 
-  // Textured polygonal wet salt-crust ridges in the foreground shallows.
+  // Textured organic wet salt-crust shallows in the foreground.
   const ndl = max(dot(N, u.uSunDir), 0.0);
   const H = normalize(u.uSunDir.add(V.negate()));
   const ndh = max(dot(N, H), 0.0);
-  const saltRim = clamp(smoothstep(0.48, 0.84, crustDetail).mul(0.55).add(polyRidge.mul(0.72)), 0.0, 1.0)
+  const saltRim = smoothstep(0.48, 0.84, crustDetail).mul(0.65)
     .mul(crustAA).mul(nearDetail);
   const wetCrustAlbedo = mix(vec3(0.12, 0.11, 0.14), vec3(0.42, 0.36, 0.33), saltRim)
     .mul(ndl.mul(0.55).add(0.45));
