@@ -1,15 +1,27 @@
 // Zero-allocation Three.js Verlet spring-bone solver for VRM 0.x & VRM 1.0
 // secondary animation (hair, bust/chest, clothing) with VRM sphere/capsule
 // colliders, procedural world-space box/capsule/sphere colliders, segment
-// midpoint collision, and scale-invariant physics (WebGPU + WebGL 2 compatible).
+// midpoint collision, directional seated skirt rest-pose pre-folding,
+// circumferential skirt-ring cohesion, and scale-invariant physics
+// (WebGPU + WebGL 2 compatible).
 
 import * as THREE from 'three';
 import { extractSpringBones } from './characterspringparser.js';
+import {
+  SEATED_CLOTHING_POLICY,
+  seatedSkirtRestBias,
+  computeSkirtRingConstraint,
+} from './characterpolicy.js';
 
 const MAX_DT = 0.05;
 const MAX_SUBSTEP = 1 / 60;
 const MAX_SUBSTEPS = 4;
 const DEFAULT_LEAF_LEN_M = 0.07;
+
+const SKIRT_INCLUDE_RE = /(?:skirt|dress|hem|apron|frill|coat|gown|pleat)/i;
+const UPPER_ACCESSORY_RE = /(?:tie|scarf|collar|sleeve|hood|cape|ribbon_?(?:head|hair|neck)|necktie|bow_?tie)/i;
+const WORLD_X = new THREE.Vector3(1, 0, 0);
+const WORLD_Z = new THREE.Vector3(0, 0, 1);
 
 /**
  * Runtime Verlet spring-bone solver operating on parsed VRM 0.x / 1.0 chains.
@@ -20,15 +32,22 @@ export class CharacterSpringRig {
   constructor(gltfJson, resolveNode, modelRoot, { bones = null, scale = 1.0 } = {}) {
     this.modelRoot = modelRoot || null;
     this.scale = Number.isFinite(scale) && scale > 1e-4 ? scale : 1.0;
+    this._hipsBone = bones?.hips || null;
+    this._seatedBiasActive = false;
+    this._seatedPolicy = SEATED_CLOTHING_POLICY;
 
     const parsed = extractSpringBones(gltfJson, resolveNode, { bones });
     this.format = parsed.format;
 
     // Pre-allocated scratch buffers (zero GC in update()).
     this._headW = new THREE.Vector3();
+    this._headBW = new THREE.Vector3();
     this._currW = new THREE.Vector3();
     this._prevW = new THREE.Vector3();
     this._nextW = new THREE.Vector3();
+    this._tailAW = new THREE.Vector3();
+    this._tailBW = new THREE.Vector3();
+    this._ringDiff = new THREE.Vector3();
     this._midW = new THREE.Vector3();
     this._midBeforeW = new THREE.Vector3();
     this._boxClamped = new THREE.Vector3();
@@ -44,12 +63,17 @@ export class CharacterSpringRig {
     this._closest = new THREE.Vector3();
     this._push = new THREE.Vector3();
     this._kickAxis = new THREE.Vector3();
+    this._hipsPosW = new THREE.Vector3();
+    this._rootPosW = new THREE.Vector3();
     this._kickQ = new THREE.Quaternion();
+    this._biasQ = new THREE.Quaternion();
     this._parentQ = new THREE.Quaternion();
     this._parentQInv = new THREE.Quaternion();
     this._qDelta = new THREE.Quaternion();
     this._identityQ = new THREE.Quaternion();
     this._centerInv = new THREE.Matrix4();
+    this._centerInvB = new THREE.Matrix4();
+    this._skirtBiasOut = { pitchForward: 0, flareX: 0, flareZ: 0, weight: 0 };
 
     // Runtime VRM-authored collider records with pre-allocated world-space caches.
     this.colliders = parsed.colliders.map((c) => ({
@@ -65,6 +89,8 @@ export class CharacterSpringRig {
 
     // Procedural world-space colliders (e.g. piano bench box, seated thigh/lap/shin capsules).
     this.worldColliders = [];
+    // Phase 2 circumferential neighbor-chain cohesion links for radial skirt rings.
+    this.clothingRingLinks = [];
 
     if (this.modelRoot && typeof this.modelRoot.updateMatrixWorld === 'function') {
       this.modelRoot.updateMatrixWorld(true);
@@ -114,6 +140,9 @@ export class CharacterSpringRig {
           initialLocalRotation,
           boneAxisLocal,
           boneLengthM,
+          seatedPitchForward: 0,
+          seatedFlareX: 0,
+          seatedFlareZ: 0,
           prevTail: new THREE.Vector3(),
           currentTail: new THREE.Vector3(),
         };
@@ -122,6 +151,10 @@ export class CharacterSpringRig {
       return {
         name: chain.name,
         group: chain.group,
+        isSkirt: false,
+        skirtAzimuth: 0,
+        skirtRelX: 0,
+        skirtRelZ: 0,
         centerNode: chain.centerNode,
         colliderIndices: chain.colliderIndices,
         joints,
@@ -186,30 +219,176 @@ export class CharacterSpringRig {
     return handle;
   }
 
+  _isSkirtChain(chain, hipsY) {
+    if (chain.group !== 'clothing' || chain.joints.length === 0) return false;
+    const label = `${chain.name || ''} ${chain.joints[0].node?.name || ''}`;
+    if (UPPER_ACCESSORY_RE.test(label) && !SKIRT_INCLUDE_RE.test(label)) {
+      return false;
+    }
+    if (Number.isFinite(hipsY)) {
+      chain.joints[0].node.getWorldPosition(this._rootPosW);
+      // Exclude neck/shoulder-level clothing (scarves, collars, ribbons) unless explicitly skirted.
+      if (this._rootPosW.y > hipsY + 0.25 * this.scale && !SKIRT_INCLUDE_RE.test(label)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _buildClothingRingLinks() {
+    this.clothingRingLinks.length = 0;
+    const skirtChains = [];
+    for (let c = 0; c < this.chains.length; c++) {
+      if (this.chains[c].isSkirt && this.chains[c].joints.length > 0) {
+        skirtChains.push(this.chains[c]);
+      }
+    }
+    if (skirtChains.length < 2) return;
+
+    // Sort radially around the pelvis (-PI..+PI, 0 = dead front -Z).
+    skirtChains.sort((a, b) => a.skirtAzimuth - b.skirtAzimuth);
+
+    // Build pairs between consecutive azimuthal neighbors (wrap around when >= 3 chains form a ring).
+    const pairCount = skirtChains.length >= 3 ? skirtChains.length : 1;
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+
+    for (let i = 0; i < pairCount; i++) {
+      const chainA = skirtChains[i];
+      const chainB = skirtChains[(i + 1) % skirtChains.length];
+      if (chainA === chainB) continue;
+
+      let dAz = Math.abs(chainB.skirtAzimuth - chainA.skirtAzimuth);
+      if (dAz > Math.PI) dAz = Math.PI * 2 - dAz;
+      // Never pair chains across opposite sides of the body (e.g. front directly to back).
+      if (dAz > Math.PI * 0.78) continue;
+
+      const sharedDepth = Math.min(chainA.joints.length, chainB.joints.length);
+      for (let j = 0; j < sharedDepth; j++) {
+        const jointA = chainA.joints[j];
+        const jointB = chainB.joints[j];
+        this._computeUnbiasedRestTailWorld(jointA, tmpA);
+        this._computeUnbiasedRestTailWorld(jointB, tmpB);
+        const restDistM = tmpA.distanceTo(tmpB) / this.scale;
+        if (!Number.isFinite(restDistM) || restDistM < 0.005 || restDistM > 0.65) continue;
+
+        this.clothingRingLinks.push({
+          chainA,
+          jointA,
+          chainB,
+          jointB,
+          restDistM,
+        });
+      }
+    }
+  }
+
+  _computeUnbiasedRestTailWorld(joint, outW) {
+    const node = joint.node;
+    node.updateWorldMatrix(true, false);
+    node.getWorldPosition(this._headW);
+    if (node.parent) {
+      node.parent.updateWorldMatrix(true, false);
+      node.parent.getWorldQuaternion(this._parentQ);
+    } else {
+      this._parentQ.copy(this._identityQ);
+    }
+    this._restAxisW
+      .copy(joint.boneAxisLocal)
+      .applyQuaternion(joint.initialLocalRotation)
+      .applyQuaternion(this._parentQ)
+      .normalize();
+    outW.copy(this._headW).addScaledVector(this._restAxisW, joint.boneLengthM * this.scale);
+  }
+
+  _applySeatedRestBias(restAxisW, joint) {
+    const pitchX = joint.seatedPitchForward - joint.seatedFlareZ;
+    if (Math.abs(pitchX) > 1e-5) {
+      this._biasQ.setFromAxisAngle(WORLD_X, pitchX);
+      restAxisW.applyQuaternion(this._biasQ);
+    }
+    if (Math.abs(joint.seatedFlareX) > 1e-5) {
+      this._biasQ.setFromAxisAngle(WORLD_Z, joint.seatedFlareX);
+      restAxisW.applyQuaternion(this._biasQ);
+    }
+    restAxisW.normalize();
+  }
+
   /**
    * Apply seated-clothing drape guardrails (gravity floor, relaxed standing
-   * stiffness, calm drag floor) to `clothing` chains only, leaving hair, bust,
-   * and other chains untouched.
+   * stiffness, calm drag floor), directional seated skirt rest-pose pre-folding,
+   * and circumferential skirt-ring neighbor cohesion links to `clothing` chains
+   * only, leaving hair, bust, and other chains untouched.
    */
-  applySeatedClothingProfile(policy) {
+  applySeatedClothingProfile(policy = SEATED_CLOTHING_POLICY) {
     if (!this.hasSprings || !policy) return 0;
+    this._seatedPolicy = policy;
+    this._seatedBiasActive = true;
+
     const gravityFloor = Number.isFinite(policy.gravityFloor) ? policy.gravityFloor : 0.38;
     const stiffnessScale = Number.isFinite(policy.stiffnessScale) ? policy.stiffnessScale : 0.5;
     const stiffnessMin = Number.isFinite(policy.stiffnessMin) ? policy.stiffnessMin : 0.08;
     const dragFloor = Number.isFinite(policy.dragFloor) ? policy.dragFloor : 0.38;
 
+    if (this.modelRoot && typeof this.modelRoot.updateMatrixWorld === 'function') {
+      this.modelRoot.updateMatrixWorld(true);
+    }
+
+    let hipsY = NaN;
+    if (this._hipsBone) {
+      this._hipsBone.updateWorldMatrix(true, false);
+      this._hipsBone.getWorldPosition(this._hipsPosW);
+      hipsY = this._hipsPosW.y;
+    } else if (this.modelRoot) {
+      this.modelRoot.getWorldPosition(this._hipsPosW);
+    } else {
+      this._hipsPosW.set(0, 0, 0);
+    }
+
     let adjusted = 0;
     for (let c = 0; c < this.chains.length; c++) {
       const chain = this.chains[c];
       if (chain.group !== 'clothing') continue;
+
+      chain.isSkirt = this._isSkirtChain(chain, hipsY);
+      if (chain.isSkirt && chain.joints.length > 0) {
+        chain.joints[0].node.updateWorldMatrix(true, false);
+        chain.joints[0].node.getWorldPosition(this._rootPosW);
+        chain.skirtRelX = this._rootPosW.x - this._hipsPosW.x;
+        chain.skirtRelZ = this._rootPosW.z - this._hipsPosW.z;
+        chain.skirtAzimuth = Math.atan2(chain.skirtRelX, -chain.skirtRelZ);
+      } else {
+        chain.skirtRelX = 0;
+        chain.skirtRelZ = 0;
+        chain.skirtAzimuth = 0;
+      }
+
       for (let j = 0; j < chain.joints.length; j++) {
         const joint = chain.joints[j];
         joint.gravityPower = Math.max(joint.gravityPower, gravityFloor);
         joint.stiffness = Math.max(stiffnessMin, joint.stiffness * stiffnessScale);
         joint.dragForce = Math.max(joint.dragForce, dragFloor);
+        if (chain.isSkirt) {
+          const bias = seatedSkirtRestBias(
+            chain.skirtRelX,
+            chain.skirtRelZ,
+            j,
+            policy,
+            this._skirtBiasOut,
+          );
+          joint.seatedPitchForward = bias.pitchForward;
+          joint.seatedFlareX = bias.flareX;
+          joint.seatedFlareZ = bias.flareZ;
+        } else {
+          joint.seatedPitchForward = 0;
+          joint.seatedFlareX = 0;
+          joint.seatedFlareZ = 0;
+        }
         adjusted++;
       }
     }
+
+    this._buildClothingRingLinks();
     return adjusted;
   }
 
@@ -246,6 +425,9 @@ export class CharacterSpringRig {
           .applyQuaternion(joint.initialLocalRotation)
           .applyQuaternion(this._parentQ)
           .normalize();
+        if (this._seatedBiasActive && chain.isSkirt) {
+          this._applySeatedRestBias(this._restAxisW, joint);
+        }
 
         const boneLenW = joint.boneLengthM * this.scale;
         this._currW.copy(this._headW).addScaledVector(this._restAxisW, boneLenW);
@@ -553,6 +735,95 @@ export class CharacterSpringRig {
     nextW.copy(headW).addScaledVector(this._dirW, boneLenW);
   }
 
+  _applyJointWorldTail(chain, joint, tailW, headW, centerInv, useWorldCols) {
+    const node = joint.node;
+    const parent = node.parent;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      parent.getWorldQuaternion(this._parentQ);
+    } else {
+      this._parentQ.copy(this._identityQ);
+    }
+
+    this._restAxisW
+      .copy(joint.boneAxisLocal)
+      .applyQuaternion(joint.initialLocalRotation)
+      .applyQuaternion(this._parentQ)
+      .normalize();
+    if (this._seatedBiasActive && chain.isSkirt) {
+      this._applySeatedRestBias(this._restAxisW, joint);
+    }
+
+    const boneLenW = joint.boneLengthM * this.scale;
+    this._enforceBoneLength(tailW, headW, this._restAxisW, boneLenW);
+    if (useWorldCols) {
+      const hitRadiusW = joint.hitRadius * this.scale;
+      if (this._resolveWorldColliders(tailW, headW, hitRadiusW, chain.group, boneLenW)) {
+        this._enforceBoneLength(tailW, headW, this._restAxisW, boneLenW);
+      }
+    }
+
+    if (chain.centerNode) {
+      joint.currentTail.copy(tailW).applyMatrix4(centerInv);
+    } else {
+      joint.currentTail.copy(tailW);
+    }
+
+    this._parentQInv.copy(this._parentQ).invert();
+    this._dirParent.copy(this._dirW).applyQuaternion(this._parentQInv).normalize();
+    this._restParent.copy(joint.boneAxisLocal).applyQuaternion(joint.initialLocalRotation).normalize();
+    this._qDelta.setFromUnitVectors(this._restParent, this._dirParent);
+    node.quaternion.copy(this._qDelta).multiply(joint.initialLocalRotation);
+    node.updateMatrixWorld(true);
+  }
+
+  _solveClothingRingConstraints(useWorldCols) {
+    const links = this.clothingRingLinks;
+    if (links.length === 0) return;
+    const policy = this._seatedPolicy || SEATED_CLOTHING_POLICY;
+    const iterations = Math.min(4, Math.max(1, Math.trunc(Number(policy.ringIterations) || 2)));
+    const s = this.scale;
+
+    for (let iter = 0; iter < iterations; iter++) {
+      for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        const { chainA, jointA, chainB, jointB, restDistM } = link;
+
+        if (chainA.centerNode) {
+          chainA.centerNode.updateWorldMatrix(true, false);
+          this._centerInv.copy(chainA.centerNode.matrixWorld).invert();
+          this._tailAW.copy(jointA.currentTail).applyMatrix4(chainA.centerNode.matrixWorld);
+        } else {
+          this._tailAW.copy(jointA.currentTail);
+        }
+
+        if (chainB.centerNode) {
+          chainB.centerNode.updateWorldMatrix(true, false);
+          this._centerInvB.copy(chainB.centerNode.matrixWorld).invert();
+          this._tailBW.copy(jointB.currentTail).applyMatrix4(chainB.centerNode.matrixWorld);
+        } else {
+          this._tailBW.copy(jointB.currentTail);
+        }
+
+        this._ringDiff.copy(this._tailBW).sub(this._tailAW);
+        const dist = this._ringDiff.length();
+        const corr = computeSkirtRingConstraint(dist, restDistM * s, policy);
+        if (corr === 0) continue;
+
+        this._tailAW.addScaledVector(this._ringDiff, corr);
+        this._tailBW.addScaledVector(this._ringDiff, -corr);
+
+        jointA.node.updateWorldMatrix(true, false);
+        jointA.node.getWorldPosition(this._headW);
+        this._applyJointWorldTail(chainA, jointA, this._tailAW, this._headW, this._centerInv, useWorldCols);
+
+        jointB.node.updateWorldMatrix(true, false);
+        jointB.node.getWorldPosition(this._headBW);
+        this._applyJointWorldTail(chainB, jointB, this._tailBW, this._headBW, this._centerInvB, useWorldCols);
+      }
+    }
+  }
+
   /**
    * Inject a Verlet velocity kick into the root joints of every chain in
    * `group`. `deltaWorld` is a world-space vector in character metres; its
@@ -622,6 +893,7 @@ export class CharacterSpringRig {
     const subDt = clampedDt / steps;
     const s = this.scale;
     const hasWorldCols = this.worldColliders.length > 0;
+    const clothingHasWorldCols = hasWorldCols && this._hasWorldCollidersForGroup('clothing');
 
     for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
       this._updateColliders();
@@ -663,12 +935,15 @@ export class CharacterSpringRig {
             this._prevW.copy(joint.prevTail);
           }
 
-          // Rest-pose axis in world space.
+          // Rest-pose axis in world space (with directional seated skirt fold bias when active).
           this._restAxisW
             .copy(joint.boneAxisLocal)
             .applyQuaternion(joint.initialLocalRotation)
             .applyQuaternion(this._parentQ)
             .normalize();
+          if (this._seatedBiasActive && chain.isSkirt) {
+            this._applySeatedRestBias(this._restAxisW, joint);
+          }
 
           const boneLenW = joint.boneLengthM * s;
           const effectiveDrag = dragFloorOverride > joint.dragForce ? dragFloorOverride : joint.dragForce;
@@ -740,6 +1015,11 @@ export class CharacterSpringRig {
           node.quaternion.copy(this._qDelta).multiply(joint.initialLocalRotation);
           node.updateMatrixWorld(true);
         }
+      }
+
+      // Phase 2: Circumferential skirt-ring neighbor cohesion pass.
+      if (this.clothingRingLinks.length > 0 && (!onlyGroup || onlyGroup === 'clothing')) {
+        this._solveClothingRingConstraints(clothingHasWorldCols);
       }
     }
   }
