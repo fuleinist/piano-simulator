@@ -59,11 +59,17 @@ export const STORM_SPEED_BOOST = 22.0;
 export const STORM_CROSSWIND = 11.5;
 /** Maximum view-space billboard streak aspect ratio at full storm velocity. */
 export const STREAK_LENGTH_MAX = 4.6;
+/** Uniform pine tree scale factor (+200% larger = 3x base height and crown radius). */
+export const TREE_SCALE = 3.0;
+/** Extra downward shift in plate Z so forest floor & trees sit 100% further below the piano. */
+export const FOREST_GROUND_OFFSET_Z = PLATE_Y;
+/** Half-width of the cleared central corridor beneath the piano (+100% wider clearance). */
+export const FOREST_CORRIDOR_HALF_W = 60;
 /** Scrolling forest wrap depth along plate Y, from behind the camera to the horizon. */
-export const FOREST_Y_MIN = -100;
-export const FOREST_SPAN_Y = 340;
-export const FAR_Y_MIN = -80;
-export const FAR_SPAN_Y = 440;
+export const FOREST_Y_MIN = -120;
+export const FOREST_SPAN_Y = 480;
+export const FAR_Y_MIN = -100;
+export const FAR_SPAN_Y = 580;
 
 /**
  * Low-frequency storm gust envelope in `[0, 1]` driven by `0.15–0.3 Hz` waves
@@ -364,9 +370,9 @@ function buildGroundVertex(_ctx, u, vNormal, vData) {
   const pos = positionLocal;
   const t = u.uTime;
 
-  const worldBase = vec3(pos.x, float(PLATE_Y), pos.y.negate());
+  const worldBase = vec3(pos.x, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const horizonFlat = float(1.0).sub(smoothstep(80.0, 260.0, camDist));
+  const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
 
   const eps = 0.6;
   const hc = evalSnowGroundHeight(pos.x, pos.y, t).mul(horizonFlat);
@@ -379,7 +385,7 @@ function buildGroundVertex(_ctx, u, vNormal, vData) {
 
   if (vNormal) vNormal.assign(normalW);
   if (vData) vData.assign(vec3(hc, camDist, horizonFlat));
-  return vec3(pos.x, pos.y, pos.z.add(hc));
+  return vec3(pos.x, pos.y, pos.z.add(hc).add(float(FOREST_GROUND_OFFSET_Z)));
 }
 
 /**
@@ -413,7 +419,7 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
   const ndh = max(dot(N, H), 0.0);
 
   // Dappled pine canopy AO on the flanking forest floor (brighter in the central flight corridor).
-  const flankMask = smoothstep(18.0, 48.0, positionWorld.x.abs());
+  const flankMask = smoothstep(36.0, 96.0, positionWorld.x.abs());
   const dapple = sin(positionWorld.x.mul(0.17).add(scrollZ.mul(0.09)))
     .mul(cos(positionWorld.x.mul(0.11).sub(scrollZ.mul(0.15))))
     .mul(0.5).add(0.5);
@@ -436,7 +442,7 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
     .toVar();
 
   const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(sunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 64.0, 240.0, sunAlign, vec3(1.0, 0.84, 0.72), 0.88));
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 96.0, 380.0, sunAlign, vec3(1.0, 0.84, 0.72), 0.88));
   return ctx.finish(col);
 }
 
@@ -472,10 +478,10 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData, forestU = nul
   const backFade = smoothstep(yMin, yMin + 24.0, wy);
   const wrapScale = frontFade.mul(backFade);
 
-  // Anchor tree trunk onto the scrolling snowy ground heightfield.
-  const worldBase = vec3(wx, float(PLATE_Y), wy.negate());
+  // Anchor tree trunk onto the lowered scrolling snowy ground heightfield.
+  const worldBase = vec3(wx, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), wy.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const horizonFlat = float(1.0).sub(smoothstep(80.0, 260.0, camDist));
+  const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
   const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
 
   // Hierarchical wind physics:
@@ -489,13 +495,13 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData, forestU = nul
   const gustSmooth = forestU ? forestU.uGustSmooth : float(0.0);
   const canopyBend = forestU ? forestU.uCanopyBend : vec2(0.0, 0.0);
 
-  const swayAmp = hBend.mul(float(0.55).add(gustSmooth.mul(0.52)));
-  const swayX = sin(windPhase.add(aMeta.y)).mul(swayAmp).add(canopyBend.x.mul(hBend));
-  const swayY = cos(windPhase.mul(0.82).add(aMeta.y.mul(1.3))).mul(swayAmp.mul(0.65)).add(canopyBend.y.mul(hBend));
+  const swayAmp = hBend.mul(float(0.99).add(gustSmooth.mul(0.94)));
+  const swayX = sin(windPhase.add(aMeta.y)).mul(swayAmp).add(canopyBend.x.mul(hBend).mul(1.8));
+  const swayY = cos(windPhase.mul(0.82).add(aMeta.y.mul(1.3))).mul(swayAmp.mul(0.65)).add(canopyBend.y.mul(hBend).mul(1.8));
 
   const rimRadius = length(positionLocal.xy);
   const flutterMask = aPart.x.mul(rimRadius).mul(hNorm).mul(wrapScale);
-  const flutterAmp = float(0.08).add(gustSmooth.mul(0.24)).mul(flutterMask);
+  const flutterAmp = float(0.16).add(gustSmooth.mul(0.48)).mul(flutterMask);
   const flutterZ = sin(flutterPhase.add(aMeta.y.mul(2.1)).add(positionLocal.x.mul(4.5))).mul(flutterAmp);
 
   // Rotate local tree geometry by per-instance yaw around plate +Z.
@@ -517,7 +523,7 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData, forestU = nul
   if (vNormal) vNormal.assign(normalW);
   if (vTreeData) vTreeData.assign(vec4(aPart.x, aPart.y, hNorm, aMeta.z));
 
-  return vec3(wx.add(rx), wy.add(ry), groundZ.add(lz));
+  return vec3(wx.add(rx), wy.add(ry), groundZ.add(float(FOREST_GROUND_OFFSET_Z)).add(lz));
 }
 
 /**
@@ -584,8 +590,8 @@ function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 
 
   // Aerial perspective dissolving distant trees seamlessly into the winter horizon mist.
   const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(sunDir.xz)), 0.0);
-  const nearFog = isFar ? 40.0 : 62.0;
-  const farFog = isFar ? 215.0 : 245.0;
+  const nearFog = isFar ? 75.0 : 96.0;
+  const farFog = isFar ? 360.0 : 390.0;
   const maxHaze = isFar ? 0.92 : 0.86;
   col.assign(aerialPerspective(col, fogLin, fogDepth, V.y, nearFog, farFog, sunAlign, vec3(1.0, 0.84, 0.74), maxHaze));
   return ctx.finish(col);
@@ -628,16 +634,21 @@ function createForestLayerMesh(name, geometry, material, count, {
     const y = yMin + ((row + 0.12 + rand() * 0.76) % rows) * cellH;
 
     // Push far-layer trees out onto the outer flanks or deep horizon so they frame the near forest.
-    if (farOnly && Math.abs(x) < 135 && y < 145) {
-      x = (x < 0 ? -1 : 1) * (135 + rand() * (xSpread - 135));
+    if (farOnly && Math.abs(x) < 270 && y < 290) {
+      x = (x < 0 ? -1 : 1) * (270 + rand() * (xSpread - 270));
     }
 
-    // Keep trees directly beneath the central piano corridor clear of the keys/body,
-    // while flanking pines rise taller to frame the flying piano majestically.
+    // Keep trees well clear of the central piano corridor (moved 100% further away),
+    // while flanking pines rise 200% larger (3x scale) to frame the flying piano majestically.
+    const innerClearHalfW = corridorHalfW * 0.6;
+    if (!farOnly && Math.abs(x) < innerClearHalfW) {
+      x = (x < 0 ? -1 : 1) * (innerClearHalfW + rand() * (xSpread - innerClearHalfW));
+    }
     const inCorridor = Math.abs(x) < corridorHalfW;
-    const height = farOnly
+    const baseHeight = farOnly
       ? 18.0 + rand() * 11.5
       : (inCorridor ? 13.0 + rand() * 5.2 : 16.5 + rand() * 9.5);
+    const height = baseHeight * TREE_SCALE;
     const radius = height * (0.28 + rand() * 0.08);
 
     const o = i * 4;
@@ -711,11 +722,11 @@ function createForestMistMaterial(u, forestU) {
     const crossDrift = forestU.uCanopyBend.x.mul(mix(float(2.4), float(7.5), aMeta.y));
     const wx = aPos.x.add(sin(forestU.uMistPhase.mul(0.7).add(aMeta.z)).mul(8.0)).add(crossDrift);
 
-    const worldBase = vec3(wx, float(PLATE_Y), wy.negate());
+    const worldBase = vec3(wx, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), wy.negate());
     const camDist = length(worldBase.sub(cameraPosition));
-    const horizonFlat = float(1.0).sub(smoothstep(80.0, 260.0, camDist));
+    const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
     const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
-    const wz = groundZ.add(aPos.z);
+    const wz = groundZ.add(float(FOREST_GROUND_OFFSET_Z)).add(aPos.z);
 
     const fadeY = smoothstep(yMin, yMin.add(32.0), wy).mul(smoothstep(yMin.add(ySpan), yMin.add(ySpan).sub(48.0), wy));
     const nearFade = smoothstep(14.0, 38.0, camDist);
@@ -1064,10 +1075,10 @@ export class ForestWorld extends World {
     const nearGeo = createPineTreeGeometry(cfg.nearTiers, cfg.nearRadial, true);
     this._nearTreesMesh = createForestLayerMesh('forest:trees:near', nearGeo, this._nearTreesMat, cfg.nearCount, {
       seed: 20261221,
-      xSpread: 185,
+      xSpread: 370,
       yMin: FOREST_Y_MIN,
       spanY: FOREST_SPAN_Y,
-      corridorHalfW: 30,
+      corridorHalfW: FOREST_CORRIDOR_HALF_W,
       farOnly: false,
     });
     frame.add(this._nearTreesMesh);
@@ -1080,10 +1091,10 @@ export class ForestWorld extends World {
     const farGeo = createPineTreeGeometry(3, 6, false);
     this._farTreesMesh = createForestLayerMesh('forest:trees:far', farGeo, this._farTreesMat, cfg.farCount, {
       seed: 20261222,
-      xSpread: 330,
+      xSpread: 600,
       yMin: FAR_Y_MIN,
       spanY: FAR_SPAN_Y,
-      corridorHalfW: 30,
+      corridorHalfW: FOREST_CORRIDOR_HALF_W,
       farOnly: true,
     });
     frame.add(this._farTreesMesh);
