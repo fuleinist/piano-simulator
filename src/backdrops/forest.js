@@ -935,7 +935,7 @@ function createSnowMaterial(u, storm, forestU) {
   const vUv = varying(uv(), 'vSnowUv');
   const vMeta = varying(vec4(1.0, 1.0, 1.0, 0.0), 'vSnowMeta');
   const mat = new MeshBasicNodeMaterial({
-    transparent: true, depthWrite: false, depthTest: true, fog: false, toneMapped: false, lights: false,
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide, fog: false, toneMapped: false, lights: false,
   });
 
   mat.positionNode = Fn(() => {
