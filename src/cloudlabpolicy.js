@@ -1,8 +1,9 @@
 // Pure Node-testable policy for integrating lovisdotio/cloud-lab into the
 // Clouds backdrop world: default cloud family and golden-hour lighting rig,
-// per-tier resolution and quality scaling, stage-to-Cloud-Lab camera mapping
-// across all 5 camera presets (top, perform, front, side, close), and
-// MIDI-reactive advection/scattering modulation. Zero Three.js or DOM imports.
+// per-tier resolution/quality/denoising scaling, stage-to-Cloud-Lab camera
+// mapping across all 5 camera presets (top, perform, front, side, close),
+// continuous wind-gust integration, and MIDI-reactive modulation.
+// Zero Three.js or DOM imports.
 
 /** Default Cloud Lab scene configuration matched to BACKDROPS.clouds golden-hour lighting. */
 export const CLOUD_LAB_DEFAULTS = Object.freeze({
@@ -21,11 +22,16 @@ export const CLOUD_LAB_DEFAULTS = Object.freeze({
   exposure: 0.0,
 });
 
-/** Per-tier Cloud Lab resolution caps, raymarch quality, and temporal accumulation history. */
+/**
+ * Per-tier Cloud Lab resolution caps, raymarch quality, motion-safe temporal
+ * accumulation history, and range-weighted bilateral denoising strength.
+ * Lower temporal history paired with bilateral filtering eliminates ghosting
+ * trails while clouds drift naturally across the sky.
+ */
 export const CLOUD_LAB_TIERS = Object.freeze([
-  Object.freeze({ quality: 1, scale: 0.75, maxWidth: 960, maxHeight: 540, accumulate: true, history: 0.86 }),
-  Object.freeze({ quality: 0, scale: 0.55, maxWidth: 640, maxHeight: 360, accumulate: true, history: 0.82 }),
-  Object.freeze({ quality: 0, scale: 0.40, maxWidth: 480, maxHeight: 270, accumulate: true, history: 0.78 }),
+  Object.freeze({ quality: 1, scale: 0.75, maxWidth: 960, maxHeight: 540, accumulate: true, history: 0.42, filtering: 0.36 }),
+  Object.freeze({ quality: 0, scale: 0.55, maxWidth: 640, maxHeight: 360, accumulate: true, history: 0.34, filtering: 0.64 }),
+  Object.freeze({ quality: 0, scale: 0.40, maxWidth: 480, maxHeight: 270, accumulate: true, history: 0.28, filtering: 0.74 }),
 ]);
 
 const MIN_WIDTH = 160;
@@ -33,6 +39,8 @@ const MIN_HEIGHT = 90;
 const MAX_PITCH_RAD = 1.54; // ~88.2 deg; keeps Cloud Lab's up-vector well-defined in straight-down top view.
 const STAGE_TO_KM = 0.025;
 const ANCHOR_POS = Object.freeze([0, 3.6, -4.2]);
+const DEFAULT_WIND_X = 0.923;
+const DEFAULT_WIND_Y = 0.385;
 
 /** Return the frozen Cloud Lab tier configuration for a quality tier (clamped to 0..2). */
 export function cloudLabTierConfig(tier = 0) {
@@ -59,6 +67,74 @@ export function cloudLabCanvasSize(targetW, targetH, tier = 0) {
   const width = Math.max(MIN_WIDTH, Math.min(cfg.maxWidth, Math.round(w)));
   const height = Math.max(MIN_HEIGHT, Math.min(cfg.maxHeight, Math.round(h)));
   return [width, height];
+}
+
+/**
+ * Map stage 2D wind `(windX, windY)` (stage `+X, +Z`) into a normalized 2D
+ * horizontal drift direction `[wx, wz]` in Cloud Lab's XZ plane (`+X` right,
+ * `+Z` forward into the scene, opposite stage `+Z`).
+ * Reuses `out` when provided for zero hot-path allocations.
+ */
+export function cloudLabWindDirection(windX = DEFAULT_WIND_X, windY = DEFAULT_WIND_Y, out = null) {
+  const dst = out || [DEFAULT_WIND_X, -DEFAULT_WIND_Y];
+  const wx = Number.isFinite(windX) ? windX : DEFAULT_WIND_X;
+  const wz = Number.isFinite(windY) ? -windY : -DEFAULT_WIND_Y;
+  const len = Math.hypot(wx, wz);
+  if (len > 1e-6) {
+    dst[0] = wx / len;
+    dst[1] = wz / len;
+  } else {
+    dst[0] = DEFAULT_WIND_X;
+    dst[1] = -DEFAULT_WIND_Y;
+  }
+  return dst;
+}
+
+/**
+ * Smooth, strictly positive atmospheric wind-gust envelope combining two
+ * incommensurate low-frequency swells with a subtle MIDI energy breeze lift.
+ * Always remains strictly positive so clouds gently surge and ease without
+ * ever stalling or reversing direction.
+ */
+export function cloudLabGustMultiplier(clockTime = 0, energy = 0) {
+  const t = Number.isFinite(clockTime) && clockTime >= 0 ? clockTime : 0;
+  const e = Math.max(0, Math.min(1, Number.isFinite(energy) ? energy : 0));
+  const swell = 1.0 + 0.16 * Math.sin(t * 0.14) + 0.09 * Math.sin(t * 0.31 + 1.3);
+  return swell + e * 0.28;
+}
+
+/**
+ * Advance continuous cloud advection state `{ clock, phase, speed }` by `dt`
+ * seconds. Integrating `phase += dt * speed` instead of multiplying `time * wind`
+ * guarantees C1-smooth, monotonic cloud motion with zero position jumps when
+ * wind speed, gusts, MIDI energy, or reduced-motion scaling change.
+ */
+export function stepCloudLabMotion(
+  state,
+  dt = 0,
+  {
+    baseWind = CLOUD_LAB_DEFAULTS.wind,
+    windX = DEFAULT_WIND_X,
+    windY = DEFAULT_WIND_Y,
+    drift = 0.12,
+    energy = 0,
+  } = {},
+) {
+  const dst = state || { clock: 0, phase: 0, speed: 0 };
+  const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
+  const wx = Number.isFinite(windX) ? windX : DEFAULT_WIND_X;
+  const wy = Number.isFinite(windY) ? windY : DEFAULT_WIND_Y;
+  const d = Number.isFinite(drift) && drift >= 0 ? drift : 0.12;
+  const bw = Number.isFinite(baseWind) && baseWind >= 0 ? baseWind : CLOUD_LAB_DEFAULTS.wind;
+
+  const windMag = Math.hypot(wx, wy) || 1;
+  const driftScale = (d / 0.12) * windMag;
+  dst.clock = (Number.isFinite(dst.clock) ? dst.clock : 0) + step;
+  const gust = cloudLabGustMultiplier(dst.clock, energy);
+  const speed = bw * driftScale * gust;
+  dst.speed = speed;
+  dst.phase = (Number.isFinite(dst.phase) ? dst.phase : 0) + step * speed;
+  return dst;
 }
 
 /**
@@ -123,15 +199,17 @@ export function stageCameraToCloudLabCamera(stageCam, out = null) {
 
 /**
  * Derive live Cloud Lab advection and light-scattering parameters from the
- * shared backdrop uniforms (`uTime`, `uWind`, `uDrift`, `uEnergy`, `uPitchBalance`).
- * Reuses `out` when provided for zero per-frame allocations.
+ * shared backdrop uniforms (`uTime`, `uWind`, `uDrift`, `uEnergy`, `uPitchBalance`)
+ * and optional integrated `phase`. Reuses `out` and `out.windDir` when provided
+ * for zero per-frame allocations.
  */
 export function cloudLabSimParams(
   {
     base = CLOUD_LAB_DEFAULTS,
     time = 0,
-    windX = 0.923,
-    windY = 0.385,
+    phase = null,
+    windX = DEFAULT_WIND_X,
+    windY = DEFAULT_WIND_Y,
     drift = 0.12,
     energy = 0,
     pitchBalance = 0.5,
@@ -141,10 +219,11 @@ export function cloudLabSimParams(
   const dst = out || {};
   const e = Math.max(0, Math.min(1, Number.isFinite(energy) ? energy : 0));
   const pb = Math.max(0, Math.min(1, Number.isFinite(pitchBalance) ? pitchBalance : 0.5));
-  const wx = Number.isFinite(windX) ? windX : 0.923;
-  const wy = Number.isFinite(windY) ? windY : 0.385;
+  const wx = Number.isFinite(windX) ? windX : DEFAULT_WIND_X;
+  const wy = Number.isFinite(windY) ? windY : DEFAULT_WIND_Y;
   const d = Number.isFinite(drift) && drift >= 0 ? drift : 0.12;
   const t = Number.isFinite(time) && time >= 0 ? time : 0;
+  const useIntegratedPhase = Number.isFinite(phase) && phase >= 0;
 
   const windMag = Math.hypot(wx, wy) || 1;
   const driftScale = (d / 0.12) * windMag;
@@ -154,14 +233,17 @@ export function cloudLabSimParams(
   dst.seed = base.seed ?? CLOUD_LAB_DEFAULTS.seed;
   dst.density = base.density ?? CLOUD_LAB_DEFAULTS.density;
   dst.erosion = base.erosion ?? CLOUD_LAB_DEFAULTS.erosion;
-  dst.wind = (base.wind ?? CLOUD_LAB_DEFAULTS.wind) * driftScale;
-  dst.shear = (base.shear ?? CLOUD_LAB_DEFAULTS.shear) * (wx >= 0 ? 1 : -1);
+  // When using an integrated phase, wind speed is already folded into `seconds`
+  // so `wind` stays at 1.0 to avoid multiplying a changing speed by total time.
+  dst.wind = useIntegratedPhase ? 1.0 : (base.wind ?? CLOUD_LAB_DEFAULTS.wind) * driftScale;
+  dst.windDir = cloudLabWindDirection(wx, wy, dst.windDir);
+  dst.shear = (base.shear ?? CLOUD_LAB_DEFAULTS.shear);
   dst.lift = (base.lift ?? CLOUD_LAB_DEFAULTS.lift) + e * 0.16;
   dst.swirl = (base.swirl ?? CLOUD_LAB_DEFAULTS.swirl) + e * 0.10;
   dst.scattering = (base.scattering ?? CLOUD_LAB_DEFAULTS.scattering) + e * (0.08 + pb * 0.08);
   dst.rays = (base.rays ?? CLOUD_LAB_DEFAULTS.rays) + e * 0.25;
   dst.haze = base.haze ?? CLOUD_LAB_DEFAULTS.haze;
   dst.exposure = (base.exposure ?? CLOUD_LAB_DEFAULTS.exposure) + e * 0.06;
-  dst.seconds = t;
+  dst.seconds = useIntegratedPhase ? phase : t;
   return dst;
 }

@@ -14,6 +14,7 @@ import {
   cloudLabSimParams,
   cloudLabTierConfig,
   stageCameraToCloudLabCamera,
+  stepCloudLabMotion,
 } from '../cloudlabpolicy.js';
 
 // Real-time volumetric cloud backdrop powered by lovisdotio/cloud-lab (WebGL 2).
@@ -102,11 +103,20 @@ export class CloudsWorld extends World {
     this._camDir = new THREE.Vector3(0, 0, -1);
     this._stageCam = { position: [0, 0, 0], forward: [0, 0, -1], fov: 45 };
     this._cloudCam = { position: [0, 3.6, -4.2], yaw: 0, pitch: -0.17, roll: 0, fov: 45 };
-    this._cloudState = {};
-    this._drawOpts = { quality: 1, accumulate: true, history: 0.86 };
+    this._cloudState = { windDir: [0.923, -0.385] };
+    this._drawOpts = { quality: 1, accumulate: true, history: 0.42, filtering: 0.36 };
+    this._motion = { clock: 0, phase: 0, speed: 0 };
+    this._motionInput = {
+      baseWind: CLOUD_LAB_DEFAULTS.wind,
+      windX: 0.923,
+      windY: 0.385,
+      drift: 0.12,
+      energy: 0,
+    };
     this._simInput = {
       base: this._cloudOptions,
       time: 0,
+      phase: 0,
       windX: 0.923,
       windY: 0.385,
       drift: 0.12,
@@ -205,6 +215,8 @@ export class CloudsWorld extends World {
       tier: this._tier,
       width: this._lastCanvasW,
       height: this._lastCanvasH,
+      phase: this._motion.phase,
+      speed: this._motion.speed,
       options: { ...this._cloudOptions },
     };
   }
@@ -214,7 +226,7 @@ export class CloudsWorld extends World {
   }
 
   /** Per-frame Cloud Lab volumetric draw with zero hot-path JS allocations. */
-  update(_dt, _ctx) {
+  update(dt, _ctx) {
     if (this._disposed) return;
     if (!this._cloudRenderer) {
       this._ensureCloudLab();
@@ -245,12 +257,25 @@ export class CloudsWorld extends World {
     }
 
     const u = this.uniforms;
+    const windX = u.uWind && u.uWind.value ? u.uWind.value.x : 0.923;
+    const windY = u.uWind && u.uWind.value ? u.uWind.value.y : 0.385;
+    const drift = u.uDrift ? u.uDrift.value : 0.12;
+    const energy = u.uEnergy ? u.uEnergy.value : 0;
+
+    this._motionInput.baseWind = this._cloudOptions.wind ?? CLOUD_LAB_DEFAULTS.wind;
+    this._motionInput.windX = windX;
+    this._motionInput.windY = windY;
+    this._motionInput.drift = drift;
+    this._motionInput.energy = energy;
+    stepCloudLabMotion(this._motion, dt, this._motionInput);
+
     this._simInput.base = this._cloudOptions;
     this._simInput.time = u.uTime ? u.uTime.value : 0;
-    this._simInput.windX = u.uWind && u.uWind.value ? u.uWind.value.x : 0.923;
-    this._simInput.windY = u.uWind && u.uWind.value ? u.uWind.value.y : 0.385;
-    this._simInput.drift = u.uDrift ? u.uDrift.value : 0.12;
-    this._simInput.energy = u.uEnergy ? u.uEnergy.value : 0;
+    this._simInput.phase = this._motion.phase;
+    this._simInput.windX = windX;
+    this._simInput.windY = windY;
+    this._simInput.drift = drift;
+    this._simInput.energy = energy;
     this._simInput.pitchBalance = u.uPitchBalance ? u.uPitchBalance.value : 0.5;
     cloudLabSimParams(this._simInput, this._cloudState);
 
@@ -258,6 +283,7 @@ export class CloudsWorld extends World {
     this._drawOpts.quality = tierCfg.quality;
     this._drawOpts.accumulate = tierCfg.accumulate;
     this._drawOpts.history = tierCfg.history;
+    this._drawOpts.filtering = tierCfg.filtering;
 
     this._cloudRenderer.draw(this._cloudState, this._cloudCam, this._cloudState.seconds, this._drawOpts);
     if (this._canvasTexture) this._canvasTexture.needsUpdate = true;
@@ -291,6 +317,9 @@ export class CloudsWorld extends World {
     this._uCloudReady.value = 0;
     this._lastCanvasW = 0;
     this._lastCanvasH = 0;
+    this._motion.clock = 0;
+    this._motion.phase = 0;
+    this._motion.speed = 0;
     super.dispose();
   }
 }
