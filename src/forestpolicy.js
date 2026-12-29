@@ -95,3 +95,70 @@ export function stepForestMotion(state, dt, input = {}) {
 
   return state;
 }
+
+/** Bounded per-flake speed variation around the blizzard stream speed. */
+export const SNOW_SPEED_MULT_MIN = 0.8;
+export const SNOW_SPEED_MULT_MAX = 1.4;
+/** Base stream speed multiplier over the blizzard wind vector (`>= 1.5` at flightFactor 1). */
+export const SNOW_STREAM_BASE_MULT = 1.55;
+/** Additional stream speed multiplier at peak gust (`gust = 1`). */
+export const SNOW_STREAM_GUST_BOOST = 0.55;
+/** Max along-wind surge flutter amplitude as a fraction of 1 s drift distance (`<= 0.12`). */
+export const SNOW_ALONG_FLUTTER_SHARE = 0.04;
+
+/**
+ * Pure plate-frame blizzard snowflake stream velocity helper.
+ * Scales the blizzard wind vector (`storm.uSnowVel`) strictly along its own
+ * direction so every flake streams fast in ONE direction with zero cross-wind
+ * oscillation, scaling monotonically with the gust envelope and staying within
+ * the bounded per-flake `speedMult` band `[0.8, 1.4]`.
+ *
+ * Reuses `out` when provided for zero hot-path allocations in `ForestWorld.update()`.
+ *
+ * @param {object} input  `{ wind: { x, y, z } | [x, y, z], gust?: number, speedMult?: number }`
+ * @param {object|null} [out] Optional pre-allocated destination object
+ * @returns {{ x: number, y: number, z: number, speed: number, scale: number, dirX: number, dirY: number, dirZ: number, flutterAmp: number }}
+ */
+export function snowStreamVelocity(input = {}, out = null) {
+  const dst = out || { x: 0, y: 0, z: 0, speed: 0, scale: 1, dirX: 0, dirY: 0, dirZ: 0, flutterAmp: 0 };
+  const w = input && input.wind;
+  const rawX = Array.isArray(w) ? w[0] : (w ? w.x : 0);
+  const rawY = Array.isArray(w) ? w[1] : (w ? w.y : 0);
+  const rawZ = Array.isArray(w) ? w[2] : (w ? w.z : 0);
+  const wx = Number.isFinite(rawX) ? rawX : 0;
+  const wy = Number.isFinite(rawY) ? rawY : 0;
+  const wz = Number.isFinite(rawZ) ? rawZ : 0;
+
+  const gust = clampFinite(input ? input.gust : 0, 0, 1.5, 0);
+  const speedMult = clampFinite(
+    input && input.speedMult !== undefined ? input.speedMult : 1.0,
+    SNOW_SPEED_MULT_MIN,
+    SNOW_SPEED_MULT_MAX,
+    1.0,
+  );
+
+  const gustMult = SNOW_STREAM_BASE_MULT + SNOW_STREAM_GUST_BOOST * gust;
+  const scale = gustMult * speedMult;
+  const vx = wx * scale;
+  const vy = wy * scale;
+  const vz = wz * scale;
+  const speed = Math.hypot(vx, vy, vz);
+
+  if (speed > 1e-6) {
+    dst.dirX = vx / speed;
+    dst.dirY = vy / speed;
+    dst.dirZ = vz / speed;
+  } else {
+    dst.dirX = 0;
+    dst.dirY = 0;
+    dst.dirZ = 0;
+  }
+
+  dst.x = vx;
+  dst.y = vy;
+  dst.z = vz;
+  dst.speed = speed;
+  dst.scale = scale;
+  dst.flutterAmp = speed * SNOW_ALONG_FLUTTER_SHARE;
+  return dst;
+}
