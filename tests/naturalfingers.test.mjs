@@ -10,7 +10,7 @@ const { Midi } = MidiPkg;
 import { phalanxStrikeWeights } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import { SYMPATHETIC_MIN_CLEARANCE } from '../src/handpolicy.js';
-import { CHAINS, REST_CURLS } from '../src/handrig.js';
+import { CHAINS, REST_CURLS, fingerTip, fingerTipInto } from '../src/handrig.js';
 import { keyX, keyTopAtX } from '../src/layout.js';
 import { RiggedHand } from '../src/hands.js';
 
@@ -163,5 +163,22 @@ test('Phase 1: 60 fps bundled corpus replay keeps all sympathetically coupled id
       `${relPath}: expected active sympathetic coupling frames, got ${coupledIdleFrames}`);
     assert.equal(violations, 0,
       `${relPath}: expected 0 sympathetically coupled idle frames below keyTopAtX + ${SYMPATHETIC_MIN_CLEARANCE}, got ${violations} (worstMargin=${worstMargin.toFixed(4)})`);
+  }
+});
+
+test('Phase 1: fingerTipInto matches fingerTip exactly with caller-owned scratch buffer reuse', () => {
+  const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+  const buf = new Float32Array(3);
+  for (const finger of [1, 2, 3, 4, 5]) {
+    const curls = REST_CURLS[finger];
+    for (const [abd, roll] of [[0, 0], [0.18, 0], [-0.14, 0.22]]) {
+      const expected = fingerTip(rh.rig, finger, curls, abd, roll);
+      const ret = fingerTipInto(rh.rig, finger, curls, abd, roll, buf);
+      assert.strictEqual(ret, buf, 'reuses caller-owned scratch buffer');
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(buf[k] - expected[k]) < 1e-6,
+          `finger ${finger} abd=${abd} roll=${roll} axis ${k}: ${buf[k]} vs ${expected[k]}`);
+      }
+    }
   }
 });
