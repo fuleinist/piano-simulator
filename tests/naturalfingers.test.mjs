@@ -205,3 +205,36 @@ test('Phase 1: fingerTipInto matches fingerTip across REST_CURLS and randomized 
     }
   }
 });
+
+test('Phase 2: RiggedHand C-major scale run triggers thumb-under prep arch and lands accurately on F4', () => {
+  const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+  const scale = [
+    { midi: 60, time: 0.0, duration: 0.14, end: 0.14, velocity: 0.85, hand: 'R', finger: 1 },
+    { midi: 62, time: 0.15, duration: 0.14, end: 0.29, velocity: 0.85, hand: 'R', finger: 2 },
+    { midi: 64, time: 0.30, duration: 0.14, end: 0.44, velocity: 0.85, hand: 'R', finger: 3 },
+    { midi: 65, time: 0.45, duration: 0.18, end: 0.63, velocity: 0.85, hand: 'R', finger: 1 },
+    { midi: 67, time: 0.65, duration: 0.18, end: 0.83, velocity: 0.85, hand: 'R', finger: 2 },
+  ];
+  rh.load(scale, 'R');
+
+  // Chord 2 (E4, finger 3) -> chord 3 (F4, finger 1) must be tagged thumb-under.
+  assert.equal(rh.chords[2].crossingPrep?.kind, 'thumb-under');
+  assert.ok(Number.isFinite(rh.chords[1].nextFingerSpread[1]));
+
+  // Mid-crossing (between 0.30 and 0.45): wrist arch clearance and thumb tuck are active.
+  rh.seek(0.30);
+  rh.update(0.375, 1 / 60);
+  assert.ok(rh._crossingArchY > 0.25, `expected thumb-under wrist arch clearance > 0.25, got ${rh._crossingArchY}`);
+  assert.ok(rh._crossingThumbTuck > 0.1, `expected early thumb-under tuck > 0.1, got ${rh._crossingThumbTuck}`);
+
+  // At F4 onset (0.45): crossing offsets return to 0 and thumb lands squarely on F4.
+  rh.update(0.45, 1 / 60);
+  assert.equal(rh._crossingArchY, 0);
+  assert.equal(rh._crossingThumbTuck, 0);
+  rh.root.updateMatrixWorld(true);
+  const tipWorld = new THREE.Vector3();
+  const thumbTip = CHAINS[1][CHAINS[1].length - 1];
+  rh.bones[thumbTip].getWorldPosition(tipWorld);
+  assert.ok(Math.abs(tipWorld.x - keyX(65)) < 0.25,
+    `thumb lands accurately on F4 after crossing (|dx|=${Math.abs(tipWorld.x - keyX(65)).toFixed(3)})`);
+});
