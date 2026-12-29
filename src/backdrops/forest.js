@@ -21,9 +21,12 @@ import {
   FOREST_CLOUD_DEFAULTS,
   SNOW_ALONG_FLUTTER_SHARE,
   SNOW_STREAM_BASE_MULT,
+  createStormWindState,
   forestCloudTierConfig,
+  rotateWindHeading,
   snowStreamVelocity,
   stepForestMotion,
+  stepStormWindHeading,
 } from '../forestpolicy.js';
 
 // 3D snowing pine forest fly-through built inside the plate's own frame
@@ -1131,6 +1134,8 @@ export class ForestWorld extends World {
     };
 
     // Pre-allocated scratch buffers for zero hot-path allocations in update().
+    this._stormWind = createStormWindState((Math.random() * 1e9) | 0);
+    this._stormWindRot = { x: 0, y: 0 };
     this._snowStreamWind = { x: 0, y: -SNOW_FLY_SPEED, z: -SNOW_FALL_SPEED };
     this._snowStreamInput = { wind: this._snowStreamWind, gust: 0, speedMult: 1.0 };
     this._snowStreamOut = { x: 0, y: 0, z: 0, speed: 0, scale: 1, dirX: 0, dirY: -1, dirZ: 0, flutterAmp: 0 };
@@ -1386,13 +1391,18 @@ export class ForestWorld extends World {
     const vy = -fy * headwindSpeed + py * crossSpeed;
     const vz = -fz * headwindSpeed - fallSpeed;
 
+    stepStormWindHeading(this._stormWind, step);
+    const windRot = rotateWindHeading(vx, vy, this._stormWind.windHeading, this._stormWindRot);
+    const rx = windRot.x;
+    const ry = windRot.y;
+
     this.stormUniforms.uFlightDir.value.set(fx, fy, fz);
     this.stormUniforms.uFlightSpeed.value = this._flightSpeed;
     this.stormUniforms.uGust.value = gust;
-    this.stormUniforms.uSnowVel.value.set(vx, vy, vz);
+    this.stormUniforms.uSnowVel.value.set(rx, ry, vz);
 
-    this._snowStreamWind.x = vx;
-    this._snowStreamWind.y = vy;
+    this._snowStreamWind.x = rx;
+    this._snowStreamWind.y = ry;
     this._snowStreamWind.z = vz;
     this._snowStreamInput.gust = gust;
     this._snowStreamInput.speedMult = 1.0;
@@ -1401,8 +1411,8 @@ export class ForestWorld extends World {
 
     if (step > 0) {
       const travel = this.stormUniforms.uSnowTravel.value;
-      travel.x += vx * step;
-      travel.y += vy * step;
+      travel.x += rx * step;
+      travel.y += ry * step;
       travel.z += vz * step;
 
       const streamTravel = this.stormUniforms.uSnowStreamTravel.value;

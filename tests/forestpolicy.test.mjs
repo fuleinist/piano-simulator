@@ -4,11 +4,17 @@ import fs from 'node:fs';
 import {
   FOREST_CLOUD_DEFAULTS,
   SNOW_ALONG_FLUTTER_SHARE,
+  SNOW_HEADING_MAX,
   SNOW_SPEED_MULT_MAX,
   SNOW_SPEED_MULT_MIN,
+  SNOW_STREAM_BASE_MULT,
+  SNOW_STREAM_GUST_BOOST,
+  createStormWindState,
   forestCloudTierConfig,
+  rotateWindHeading,
   snowStreamVelocity,
   stepForestMotion,
+  stepStormWindHeading,
 } from '../src/forestpolicy.js';
 
 describe('forestpolicy', () => {
@@ -159,5 +165,78 @@ describe('forestpolicy', () => {
     const high = snowStreamVelocity({ wind, gust: 0.8, speedMult: 5.0 });
     const atMax = snowStreamVelocity({ wind, gust: 0.8, speedMult: SNOW_SPEED_MULT_MAX });
     assert.equal(high.speed, atMax.speed);
+  });
+
+  it('uses 3x stream speed constants (46.5 base, 16.5 gust boost)', () => {
+    assert.equal(SNOW_STREAM_BASE_MULT, 46.5);
+    assert.equal(SNOW_STREAM_GUST_BOOST, 16.5);
+  });
+
+  it('creates deterministic seeded storm wind states that vary across seeds', () => {
+    const a1 = createStormWindState(42);
+    const a2 = createStormWindState(42);
+    const b = createStormWindState(43);
+
+    assert.deepEqual(a1, a2);
+    assert.notDeepEqual(a1, b);
+    assert.equal(a1.windClock, 0);
+    assert.ok(a1.windHeading >= -0.4 && a1.windHeading <= 0.4);
+    assert.ok(b.windHeading >= -0.4 && b.windHeading <= 0.4);
+    assert.notEqual(a1.windHeading, b.windHeading);
+  });
+
+  it('steps storm wind heading smoothly in place within [-1.30, 1.30] and bounded rate', () => {
+    assert.equal(SNOW_HEADING_MAX, 1.30);
+    const dt = 1 / 60;
+    const steps = 500 * 60;
+    const maxStepDelta = 0.2 * dt + 1e-9;
+
+    const states = [
+      createStormWindState(42),
+      createStormWindState(1337),
+      { ...createStormWindState(7), windHeading: SNOW_HEADING_MAX },
+      { ...createStormWindState(9), windHeading: -SNOW_HEADING_MAX },
+    ];
+
+    for (const state of states) {
+      let prev = state.windHeading;
+      for (let i = 0; i < steps; i++) {
+        const ret = stepStormWindHeading(state, dt);
+        assert.equal(ret, state, 'mutates wind state in place');
+        assert.ok(
+          state.windHeading >= -SNOW_HEADING_MAX && state.windHeading <= SNOW_HEADING_MAX,
+          `heading ${state.windHeading} out of [-${SNOW_HEADING_MAX}, ${SNOW_HEADING_MAX}]`,
+        );
+        const delta = Math.abs(state.windHeading - prev);
+        assert.ok(delta <= maxStepDelta, `step delta ${delta} exceeded ${maxStepDelta}`);
+        prev = state.windHeading;
+      }
+    }
+  });
+
+  it('rotates horizontal plate-frame wind vectors accurately while preserving magnitude and reusing out', () => {
+    const zero = rotateWindHeading(13.5, -42.25, 0);
+    assert.deepEqual(zero, { x: 13.5, y: -42.25 });
+
+    const quarter = rotateWindHeading(1, 0, Math.PI / 2);
+    assert.ok(Math.abs(quarter.x - 0) < 1e-12, `expected rx ~= 0, got ${quarter.x}`);
+    assert.ok(Math.abs(quarter.y - 1) < 1e-12, `expected ry ~= 1, got ${quarter.y}`);
+
+    const out = { x: 0, y: 0 };
+    const vectors = [
+      [1, 0],
+      [-13, -54],
+      [18.5, -26.2],
+      [0, -30],
+    ];
+    for (const [vx, vy] of vectors) {
+      const mag = Math.hypot(vx, vy);
+      for (const h of [-1.3, -0.75, 0, 0.42, Math.PI / 2, 1.3]) {
+        const res = rotateWindHeading(vx, vy, h, out);
+        assert.equal(res, out, 'reuses out buffer in place');
+        const rotMag = Math.hypot(res.x, res.y);
+        assert.ok(Math.abs(rotMag - mag) <= 1e-9, `magnitude changed: ${mag} -> ${rotMag}`);
+      }
+    }
   });
 });

@@ -99,12 +99,108 @@ export function stepForestMotion(state, dt, input = {}) {
 /** Bounded per-flake speed variation around the blizzard stream speed. */
 export const SNOW_SPEED_MULT_MIN = 0.8;
 export const SNOW_SPEED_MULT_MAX = 1.4;
-/** Base stream speed multiplier over the blizzard wind vector (10x the 1.55 drift baseline). */
-export const SNOW_STREAM_BASE_MULT = 15.5;
-/** Additional stream speed multiplier at peak gust (`gust = 1`). */
-export const SNOW_STREAM_GUST_BOOST = 5.5;
+/** Base stream speed multiplier over the blizzard wind vector (3x the 15.5 stream baseline; 30x the 1.55 drift baseline). */
+export const SNOW_STREAM_BASE_MULT = 46.5;
+/** Additional stream speed multiplier at peak gust (`gust = 1`, 3x the 5.5 boost baseline). */
+export const SNOW_STREAM_GUST_BOOST = 16.5;
 /** Max along-wind surge flutter amplitude as a fraction of 1 s drift distance (`<= 0.12`). */
 export const SNOW_ALONG_FLUTTER_SHARE = 0.04;
+/** Maximum absolute horizontal storm-wind heading offset in radians. */
+export const SNOW_HEADING_MAX = 1.30;
+
+/**
+ * Create deterministic per-storm wind heading state for the smooth bounded
+ * random walk. Initializes `windHeading` to a seeded angle in `[-0.4, 0.4]` rad
+ * so different storms begin at distinct angles while remaining reproducible per seed.
+ *
+ * @param {number} [seed=1] Integer seed
+ * @returns {{ windHeading: number, windClock: number, p1: number, p2: number, p3: number }}
+ */
+export function createStormWindState(seed = 1) {
+  let s = ((Number.isFinite(seed) ? (seed | 0) : 1) ^ 0x9E3779B9) | 0;
+  const next = () => {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const tau = Math.PI * 2;
+  return {
+    windHeading: (next() * 2 - 1) * 0.4,
+    windClock: 0,
+    p1: next() * tau,
+    p2: next() * tau,
+    p3: next() * tau,
+  };
+}
+
+/**
+ * Advance the blizzard wind heading via a bounded smooth random walk driven by
+ * three incommensurate sinusoids (`|rate| <= 0.195 rad/s`), clamping
+ * `windHeading` to `[-SNOW_HEADING_MAX, SNOW_HEADING_MAX]`.
+ * Mutates `state` in place (zero allocations).
+ *
+ * @param {{ windHeading: number, windClock: number, p1: number, p2: number, p3: number }} state
+ * @param {number} dt Frame delta in seconds
+ * @returns {{ windHeading: number, windClock: number, p1: number, p2: number, p3: number }}
+ */
+export function stepStormWindHeading(state, dt) {
+  const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  if (!Number.isFinite(state.windHeading)) state.windHeading = 0;
+  if (!Number.isFinite(state.windClock)) state.windClock = 0;
+  const p1 = Number.isFinite(state.p1) ? state.p1 : 0;
+  const p2 = Number.isFinite(state.p2) ? state.p2 : 0;
+  const p3 = Number.isFinite(state.p3) ? state.p3 : 0;
+
+  if (step > 0) {
+    const t = state.windClock;
+    const rate =
+      0.10 * Math.sin(0.021 * t + p1) +
+      0.06 * Math.sin(0.053 * t + p2) +
+      0.035 * Math.sin(0.117 * t + p3);
+    state.windHeading = clampFinite(
+      state.windHeading + rate * step,
+      -SNOW_HEADING_MAX,
+      SNOW_HEADING_MAX,
+      0,
+    );
+    state.windClock = t + step;
+  } else {
+    state.windHeading = clampFinite(state.windHeading, -SNOW_HEADING_MAX, SNOW_HEADING_MAX, 0);
+  }
+
+  return state;
+}
+
+/**
+ * Rotate horizontal plate-frame wind components `(vx, vy)` around the plate up
+ * axis (`+Z`, world `+Y`), where `+X` is lateral across the keyboard and `+Y`
+ * is depth toward the horizon (world `-Z`).
+ *
+ * Reuses `out` when provided for zero hot-path allocations.
+ *
+ * @param {number} vx       Plate-frame lateral wind component (`+X`)
+ * @param {number} vy       Plate-frame depth wind component (`+Y`)
+ * @param {number} heading  Rotation angle around plate `+Z` in radians
+ * @param {{ x: number, y: number }|null} [out] Optional pre-allocated destination object
+ * @returns {{ x: number, y: number }}
+ */
+export function rotateWindHeading(vx, vy, heading, out = null) {
+  const dst = out || { x: 0, y: 0 };
+  const x = Number.isFinite(vx) ? vx : 0;
+  const y = Number.isFinite(vy) ? vy : 0;
+  const h = Number.isFinite(heading) ? heading : 0;
+  if (h === 0) {
+    dst.x = x;
+    dst.y = y;
+    return dst;
+  }
+  const c = Math.cos(h);
+  const s = Math.sin(h);
+  dst.x = x * c - y * s;
+  dst.y = x * s + y * c;
+  return dst;
+}
 
 /**
  * Pure plate-frame blizzard snowflake stream velocity helper.
