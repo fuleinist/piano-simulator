@@ -54,10 +54,10 @@ const WET_GRID_H = 32;
  * horizontally to the piano keyboard (+X).
  */
 export const GENTLE_WAVES = Object.freeze([
-  { dir: [0.00, -1.000], freq: 0.150, speed: 1.05, amp: 2.35, orbital: 0.42, swell: 0.46, steep: 0.40, weight: 0.36, fadeNear: 95, fadeFar: 310 },
-  { dir: [0.08, -0.997], freq: 0.240, speed: 1.34, amp: 1.18, orbital: 0.34, swell: 0.40, steep: 0.34, weight: 0.26, fadeNear: 78, fadeFar: 245 },
-  { dir: [-0.11, -0.994], freq: 0.420, speed: 1.85, amp: 0.56, orbital: 0.26, swell: 0.32, steep: 0.28, weight: 0.21, fadeNear: 58, fadeFar: 185 },
-  { dir: [0.15, -0.989], freq: 0.720, speed: 2.59, amp: 0.26, orbital: 0.18, swell: 0.24, steep: 0.22, weight: 0.17, fadeNear: 45, fadeFar: 135 },
+  { dir: [0.00, -1.000], freq: 0.150, speed: 2.10, amp: 2.35, orbital: 0.42, swell: 0.46, steep: 0.40, weight: 0.36, fadeNear: 95, fadeFar: 310 },
+  { dir: [0.08, -0.997], freq: 0.240, speed: 2.68, amp: 1.18, orbital: 0.34, swell: 0.40, steep: 0.34, weight: 0.26, fadeNear: 78, fadeFar: 245 },
+  { dir: [-0.11, -0.994], freq: 0.420, speed: 3.70, amp: 0.56, orbital: 0.26, swell: 0.32, steep: 0.28, weight: 0.21, fadeNear: 58, fadeFar: 185 },
+  { dir: [0.15, -0.989], freq: 0.720, speed: 5.18, amp: 0.26, orbital: 0.18, swell: 0.24, steep: 0.22, weight: 0.17, fadeNear: 45, fadeFar: 135 },
 ]);
 
 /** Resting shoreline Y position in plate space (aligned parallel to the keyboard, in front of keys in top view). */
@@ -146,9 +146,9 @@ function evalShoreSigned(pXY, t) {
   let run = swashPulse(t, along, BEACH_SWASH_PULSES[0]);
   run = run.add(swashPulse(t, along, BEACH_SWASH_PULSES[1]));
   run = run.add(swashPulse(t, along, BEACH_SWASH_PULSES[2]));
-  const tide = sin(t.mul(0.33)).mul(0.90);
-  const lapping = sin(t.mul(2.4).add(along.mul(0.35))).mul(0.55)
-    .add(sin(t.mul(3.7).sub(along.mul(0.22))).mul(0.26));
+  const tide = sin(t.mul(0.66)).mul(1.80);
+  const lapping = sin(t.mul(4.8).add(along.mul(0.35))).mul(0.55)
+    .add(sin(t.mul(7.4).sub(along.mul(0.22))).mul(0.26));
   const restDist = across.sub(SHORE_Y_OFFSET).add(bayCurve);
   const waterDist = restDist.add(run).add(tide).add(lapping);
   return { restDist, waterDist, along, run };
@@ -239,7 +239,7 @@ function buildBeachVertex(ctx, u, waveCount, vNormal, vCoastData, vViewDepth, be
   const shoal = mix(float(1.58), float(0.14), smoothstep(0.0, 38.0, openDepth));
   // Shallow shorebreak curl boost right before the wave spills onto the swash.
   const breakZone = smoothstep(1.2, 5.5, openDepth).mul(float(1.0).sub(smoothstep(8.0, 22.0, openDepth)));
-  const setEnv = sin(pos.y.negate().mul(0.034).sub(t.mul(0.30))).mul(0.28).add(0.86);
+  const setEnv = sin(pos.y.negate().mul(0.034).sub(t.mul(0.60))).mul(0.28).add(0.86);
 
   const inland = max(shore.restDist.negate(), 0.0);
   const sandRise = smoothstep(0.0, 38.0, inland).mul(1.55).mul(farFlat);
@@ -247,8 +247,8 @@ function buildBeachVertex(ctx, u, waveCount, vNormal, vCoastData, vViewDepth, be
     .mul(smoothstep(2.0, 18.0, inland)).mul(farFlat);
   const beachH = sandRise.add(sandUndulate);
 
-  const wA = pos.x.mul(0.048).add(pos.y.mul(0.036)).add(t.mul(0.14));
-  const wB = pos.x.mul(0.031).sub(pos.y.mul(0.052)).sub(t.mul(0.11));
+  const wA = pos.x.mul(0.048).add(pos.y.mul(0.036)).add(t.mul(0.28));
+  const wB = pos.x.mul(0.031).sub(pos.y.mul(0.052)).sub(t.mul(0.22));
   const phaseWarp = sin(wA).mul(0.95).add(cos(wB).mul(0.65));
 
   const dxOrb = float(0.0).toVar();
@@ -337,19 +337,19 @@ function buildBeachFragment(
   const openDepth = max(waterDist, 0.0);
   const inland = max(restDist.negate(), 0.0);
 
-  const chopWarp = vec2(sin(py.mul(0.07).add(t.mul(0.43))).mul(0.55), cos(px.mul(0.06).add(t.mul(0.31))).mul(0.48));
-  const chop = ctx.fbm(ROT.mul(vec2(px.mul(0.66), py.mul(0.72).add(t.mul(0.58))).add(chopWarp)));
+  const chopWarp = vec2(sin(py.mul(0.07).add(t.mul(0.86))).mul(0.55), cos(px.mul(0.06).add(t.mul(0.62))).mul(0.48));
+  const chop = ctx.fbm(ROT.mul(vec2(px.mul(0.66), py.mul(0.72).add(t.mul(1.16))).add(chopWarp)));
 
   // Sample stateful 2D wetness & foam-residue simulation map over the swash band.
   const wetU = clamp(shore.along.add(90.0).div(180.0), 0.004, 0.996);
-  const wetV = clamp(restDist.add(18.0).div(24.0), 0.004, 0.996);
+  const wetV = clamp(restDist.add(32.0).div(40.0), 0.004, 0.996);
   const wetSample = wetTexNode ? texture(wetTexNode, vec2(wetU, wetV)).rgb : vec3(0.0, 0.0, 0.0);
   const simWetness = wetSample.r;
   const simResidue = wetSample.g;
   const simFilm = wetSample.b;
 
-  const wA = px.mul(0.048).add(py.mul(0.036)).add(t.mul(0.14));
-  const wB = px.mul(0.031).sub(py.mul(0.052)).sub(t.mul(0.11));
+  const wA = px.mul(0.048).add(py.mul(0.036)).add(t.mul(0.28));
+  const wB = px.mul(0.031).sub(py.mul(0.052)).sub(t.mul(0.22));
   const phaseWarp = sin(wA).mul(0.95).add(cos(wB).mul(0.65));
   let crestAcc = float(0.0);
   let leadAcc = float(0.0);

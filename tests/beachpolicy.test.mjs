@@ -21,10 +21,10 @@ test('src/beachpolicy.js is pure (no Three.js or DOM imports)', () => {
 test('beachCloudTierConfig steps down across tiers and swash run-up stays bounded', () => {
   assert.ok(beachCloudTierConfig(0).width > beachCloudTierConfig(2).width);
   assert.equal(BEACH_CLOUD_DEFAULTS.form, 'cumulus');
-  assert.ok(BEACH_SWASH_RUN_PEAK > 8 && BEACH_SWASH_RUN_PEAK < 15);
+  assert.ok(BEACH_SWASH_RUN_PEAK > 18 && BEACH_SWASH_RUN_PEAK < 26);
   for (let i = 0; i < 60; i++) {
     const r = evaluateSwashRunUp(i * 0.4, (i - 30) * 2.5);
-    assert.ok(Number.isFinite(r) && r > -3 && r < BEACH_SWASH_RUN_PEAK + 3);
+    assert.ok(Number.isFinite(r) && r > -4 && r < BEACH_SWASH_RUN_PEAK + 4);
   }
 });
 
@@ -54,7 +54,7 @@ test('stepBeachWetnessField saturates washed sand and drains smoothly over time'
     stepBeachWetnessField(wet, res, rgba, w, h, 0.1, i * 0.1);
   }
   const wetBandIdx = 8 * w + 8; // mid-swash sand
-  const dryInlandIdx = 0 * w + 8; // far inland sand (restDist = -18)
+  const dryInlandIdx = 0 * w + 8; // far inland sand (restDist = -32)
   assert.ok(wet[wetBandIdx] > 0.2, `swash zone sand saturates (got ${wet[wetBandIdx]})`);
   assert.ok(wet[dryInlandIdx] < 0.05, `far inland sand remains dry (got ${wet[dryInlandIdx]})`);
 });

@@ -8,7 +8,7 @@ export const BEACH_CLOUD_DEFAULTS = Object.freeze({
   preset: 'day',
   coverage: 0.36,
   density: 0.72,
-  wind: 0.28,
+  wind: 0.56,
   turbulence: 0.24,
   sunElevation: 28.0,
   sunAzimuth: 155.0,
@@ -24,9 +24,9 @@ const BEACH_CLOUD_TIERS = Object.freeze([
 
 /** Swash pulse parameters shared between GPU shoreline and CPU stateful wetness simulation. */
 export const BEACH_SWASH_PULSES = Object.freeze([
-  Object.freeze({ period: 6.4, phase: 0.00, amp: 5.6 }),
-  Object.freeze({ period: 9.7, phase: 0.32, amp: 3.4 }),
-  Object.freeze({ period: 13.3, phase: 0.67, amp: 2.0 }),
+  Object.freeze({ period: 3.2, phase: 0.00, amp: 11.2 }),
+  Object.freeze({ period: 4.85, phase: 0.32, amp: 6.8 }),
+  Object.freeze({ period: 6.65, phase: 0.67, amp: 4.0 }),
 ]);
 
 export const BEACH_SWASH_SWEEP = 0.004;
@@ -59,8 +59,8 @@ export function evaluateSwashRunUp(t, along) {
     const drain = smoothstepCPU(0.62, 0.26, u);
     run += uprush * drain * p.amp;
   }
-  const tide = Math.sin(t * 0.33) * 0.90;
-  const lapping = Math.sin(t * 2.4 + along * 0.35) * 0.55 + Math.sin(t * 3.7 - along * 0.22) * 0.26;
+  const tide = Math.sin(t * 0.66) * 1.80;
+  const lapping = Math.sin(t * 4.8 + along * 0.35) * 0.55 + Math.sin(t * 7.4 - along * 0.22) * 0.26;
   return run + tide + lapping;
 }
 
@@ -73,11 +73,11 @@ export function stepBeachMotion(state, dt, input = null) {
   const energy = clampFinite(input && input.energy, 0, 1, 0);
 
   state.clock = (Number.isFinite(state.clock) ? state.clock : 0) + step;
-  const swellSet = 0.86 + 0.24 * Math.sin(state.clock * 0.24 + 0.5) + 0.22 * energy;
+  const swellSet = 0.86 + 0.24 * Math.sin(state.clock * 0.48 + 0.5) + 0.22 * energy;
   const clampedSet = clampFinite(swellSet, 0.65, 1.45, 1.0);
 
-  state.causticPhase = (Number.isFinite(state.causticPhase) ? state.causticPhase : 0) + step * (1.0 + 0.25 * energy);
-  state.foamFlowPhase = (Number.isFinite(state.foamFlowPhase) ? state.foamFlowPhase : 0) + step * (0.42 + 0.20 * clampedSet);
+  state.causticPhase = (Number.isFinite(state.causticPhase) ? state.causticPhase : 0) + step * (2.0 + 0.50 * energy);
+  state.foamFlowPhase = (Number.isFinite(state.foamFlowPhase) ? state.foamFlowPhase : 0) + step * (0.84 + 0.40 * clampedSet);
   state.swellSet = clampedSet;
   return state;
 }
@@ -85,11 +85,11 @@ export function stepBeachMotion(state, dt, input = null) {
 /**
  * Zero-allocation stateful 2D coastal wetness & foam-residue simulation over
  * `width` along-shore samples (`along in [-90, +90]`) by `height` cross-shore
- * samples (`restDist in [-18, +6]`, where `< 0` is inland sand and `> 0` is sea).
+ * samples (`restDist in [-32, +8]`, where `< 0` is inland sand and `> 0` is sea).
  *
  * Writes RGBA bytes into `rgbaOut`:
  *   - R: persistent sand saturation (`wetness`) that spikes to 1 when washed
- *        and drains/evaporates slowly over ~9 seconds.
+ *        and drains/evaporates slowly over ~5.5 seconds.
  *   - G: lingering lacy foam residue left behind as the swash recedes.
  *   - B: thin mirror water film right behind the retreating waterline.
  */
@@ -100,13 +100,13 @@ export function stepBeachWetnessField(wetBuf, residueBuf, rgbaOut, width, height
 
   const step = clampFinite(dt, 0, 0.1, 1 / 60);
   const t = Number.isFinite(swashTime) ? swashTime : 0;
-  const wetDrain = Math.exp(-step / 9.5);
-  const resDrain = Math.exp(-step / 3.8);
+  const wetDrain = Math.exp(-step / 5.5);
+  const resDrain = Math.exp(-step / 2.2);
 
   const alongMin = -90;
   const alongSpan = 180;
-  const distMin = -18;
-  const distSpan = 24;
+  const distMin = -32;
+  const distSpan = 40;
 
   for (let x = 0; x < w; x++) {
     const along = alongMin + (x / Math.max(1, w - 1)) * alongSpan;
