@@ -16,7 +16,7 @@ import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
 import { createHandSkinMaterial } from './handmaterial.js';
 import {
-  SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, chooseFingers,
+  SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, fingerTipInto, chooseFingers,
 } from './handrig.js';
 import {
   travelLead, easeInOut, blendPose,
@@ -495,6 +495,7 @@ export class RiggedHand {
       new Float32Array(3),
       new Float32Array(3),
     ];
+    this._sympTipBuf = new Float32Array(3);
     this._sympTipVec = new THREE.Vector3();
     this._sympApplied = new Float32Array(5);
     this._poseAbduction = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
@@ -1155,7 +1156,7 @@ export class RiggedHand {
   }
 
   _worldTip(finger, curls, abduction, outVec) {
-    const tip = fingerTip(this.rig, finger, curls, abduction, 0);
+    const tip = fingerTipInto(this.rig, finger, curls, abduction, 0, this._sympTipBuf);
     return outVec.set(tip[0], tip[1], tip[2]).applyQuaternion(this._extraQuat).add(this.pos);
   }
 
