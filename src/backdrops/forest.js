@@ -61,8 +61,8 @@ export const STORM_CROSSWIND = 11.5;
 export const STREAK_LENGTH_MAX = 4.6;
 /** Uniform pine tree scale factor (+200% larger = 3x base height and crown radius). */
 export const TREE_SCALE = 3.0;
-/** Extra downward shift in plate Z so forest floor & trees sit 100% further below the piano. */
-export const FOREST_GROUND_OFFSET_Z = PLATE_Y;
+/** Extra downward shift in plate Z so forest floor & trees sit 200% further down (world Y = -186). */
+export const FOREST_GROUND_OFFSET_Z = PLATE_Y * 5;
 /** Half-width of the cleared central corridor beneath the piano (+100% wider clearance). */
 export const FOREST_CORRIDOR_HALF_W = 60;
 /** Scrolling forest wrap depth along plate Y, from behind the camera to the horizon. */
@@ -372,7 +372,7 @@ function buildGroundVertex(_ctx, u, vNormal, vData) {
 
   const worldBase = vec3(pos.x, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
+  const horizonFlat = float(1.0).sub(smoothstep(240.0, 520.0, camDist));
 
   const eps = 0.6;
   const hc = evalSnowGroundHeight(pos.x, pos.y, t).mul(horizonFlat);
@@ -398,7 +398,7 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
   const t = u.uTime;
   const fogLin = vec3(...hexToSceneLinear(BACKDROPS.forest.fog));
 
-  const nearDetail = float(1.0).sub(smoothstep(28.0, 165.0, viewDist));
+  const nearDetail = float(1.0).sub(smoothstep(140.0, 420.0, viewDist));
   const V = normalize(cameraPosition.sub(positionWorld));
   // Scroll snow micro-texture backward in lockstep with the forest fly-through.
   const scrollZ = positionWorld.z.sub(t.mul(FLY_SPEED));
@@ -442,7 +442,7 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
     .toVar();
 
   const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(sunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 96.0, 380.0, sunAlign, vec3(1.0, 0.84, 0.72), 0.88));
+  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 190.0, 560.0, sunAlign, vec3(1.0, 0.84, 0.72), 0.88));
   return ctx.finish(col);
 }
 
@@ -481,7 +481,7 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData, forestU = nul
   // Anchor tree trunk onto the lowered scrolling snowy ground heightfield.
   const worldBase = vec3(wx, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), wy.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
+  const horizonFlat = float(1.0).sub(smoothstep(240.0, 520.0, camDist));
   const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
 
   // Hierarchical wind physics:
@@ -590,8 +590,8 @@ function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 
 
   // Aerial perspective dissolving distant trees seamlessly into the winter horizon mist.
   const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(sunDir.xz)), 0.0);
-  const nearFog = isFar ? 75.0 : 96.0;
-  const farFog = isFar ? 360.0 : 390.0;
+  const nearFog = isFar ? 165.0 : 190.0;
+  const farFog = isFar ? 520.0 : 560.0;
   const maxHaze = isFar ? 0.92 : 0.86;
   col.assign(aerialPerspective(col, fogLin, fogDepth, V.y, nearFog, farFog, sunAlign, vec3(1.0, 0.84, 0.74), maxHaze));
   return ctx.finish(col);
@@ -724,7 +724,7 @@ function createForestMistMaterial(u, forestU) {
 
     const worldBase = vec3(wx, float(PLATE_Y + FOREST_GROUND_OFFSET_Z), wy.negate());
     const camDist = length(worldBase.sub(cameraPosition));
-    const horizonFlat = float(1.0).sub(smoothstep(140.0, 380.0, camDist));
+    const horizonFlat = float(1.0).sub(smoothstep(240.0, 520.0, camDist));
     const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
     const wz = groundZ.add(float(FOREST_GROUND_OFFSET_Z)).add(aPos.z);
 
