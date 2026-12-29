@@ -452,3 +452,115 @@ export function wristRotationCompensation(solvedOffsets, rotatedOffsets) {
   if (count === 0) return [0, 0, 0];
   return [dx / count, dy / count, dz / count];
 }
+
+/**
+ * Anatomical inter-finger sympathetic coupling matrix (juncturae tendinum /
+ * shared flexor-extensor enslavement). Row `i` gives the influence of neighbor
+ * finger `j` on idle finger `i` (indices 0..4 correspond to fingers 1..5).
+ */
+export const SYMPATHETIC_COUPLING_MATRIX = Object.freeze([
+  Object.freeze([0.00, 0.04, 0.00, 0.00, 0.00]), // 1: thumb (nearly independent)
+  Object.freeze([0.04, 0.00, 0.12, 0.02, 0.00]), // 2: index
+  Object.freeze([0.00, 0.12, 0.00, 0.24, 0.04]), // 3: middle
+  Object.freeze([0.00, 0.02, 0.24, 0.00, 0.20]), // 4: ring (strongest coupling)
+  Object.freeze([0.00, 0.00, 0.04, 0.20, 0.00]), // 5: pinky
+]);
+
+/** Maximum downward sympathetic curl offset (rad) before world-space clearance clamping. */
+export const SYMPATHETIC_MAX_DOWN_RAD = 0.075;
+
+/** Maximum upward sympathetic pre-lift offset (rad) when a neighbor cocks up. */
+export const SYMPATHETIC_MAX_UP_RAD = 0.065;
+
+/** Minimum positive clearance (world units, ~0.94 mm) an idle tip must keep above keyTopAtX. */
+export const SYMPATHETIC_MIN_CLEARANCE = 0.04;
+
+/** Maximum downward tip drop (world units, ~1.9 mm) allowed from sympathetic coupling. */
+export const SYMPATHETIC_MAX_DROP_UNITS = 0.08;
+
+/** Per-phalanx distribution weights `[MCP, PIP, DIP]` for sympathetic curl offsets. */
+export const SYMPATHETIC_PHALANX_WEIGHTS = Object.freeze([1.0, 0.65, 0.25]);
+
+/**
+ * Compute anatomical sympathetic curl offsets (radians) for idle fingers based
+ * on neighboring fingers' strike depth (`weights`) and anticipatory pre-lift
+ * (`preLifts`). Active or sustaining fingers (`activeMask[i] !== 0`) always
+ * receive `0` so struck and pinned key contacts are never disturbed.
+ *
+ * Writes into optional caller-owned `outCoupling` (length 5) for zero hot-path
+ * allocations.
+ *
+ * @param {ArrayLike<number>} weights per-finger strike weights in `[0, 1]` (length 5)
+ * @param {ArrayLike<number>} preLifts per-finger pre-lift amounts in `[0, 1]` (length 5)
+ * @param {ArrayLike<number|boolean>} activeMask truthy for active/sustaining fingers (length 5)
+ * @param {number[]|Float32Array} [outCoupling] optional 5-element output buffer
+ * @returns {number[]|Float32Array} per-finger sympathetic curl offsets in radians
+ */
+export function sympatheticFingerCoupling(
+  weights,
+  preLifts,
+  activeMask,
+  outCoupling = [0, 0, 0, 0, 0],
+) {
+  for (let i = 0; i < 5; i++) {
+    if (activeMask && activeMask[i]) {
+      outCoupling[i] = 0;
+      continue;
+    }
+    const row = SYMPATHETIC_COUPLING_MATRIX[i];
+    let down = 0;
+    let up = 0;
+    for (let j = 0; j < 5; j++) {
+      if (j === i) continue;
+      const k = row[j];
+      if (k <= 0) continue;
+      const w = weights ? clamp(Number(weights[j]) || 0, 0, 1) : 0;
+      const p = preLifts ? clamp(Number(preLifts[j]) || 0, 0, 1) : 0;
+      down += k * w;
+      up += k * p;
+    }
+    const raw = down * 0.26 - up * 0.22;
+    outCoupling[i] = clamp(raw, -SYMPATHETIC_MAX_UP_RAD, SYMPATHETIC_MAX_DOWN_RAD) || 0;
+  }
+  return outCoupling;
+}
+
+/**
+ * Clamp a downward sympathetic curl offset (`symp > 0`) in world units so an
+ * idle fingertip never drops below `surfaceY + minClearance` and never drops
+ * more than `maxDrop` world units below its solved rest pose.
+ *
+ * Upward sympathetic pre-lift (`symp <= 0`) increases clearance and is returned
+ * unchanged. Pure and allocation-free.
+ *
+ * @param {number} symp raw sympathetic curl offset in radians
+ * @param {number} restTipY idle fingertip world Y at rest curls
+ * @param {number} candTipY idle fingertip world Y at `rest + symp * weights`
+ * @param {number} surfaceY key surface Y under the tip (`keyTopAtX`)
+ * @param {number} [minClearance] minimum positive margin above `surfaceY`
+ * @param {number} [maxDrop] maximum allowed downward tip drop in world units
+ * @returns {number} clearance-safe sympathetic curl offset in radians
+ */
+export function clampSympatheticByClearance(
+  symp,
+  restTipY,
+  candTipY,
+  surfaceY,
+  minClearance = SYMPATHETIC_MIN_CLEARANCE,
+  maxDrop = SYMPATHETIC_MAX_DROP_UNITS,
+) {
+  if (!Number.isFinite(symp)) return 0;
+  if (symp <= 0) return symp;
+  if (!Number.isFinite(restTipY) || !Number.isFinite(candTipY) || !Number.isFinite(surfaceY)) {
+    return 0;
+  }
+  const floorY = surfaceY + Math.max(0, minClearance);
+  const clearance = restTipY - floorY;
+  if (clearance <= 0) return 0;
+  const drop = restTipY - candTipY;
+  if (drop <= 0) return symp;
+  const allowedDrop = Math.min(clearance, Math.max(0, maxDrop));
+  if (allowedDrop <= 0) return 0;
+  if (drop <= allowedDrop) return symp;
+  return symp * (allowedDrop / drop);
+}

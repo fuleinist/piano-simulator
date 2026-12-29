@@ -274,11 +274,40 @@ export function applyCalibration(rig, v) {
 }
 
 // --- finger kinematics ----------------------------------------------------
+const _axisScratch = [0, 0, 0];
+
+/**
+ * Write the flexion axis of one finger in model space into caller-owned `out`.
+ * Shared between `flexionAxis` and `fingerTipInto` so both paths stay locked together.
+ */
+function flexionAxisInto(rig, finger, out) {
+  const chain = CHAINS[finger];
+  const cmc = rig.worldPos.get(chain[0]);
+  const tipBind = rig.worldPos.get(chain[chain.length - 1]);
+  const nrm = rig.normal;
+  const nx = nrm[0], ny = nrm[1], nz = nrm[2];
+
+  let dx = tipBind[0] - cmc[0];
+  let dy = tipBind[1] - cmc[1];
+  let dz = tipBind[2] - cmc[2];
+  const dLen = Math.hypot(dx, dy, dz);
+  if (!(dLen > 1e-9)) throw new Error('zero-length vector');
+  dx /= dLen; dy /= dLen; dz /= dLen;
+
+  const ax = dy * nz - dz * ny;
+  const ay = dz * nx - dx * nz;
+  const az = dx * ny - dy * nx;
+  const aLen = Math.hypot(ax, ay, az);
+  if (!(aLen > 1e-9)) throw new Error('zero-length vector');
+  out[0] = ax / aLen;
+  out[1] = ay / aLen;
+  out[2] = az / aLen;
+  return out;
+}
+
 /** Flexion axis of one finger, in model space, from its bind geometry. */
 export function flexionAxis(rig, finger) {
-  const chain = CHAINS[finger];
-  const dir = normalize(sub(rig.worldPos.get(chain[chain.length - 1]), rig.worldPos.get(chain[0])));
-  return normalize(cross(dir, rig.normal));
+  return flexionAxisInto(rig, finger, [0, 0, 0]);
 }
 
 /**
@@ -317,6 +346,109 @@ export function fingerTip(rig, finger, curls, abduction = 0, roll = 0) {
   }
   const offset = sub(tip, rig.worldPos.get('wrist'));
   return rollOffset(scale(matApply(rig.rotation, offset), SCALE), rig.rollSign * roll);
+}
+
+/**
+ * Zero-allocation variant of `fingerTip` that writes the scene-space fingertip
+ * offset relative to the wrist bone directly into caller-owned `out` (length >= 3).
+ *
+ * @param {object} rig rig returned by `buildRig`
+ * @param {number} finger finger number `1..5`
+ * @param {ArrayLike<number>} curls joint angles `[MCP, PIP, DIP]` (or `[CMC, IP]` for thumb)
+ * @param {number} [abduction] abduction angle in radians
+ * @param {number} [roll] palm roll angle in radians
+ * @param {number[]|Float32Array|Float64Array} [out] caller-owned 3-element output buffer
+ * @returns {number[]|Float32Array|Float64Array} `out`
+ */
+export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out = [0, 0, 0]) {
+  const chain = CHAINS[finger];
+  const cmc = rig.worldPos.get(chain[0]);
+  const mcp = rig.worldPos.get(chain[1]);
+  const nrm = rig.normal;
+  const nx = nrm[0], ny = nrm[1], nz = nrm[2];
+
+  flexionAxisInto(rig, finger, _axisScratch);
+  const ax = _axisScratch[0];
+  const ay = _axisScratch[1];
+  const az = _axisScratch[2];
+
+  const hasAbd = abduction !== 0;
+  let abx = 0, aby = 0, abz = 0, abw = 1;
+  if (hasAbd) {
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-9)) throw new Error('zero-length vector');
+    const half = abduction * 0.5;
+    const s = Math.sin(half) / nLen;
+    abx = nx * s; aby = ny * s; abz = nz * s; abw = Math.cos(half);
+  }
+
+  let tx, ty, tz;
+  if (hasAbd && !fansAtKnuckle(finger)) {
+    const vx = mcp[0] - cmc[0];
+    const vy = mcp[1] - cmc[1];
+    const vz = mcp[2] - cmc[2];
+    const cx = aby * vz - abz * vy + abw * vx;
+    const cy = abz * vx - abx * vz + abw * vy;
+    const cz = abx * vy - aby * vx + abw * vz;
+    tx = cmc[0] + vx + 2 * (aby * cz - abz * cy);
+    ty = cmc[1] + vy + 2 * (abz * cx - abx * cz);
+    tz = cmc[2] + vz + 2 * (abx * cy - aby * cx);
+  } else {
+    tx = mcp[0];
+    ty = mcp[1];
+    tz = mcp[2];
+  }
+
+  const segs = rig.segments[finger];
+  let total = 0;
+  for (let i = 0; i < segs.length; i++) {
+    total += curls[i] ?? 0;
+    const half = total * 0.5;
+    const s = Math.sin(half);
+    const fx = ax * s, fy = ay * s, fz = az * s, fw = Math.cos(half);
+
+    const seg = segs[i];
+    const svx = seg[0], svy = seg[1], svz = seg[2];
+    const c1x = fy * svz - fz * svy + fw * svx;
+    const c1y = fz * svx - fx * svz + fw * svy;
+    const c1z = fx * svy - fy * svx + fw * svz;
+    let rx = svx + 2 * (fy * c1z - fz * c1y);
+    let ry = svy + 2 * (fz * c1x - fx * c1z);
+    let rz = svz + 2 * (fx * c1y - fy * c1x);
+
+    if (hasAbd) {
+      const c2x = aby * rz - abz * ry + abw * rx;
+      const c2y = abz * rx - abx * rz + abw * ry;
+      const c2z = abx * ry - aby * rx + abw * rz;
+      rx += 2 * (aby * c2z - abz * c2y);
+      ry += 2 * (abz * c2x - abx * c2z);
+      rz += 2 * (abx * c2y - aby * c2x);
+    }
+    tx += rx; ty += ry; tz += rz;
+  }
+
+  const wrist = rig.worldPos.get('wrist');
+  const ox = tx - wrist[0];
+  const oy = ty - wrist[1];
+  const oz = tz - wrist[2];
+  const m = rig.rotation;
+  let sx = (m[0] * ox + m[1] * oy + m[2] * oz) * SCALE;
+  let sy = (m[3] * ox + m[4] * oy + m[5] * oz) * SCALE;
+  const sz = (m[6] * ox + m[7] * oy + m[8] * oz) * SCALE;
+
+  const angle = rig.rollSign * roll;
+  if (angle) {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const nsx = sx * c - sy * s;
+    sy = sx * s + sy * c;
+    sx = nsx;
+  }
+
+  out[0] = sx;
+  out[1] = sy;
+  out[2] = sz;
+  return out;
 }
 
 /**
