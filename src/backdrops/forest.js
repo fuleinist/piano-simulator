@@ -1,36 +1,43 @@
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { DataTexture, LinearFilter, MeshBasicNodeMaterial, NoColorSpace, RGBAFormat, UnsignedByteType } from 'three/webgpu';
 import {
-  Fn, attribute, cameraPosition, clamp, cos, dot, exp, float, floor, fract,
-  fwidth, length, max, mix, mod, negate, normalize, positionLocal,
-  positionView, positionWorld, pow, screenCoordinate, sin, smoothstep, uniform,
-  uv, varying, vec2, vec3, vec4,
+  Fn, atan, attribute, cameraPosition, clamp, cos, dot, exp, float, floor,
+  fract, fwidth, length, max, mix, mod, negate, normalize, positionLocal,
+  positionView, positionWorld, pow, screenCoordinate, sin, smoothstep, texture,
+  uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
-  ROT, aerialPerspective, atmosphereScattering, createContext, hash12,
-  toSRGB, toneFit,
+  ROT, aerialPerspective, atmosphereScattering, createContext, fromSRGB,
+  hash12, invToneFit, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
   World, billboardBasisPlate, createSkyDomeMesh, createSunDiscMesh,
   hexToSceneLinear, measureBuilders,
 } from './base.js';
+import { createCloudRenderer as defaultCreateCloudRenderer } from '../cloudlab/index.mjs';
+import { cloudLabSimParams, stepCloudLabMotion } from '../cloudlabpolicy.js';
+import {
+  FOREST_CLOUD_DEFAULTS,
+  forestCloudTierConfig,
+  stepForestMotion,
+} from '../forestpolicy.js';
 
 // 3D snowing pine forest fly-through built inside the plate's own frame
 // (+X across the keyboard, +Y toward the horizon = world -Z, +Z up = world +Y).
-// Inspired by a magical winter twilight sleigh flight over snow-laden evergreens:
-//   - Pastel twilight/dawn sky dome (dusky indigo zenith into lavender-rose and
-//     warm glowing peach-gold winter clouds) with a veiled horizon glow disc.
-//   - Scrolling 3D undulating snowy forest floor anchored to the same flight
-//     speed as the trees.
-//   - Two instanced layers of true procedural 3D multi-tier sculpted pine/spruce
-//     trees (scalloped drooping snow-laden bough whorls + cool frosted-blue
-//     undersides + trunks) moving continuously backward along plate -Y (world +Z)
-//     so the piano feels like it is flying forward over the forest canopy.
-//   - Flight-coupled 3D snow-storm layer: low-frequency gust surges (0.15–0.3 Hz)
-//     modulate snow speed, lateral crosswind, flake size, opacity, and view-space
-//     velocity-aligned streak length driven by the flight vector uniform.
-//     Pure ambient clock (zero MIDI reactivity).
+// Upgraded with:
+//   - Shared Cloud Lab volumetric winter twilight sky dome with seamless
+//     analytic pastel twilight cloud fallback.
+//   - Gust-coupled hierarchical wind physics: pine trunks bend smoothly into
+//     headwind + crosswind surges (hNorm^2) while outer snow-laden bough tips
+//     flutter at higher frequency driven by monotonic C¹ phases.
+//   - Richer conifer shading: glacial-cyan snow subsurface translucency,
+//     inner-bough canopy AO, plus scrolling dappled canopy shadows and
+//     wind-sculpted sastrugi snow ripples on the undulating forest floor.
+//   - Drifting volumetric valley mist & gust-driven ground spindrift sheets
+//     gliding through the pine corridor.
+//   - Flight-coupled 3D snow-storm layer with curl-like 3D turbulent eddies,
+//     view-space velocity-aligned streaks, and soft near-lens bokeh flakes.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
@@ -75,11 +82,11 @@ export function evaluateGustEnvelope(timeS, flightFactor = 1.0) {
   return Math.max(0, Math.min(1, burst * Math.min(1.35, f)));
 }
 
-/** Adaptive quality tiers: scale ground grid, tree geometry detail, tree count, and snow particles. */
+/** Adaptive quality tiers: scale ground grid, tree geometry detail, tree/mist counts, and snow particles. */
 const FOREST_TIERS = Object.freeze([
-  { groundSegs: 96, nearCount: 360, nearTiers: 4, nearRadial: 8, farCount: 300, snowCount: 1024 },
-  { groundSegs: 68, nearCount: 240, nearTiers: 3, nearRadial: 8, farCount: 200, snowCount: 768 },
-  { groundSegs: 44, nearCount: 140, nearTiers: 3, nearRadial: 6, farCount: 100, snowCount: 512 },
+  { groundSegs: 96, nearCount: 360, nearTiers: 4, nearRadial: 8, farCount: 300, mistCount: 18, snowCount: 1024 },
+  { groundSegs: 68, nearCount: 240, nearTiers: 3, nearRadial: 8, farCount: 200, mistCount: 14, snowCount: 768 },
+  { groundSegs: 44, nearCount: 140, nearTiers: 3, nearRadial: 6, farCount: 100, mistCount: 10, snowCount: 512 },
 ]);
 
 function makeRng(seed) {
@@ -88,6 +95,16 @@ function makeRng(seed) {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
     return s / 4294967296;
   };
+}
+
+function createCloudPlaceholderTexture() {
+  const tex = new DataTexture(new Uint8Array([198, 178, 212, 255]), 1, 1, RGBAFormat, UnsignedByteType);
+  tex.colorSpace = NoColorSpace;
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** Graded snowy forest floor mesh dense near the piano and reaching `±halfExtent`. */
@@ -267,8 +284,8 @@ function evalSnowGroundHeight(px, py, t) {
   return h1.add(h2).add(h3).add(corridorValley);
 }
 
-/** Build the pastel winter twilight/dawn sky dome with warm sunlit clouds. */
-function buildForestSky(ctx, u) {
+/** Build the pastel winter twilight/dawn sky dome with warm sunlit clouds + optional Cloud Lab volumetric deck. */
+function buildForestSky(ctx, u, cloudTexNode = null, uCloudReady = null) {
   const bg = BACKDROPS.forest.background;
   const topLin = vec3(...hexToSceneLinear(bg.top));
   const midLin = vec3(...hexToSceneLinear(bg.mid));
@@ -302,6 +319,19 @@ function buildForestSky(ctx, u) {
   const litCloud = mix(roseTint, peachGlow, smoothstep(0.22, 0.82, warmWeight));
   const cloudCol = mix(blueShade, litCloud, clamp(warmWeight.mul(0.82).add(0.22), 0.0, 1.0));
   skyLin.assign(mix(skyLin, cloudCol, cloudAlpha));
+
+  // Blend in live Cloud Lab volumetric twilight sky when WebGL 2 is active.
+  if (cloudTexNode && uCloudReady) {
+    const az = atan(dir.x, dir.z.negate());
+    const domeU = clamp(az.div(Math.PI).mul(0.5).add(0.5), 0.002, 0.998);
+    const domeV = clamp(pow(elev, 0.72).mul(0.92).add(0.04), 0.002, 0.998);
+    const volSrgb = texture(cloudTexNode, vec2(domeU, domeV)).rgb;
+    const volLin = invToneFit(fromSRGB(volSrgb), u.uExposure);
+    const volMask = clamp(uCloudReady, 0.0, 1.0)
+      .mul(smoothstep(0.015, 0.11, elev))
+      .mul(float(1.0).sub(smoothstep(0.68, 0.96, elev)).mul(0.35).add(0.65));
+    skyLin.assign(mix(skyLin, volLin, volMask.mul(0.72)));
+  }
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   // Generous icy winter mist band along the horizon so distant snowy treetops dissolve softly.
@@ -352,7 +382,10 @@ function buildGroundVertex(_ctx, u, vNormal, vData) {
   return vec3(pos.x, pos.y, pos.z.add(hc));
 }
 
-/** Fragment stage for the snowy forest floor with scrolling drifts, icy shadow troughs, and snow sparkles. */
+/**
+ * Fragment stage for the snowy forest floor with scrolling drifts, wind-sculpted
+ * sastrugi snow ripples, dappled canopy shadow AO, and crystalline glints.
+ */
 function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50, 1)) {
   const fogDepth = negate(positionView.z);
   const viewDist = max(vData.y, fogDepth);
@@ -365,11 +398,26 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
   const scrollZ = positionWorld.z.sub(t.mul(FLY_SPEED));
   const driftTex = ctx.fbm(ROT.mul(vec2(positionWorld.x.mul(0.065), scrollZ.mul(0.065))));
 
-  const N = normalize(vNormal.add(vec3(driftTex.sub(0.5).mul(0.18).mul(nearDetail), 0.0, driftTex.sub(0.5).mul(0.18).mul(nearDetail))));
+  // Wind-sculpted sastrugi snow ripples (analytical, zero extra noise calls).
+  const sastrugiPhase = positionWorld.x.mul(0.32).add(scrollZ.mul(0.14)).add(driftTex.mul(3.4));
+  const sastrugiSlope = cos(sastrugiPhase).mul(0.09).mul(nearDetail);
+
+  const N = normalize(vNormal.add(vec3(
+    driftTex.sub(0.5).mul(0.18).mul(nearDetail).add(sastrugiSlope),
+    0.0,
+    driftTex.sub(0.5).mul(0.18).mul(nearDetail).add(sastrugiSlope.mul(0.45)),
+  )));
   const sunDir = normalize(u.uSunDir);
   const ndl = max(dot(N, sunDir), 0.0);
   const H = normalize(sunDir.add(V));
   const ndh = max(dot(N, H), 0.0);
+
+  // Dappled pine canopy AO on the flanking forest floor (brighter in the central flight corridor).
+  const flankMask = smoothstep(18.0, 48.0, positionWorld.x.abs());
+  const dapple = sin(positionWorld.x.mul(0.17).add(scrollZ.mul(0.09)))
+    .mul(cos(positionWorld.x.mul(0.11).sub(scrollZ.mul(0.15))))
+    .mul(0.5).add(0.5);
+  const canopyAO = float(1.0).sub(flankMask.mul(dapple.mul(0.28).add(0.14)).mul(nearDetail.mul(0.7).add(0.3)));
 
   // Subtle crystalline snow glints on near drifts, anti-aliased against shimmer.
   const glintCell = vec2(positionWorld.x.mul(2.4), scrollZ.mul(2.4));
@@ -377,13 +425,14 @@ function buildGroundFragment(ctx, u, vNormal = vec3(0, 1, 0), vData = vec3(0, 50
   const glintAA = float(1.0).sub(smoothstep(0.3, 0.9, fwidth(glintCell.x)));
   const snowGlint = smoothstep(0.955, 0.996, glintHash).mul(pow(ndh, 18.0)).mul(nearDetail).mul(glintAA).mul(0.55);
 
-  const shadowSnow = vec3(0.36, 0.49, 0.69);
+  const shadowSnow = vec3(0.34, 0.47, 0.68);
   const sunlitSnow = vec3(0.94, 0.95, 1.00);
   const warmTint = vec3(1.04, 0.90, 0.82);
 
   const lit = mix(sunlitSnow, warmTint, pow(ndl, 2.0).mul(0.38));
-  const col = mix(shadowSnow, lit, smoothstep(0.08, 0.86, ndl).mul(0.76).add(0.24))
-    .add(u.uSunColor.mul(snowGlint))
+  const baseSnow = mix(shadowSnow, lit, smoothstep(0.08, 0.86, ndl).mul(0.76).add(0.24));
+  const col = mix(shadowSnow.mul(0.84), baseSnow, canopyAO)
+    .add(u.uSunColor.mul(snowGlint).mul(canopyAO))
     .toVar();
 
   const sunAlign = max(dot(normalize(V.xz.negate().add(1e-5)), normalize(sunDir.xz)), 0.0);
@@ -404,9 +453,10 @@ function createSnowGroundMaterial(u) {
 
 /**
  * Vertex stage for instanced 3D snow-laden pine trees flying continuously backward
- * along plate -Y (world +Z) so the piano glides forward over the snowy canopy.
+ * along plate -Y (world +Z) with gust-coupled hierarchical trunk bending and
+ * higher-frequency outer bough-tip flutter.
  */
-function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData) {
+function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData, forestU = null) {
   const aPos = attribute('aTreePos', 'vec4'); // baseX, baseY, height, radius
   const aMeta = attribute('aTreeMeta', 'vec4'); // yaw, phase, snowAmount, colorVar
   const aPart = attribute('aTreePart', 'vec2'); // isFoliage, tierV
@@ -428,18 +478,32 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData) {
   const horizonFlat = float(1.0).sub(smoothstep(80.0, 260.0, camDist));
   const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
 
-  // Gentle wind sway increasing smoothly toward the snowy spire tip.
+  // Hierarchical wind physics:
+  //   1. Trunk & crown bend along the storm headwind + crosswind vector (hNorm^2).
+  //   2. Organic low-frequency canopy sway driven by monotonic windPhase.
+  //   3. High-frequency outer bough-tip flutter amplified during gust surges.
   const hNorm = clamp(positionLocal.z, 0.0, 1.0);
-  const swayAmp = hNorm.mul(hNorm).mul(0.55);
-  const swayX = sin(t.mul(1.35).add(aMeta.y)).mul(swayAmp);
-  const swayY = cos(t.mul(1.05).add(aMeta.y.mul(1.3))).mul(swayAmp.mul(0.65));
+  const hBend = hNorm.mul(hNorm).mul(wrapScale);
+  const windPhase = forestU ? forestU.uWindPhase : t.mul(1.35);
+  const flutterPhase = forestU ? forestU.uFlutterPhase : t.mul(4.2);
+  const gustSmooth = forestU ? forestU.uGustSmooth : float(0.0);
+  const canopyBend = forestU ? forestU.uCanopyBend : vec2(0.0, 0.0);
+
+  const swayAmp = hBend.mul(float(0.55).add(gustSmooth.mul(0.52)));
+  const swayX = sin(windPhase.add(aMeta.y)).mul(swayAmp).add(canopyBend.x.mul(hBend));
+  const swayY = cos(windPhase.mul(0.82).add(aMeta.y.mul(1.3))).mul(swayAmp.mul(0.65)).add(canopyBend.y.mul(hBend));
+
+  const rimRadius = length(positionLocal.xy);
+  const flutterMask = aPart.x.mul(rimRadius).mul(hNorm).mul(wrapScale);
+  const flutterAmp = float(0.08).add(gustSmooth.mul(0.24)).mul(flutterMask);
+  const flutterZ = sin(flutterPhase.add(aMeta.y.mul(2.1)).add(positionLocal.x.mul(4.5))).mul(flutterAmp);
 
   // Rotate local tree geometry by per-instance yaw around plate +Z.
   const ca = cos(aMeta.x);
   const sa = sin(aMeta.x);
   const lx = positionLocal.x.mul(aPos.w).mul(wrapScale);
   const ly = positionLocal.y.mul(aPos.w).mul(wrapScale);
-  const lz = positionLocal.z.mul(aPos.z).mul(wrapScale);
+  const lz = positionLocal.z.mul(aPos.z).mul(wrapScale).add(flutterZ);
 
   const rx = lx.mul(ca).sub(ly.mul(sa)).add(swayX);
   const ry = lx.mul(sa).add(ly.mul(ca)).add(swayY);
@@ -458,8 +522,9 @@ function buildTreeVertex(_ctx, u, yMin, spanY, vNormal, vTreeData) {
 
 /**
  * Fragment stage for 3D snow-laden pine trees: thick powdery white-to-icy-blue snow
- * caps on upward-facing bough tops, cool frosty evergreen-slate undersides, warm
- * peach-gold twilight rim light, low valley mist, and aerial perspective into fog.
+ * caps on upward-facing bough tops, glacial-cyan snow subsurface translucency,
+ * inner-bough canopy AO, warm peach-gold twilight rim light, low valley mist,
+ * and aerial perspective into fog.
  */
 function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 0.7, 0.5, 0.9), isFar = false) {
   const isFoliage = vTreeData.x;
@@ -485,18 +550,27 @@ function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 
   const snowScore = upDot.mul(0.85).add(tierV.mul(0.55)).add(hNorm.mul(0.22)).add(clump.sub(0.5).mul(0.28)).mul(snowAmt);
   const snowMask = smoothstep(0.36, 0.74, snowScore).mul(isFoliage);
 
-  // Frosted evergreen pine underside (deep slate-blue-teal matching the reference winter forest).
-  const pineDark = vec3(0.06, 0.14, 0.24);
-  const pineFrost = vec3(0.22, 0.35, 0.52);
-  const pineCol = mix(pineDark, pineFrost, smoothstep(-0.35, 0.55, ndl).mul(0.65).add(hNorm.mul(0.25)));
+  // Inner-bough canopy AO: lower undersides and deep interior whorls sit in richer frost shadow.
+  const boughAO = smoothstep(0.0, 0.62, tierV).mul(0.45).add(hNorm.mul(0.25)).add(0.42);
 
-  // Powdery snow mantle: icy periwinkle-blue in shade, luminous warm-white in twilight sunlight.
-  const snowShade = vec3(0.42, 0.56, 0.78);
+  // Frosted evergreen pine underside (deep slate-blue-teal matching the winter twilight forest).
+  const pineDark = vec3(0.05, 0.13, 0.23);
+  const pineFrost = vec3(0.22, 0.35, 0.52);
+  const pineCol = mix(pineDark, pineFrost, smoothstep(-0.35, 0.55, ndl).mul(0.65).add(hNorm.mul(0.25))).mul(boughAO);
+
+  // Powdery snow mantle: icy periwinkle-blue in shade, luminous warm-white in twilight sunlight,
+  // with glacial-cyan subsurface glow along backlit snow edges.
+  const snowShade = vec3(0.40, 0.55, 0.78);
   const snowLit = vec3(0.98, 0.96, 1.02);
   const snowWarmRim = vec3(1.12, 0.86, 0.72);
-  const rim = pow(float(1.0).sub(max(dot(N, V), 0.0)), 2.5).mul(max(dot(V.negate(), sunDir), 0.0).mul(0.65).add(0.35));
+  const snowSssTint = vec3(0.42, 0.72, 0.96);
+  const viewSunBack = max(dot(V.negate(), sunDir), 0.0);
+  const rim = pow(float(1.0).sub(max(dot(N, V), 0.0)), 2.5).mul(viewSunBack.mul(0.65).add(0.35));
+  const snowSSS = pow(viewSunBack, 3.0).mul(float(1.0).sub(tierV.mul(0.45))).mul(0.24);
   const snowCol = mix(snowShade, snowLit, smoothstep(0.05, 0.82, ndl).mul(0.74).add(0.26))
-    .add(snowWarmRim.mul(rim).mul(0.26));
+    .mul(boughAO.mul(0.35).add(0.65))
+    .add(snowWarmRim.mul(rim).mul(0.28))
+    .add(snowSssTint.mul(snowSSS));
 
   // Frosted cedar trunk at the base.
   const barkCol = mix(vec3(0.08, 0.06, 0.06), vec3(0.18, 0.14, 0.13), ndl);
@@ -505,7 +579,7 @@ function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 
   const col = mix(barkCol, foliageCol, smoothstep(0.2, 0.8, isFoliage)).toVar();
 
   // Soft low-altitude misty valley veil near the bases of trees (matching the foggy lower forest).
-  const baseMist = float(1.0).sub(smoothstep(0.0, 0.42, hNorm)).mul(isFar ? 0.52 : 0.34);
+  const baseMist = float(1.0).sub(smoothstep(0.0, 0.44, hNorm)).mul(isFar ? 0.54 : 0.36);
   col.assign(mix(col, fogLin, baseMist));
 
   // Aerial perspective dissolving distant trees seamlessly into the winter horizon mist.
@@ -517,13 +591,13 @@ function buildTreeFragment(ctx, u, vNormal = vec3(0, 1, 0), vTreeData = vec4(1, 
   return ctx.finish(col);
 }
 
-function createTreeMaterial(u, yMin, spanY, isFar) {
+function createTreeMaterial(u, yMin, spanY, isFar, forestU) {
   const vNormal = varying(vec3(0, 1, 0), isFar ? 'vFarTreeNormal' : 'vNearTreeNormal');
   const vTreeData = varying(vec4(1, 0.7, 0.5, 0.9), isFar ? 'vFarTreeData' : 'vNearTreeData');
   const mat = new MeshBasicNodeMaterial({
     depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false,
   });
-  mat.positionNode = Fn(() => buildTreeVertex(createContext(u, false), u, yMin, spanY, vNormal, vTreeData))();
+  mat.positionNode = Fn(() => buildTreeVertex(createContext(u, false), u, yMin, spanY, vNormal, vTreeData, forestU))();
   mat.colorNode = Fn(() => buildTreeFragment(createContext(u, false), u, vNormal, vTreeData, isFar))();
   return mat;
 }
@@ -583,7 +657,122 @@ function createForestLayerMesh(name, geometry, material, count, {
 }
 
 /**
- * Fragment stage for velocity-aligned snow-storm streaks & bokeh flakes.
+ * Analytic soft drifting valley mist & gust-driven ground spindrift wisps.
+ * Zero extra noise calls so `cost()` remains invariant.
+ */
+function buildForestMistFragment(ctx, u, vUvNode = uv(), vMistMeta = vec4(0.3, 0.0, 0.0, 1.0), forestU = null) {
+  const fogLin = vec3(...hexToSceneLinear(BACKDROPS.forest.fog));
+  const sunDir = normalize(u.uSunDir);
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const sunAlign = max(dot(V.negate(), sunDir), 0.0);
+
+  const p = vUvNode.sub(0.5).mul(2.0);
+  const radial = pow(clamp(float(1.0).sub(dot(p, p)), 0.0, 1.0), 1.65);
+
+  const mistPhase = forestU ? forestU.uMistPhase : u.uTime.mul(0.45);
+  const spinPhase = forestU ? forestU.uSpindriftPhase : u.uTime.mul(1.2);
+  const gustSmooth = forestU ? forestU.uGustSmooth : float(0.0);
+  const isSpindrift = vMistMeta.y;
+  const seedPhase = vMistMeta.z;
+
+  const driftT = mix(mistPhase, spinPhase, isSpindrift);
+  const w1 = sin(vUvNode.x.mul(7.0).add(driftT.mul(1.4)).add(seedPhase)).mul(0.5).add(0.5);
+  const w2 = cos(vUvNode.x.mul(13.0).sub(vUvNode.y.mul(5.5)).add(driftT.mul(2.1)).add(seedPhase.mul(1.7))).mul(0.5).add(0.5);
+  const wisp = smoothstep(0.18, 0.88, w1.mul(0.62).add(w2.mul(0.38)));
+
+  const mistCol = mix(fogLin, vec3(1.06, 0.88, 0.80), pow(sunAlign, 2.2).mul(0.42));
+  const spinCol = mix(vec3(0.86, 0.92, 1.02), vec3(1.08, 0.94, 0.88), pow(sunAlign, 2.0).mul(0.36));
+  const col = mix(mistCol, spinCol, isSpindrift);
+
+  const gustBoost = mix(float(1.0).add(gustSmooth.mul(0.28)), float(0.26).add(gustSmooth.mul(0.95)), isSpindrift);
+  const alpha = clamp(radial.mul(wisp).mul(vMistMeta.x).mul(vMistMeta.w).mul(gustBoost), 0.0, 0.55);
+  const fin = ctx.finish(col);
+  return vec4(fin.rgb, alpha);
+}
+
+function createForestMistMaterial(u, forestU) {
+  const vUv = varying(uv(), 'vForestMistUv');
+  const vMistMeta = varying(vec4(0.3, 0.0, 0.0, 1.0), 'vForestMistMeta');
+  const mat = new MeshBasicNodeMaterial({
+    transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+    fog: false, toneMapped: false, lights: false,
+  });
+
+  mat.positionNode = Fn(() => {
+    const aPos = attribute('aMistPos', 'vec4'); // baseX, baseY, baseZ, width
+    const aMeta = attribute('aMistMeta', 'vec4'); // opacity, isSpindrift, phase, height
+
+    const t = u.uTime;
+    const yMin = float(-40.0);
+    const ySpan = float(280.0);
+    const scrollSpeed = mix(float(FLY_SPEED * 0.85), float(FLY_SPEED * 1.25), aMeta.y);
+    const wy = yMin.add(mod(aPos.y.sub(t.mul(scrollSpeed)).sub(yMin), ySpan));
+
+    const crossDrift = forestU.uCanopyBend.x.mul(mix(float(2.4), float(7.5), aMeta.y));
+    const wx = aPos.x.add(sin(forestU.uMistPhase.mul(0.7).add(aMeta.z)).mul(8.0)).add(crossDrift);
+
+    const worldBase = vec3(wx, float(PLATE_Y), wy.negate());
+    const camDist = length(worldBase.sub(cameraPosition));
+    const horizonFlat = float(1.0).sub(smoothstep(80.0, 260.0, camDist));
+    const groundZ = evalSnowGroundHeight(wx, wy, t).mul(horizonFlat);
+    const wz = groundZ.add(aPos.z);
+
+    const fadeY = smoothstep(yMin, yMin.add(32.0), wy).mul(smoothstep(yMin.add(ySpan), yMin.add(ySpan).sub(48.0), wy));
+    const nearFade = smoothstep(14.0, 38.0, camDist);
+
+    // Camera-facing horizontal-aligned mist ribbon with gust-stretched width for spindrift.
+    const basis = billboardBasisPlate();
+    const widthScale = aPos.w.mul(float(1.0).add(aMeta.y.mul(forestU.uGustSmooth).mul(0.45)));
+    const heightScale = aMeta.w;
+
+    vUv.assign(uv());
+    vMistMeta.assign(vec4(aMeta.x, aMeta.y, aMeta.z, fadeY.mul(nearFade)));
+
+    return vec3(wx, wy, wz)
+      .add(basis.right.mul(positionLocal.x.mul(widthScale)))
+      .add(basis.up.mul(positionLocal.y.mul(heightScale)));
+  })();
+
+  mat.colorNode = Fn(() => buildForestMistFragment(createContext(u, false), u, vUv, vMistMeta, forestU))();
+  return mat;
+}
+
+function createForestMistMesh(count, material) {
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const posArr = new Float32Array(count * 4);
+  const metaArr = new Float32Array(count * 4);
+  const rand = makeRng(20261229);
+
+  const mesh = new THREE.InstancedMesh(geo, material, count);
+  mesh.name = 'forest:mist';
+  mesh.renderOrder = 3;
+  mesh.frustumCulled = false;
+
+  const idMat = new THREE.Matrix4();
+  for (let i = 0; i < count; i++) {
+    const isSpindrift = i % 3 === 0 ? 1.0 : 0.0;
+    const x = isSpindrift > 0.5
+      ? (rand() - 0.5) * 140
+      : (rand() - 0.5) * 260;
+    const y = -40 + (i / Math.max(1, count)) * 280 + (rand() - 0.5) * 18;
+    const z = isSpindrift > 0.5 ? 2.5 + rand() * 4.5 : 7.5 + rand() * 11.0;
+    const width = isSpindrift > 0.5 ? 26 + rand() * 24 : 52 + rand() * 56;
+    const height = isSpindrift > 0.5 ? 5.5 + rand() * 4.5 : 14 + rand() * 12;
+    const opacity = isSpindrift > 0.5 ? 0.24 + rand() * 0.16 : 0.18 + rand() * 0.14;
+
+    const o = i * 4;
+    posArr.set([x, y, z, width], o);
+    metaArr.set([opacity, isSpindrift, rand() * 62.83, height], o);
+    mesh.setMatrixAt(i, idMat);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  geo.setAttribute('aMistPos', new THREE.InstancedBufferAttribute(posArr, 4));
+  geo.setAttribute('aMistMeta', new THREE.InstancedBufferAttribute(metaArr, 4));
+  return mesh;
+}
+
+/**
+ * Fragment stage for velocity-aligned snow-storm streaks & soft near-lens bokeh flakes.
  * The vertex stage already stretches the billboard along the view-space projected
  * velocity vector, so an isotropic soft radial profile in UV space produces crisp
  * tapered snow streaks in storm surges and soft round bokeh flakes in calm lulls.
@@ -603,7 +792,7 @@ function buildSnowFragment(ctx, u, vUvNode = uv(), vMetaNode = vec4(1.0, 1.0, 1.
   return vec4(fin.rgb, alpha);
 }
 
-function createSnowMaterial(u, storm) {
+function createSnowMaterial(u, storm, forestU) {
   const vUv = varying(uv(), 'vSnowUv');
   const vMeta = varying(vec4(1.0, 1.0, 1.0, 0.0), 'vSnowMeta');
   const mat = new MeshBasicNodeMaterial({
@@ -624,13 +813,18 @@ function createSnowMaterial(u, storm) {
     const speedMult = aMeta.x;
     const fallMult = speedMult.mul(0.75).add(0.35);
     const gust = storm.uGust;
+    const windPhase = forestU ? forestU.uWindPhase : t.mul(1.2);
 
-    // Integrate smooth flight-driven travel + organic gust-modulated lateral flutter.
-    const flutterAmp = float(1.0).add(gust.mul(0.85));
-    const flutterX = sin(t.mul(1.15).add(aMeta.y)).mul(2.8).add(cos(t.mul(0.62).add(aMeta.y.mul(1.7))).mul(1.4)).mul(flutterAmp);
+    // Integrate smooth flight-driven travel + curl-like 3D turbulent eddies coupled to gusts.
+    const flutterAmp = float(1.0).add(gust.mul(0.95));
+    const eddyPhaseA = windPhase.mul(0.85).add(aMeta.y).add(aPos.z.mul(0.09));
+    const eddyPhaseB = windPhase.mul(0.52).add(aMeta.y.mul(1.7)).add(aPos.x.mul(0.04));
+    const flutterX = sin(eddyPhaseA).mul(2.8).add(cos(eddyPhaseB).mul(1.6)).mul(flutterAmp);
+    const eddyZ = cos(eddyPhaseA.mul(0.9)).mul(1.15).mul(flutterAmp);
+
     const wx = mod(aPos.x.add(storm.uSnowTravel.x.mul(speedMult)).add(flutterX).add(xSpan.mul(0.5)), xSpan).sub(xSpan.mul(0.5));
     const wy = yMin.add(mod(aPos.y.add(storm.uSnowTravel.y.mul(speedMult)).sub(yMin), ySpan));
-    const wz = zMin.add(mod(aPos.z.add(storm.uSnowTravel.z.mul(fallMult)).sub(zMin), zSpan));
+    const wz = zMin.add(mod(aPos.z.add(storm.uSnowTravel.z.mul(fallMult)).add(eddyZ).sub(zMin), zSpan));
 
     // Smooth boundary fade so flakes never pop at the edges of the snow volume or near the lens.
     const fadeY = smoothstep(yMin, yMin.add(28.0), wy).mul(smoothstep(yMin.add(ySpan), yMin.add(ySpan).sub(36.0), wy));
@@ -638,15 +832,18 @@ function createSnowMaterial(u, storm) {
     const worldP = vec3(wx, float(PLATE_Y).add(wz), wy.negate());
     const camDist = length(worldP.sub(cameraPosition));
     const nearClipFade = smoothstep(6.0, 16.0, camDist);
+    // Subtle near-lens bokeh bloom for flakes gliding close past the camera.
+    const nearBokeh = float(1.0).sub(smoothstep(14.0, 42.0, camDist));
 
-    // Project instantaneous flake velocity (flight vector + gust crosswind + fall) into camera view space
+    // Project instantaneous flake velocity (flight vector + gust crosswind + eddy + fall) into camera view space
     // so every billboard stretches along its true projected motion in every preset (including top view).
     const basis = billboardBasisPlate();
-    const swirlVelX = cos(t.mul(1.15).add(aMeta.y)).mul(2.2).mul(flutterAmp);
+    const swirlVelX = cos(eddyPhaseA).mul(2.4).mul(flutterAmp);
+    const swirlVelZ = sin(eddyPhaseA.mul(0.9)).mul(-1.05).mul(flutterAmp);
     const velPlate = vec3(
       storm.uSnowVel.x.mul(speedMult).add(swirlVelX),
       storm.uSnowVel.y.mul(speedMult),
-      storm.uSnowVel.z.mul(fallMult),
+      storm.uSnowVel.z.mul(fallMult).add(swirlVelZ),
     );
     const vxView = dot(velPlate, basis.right);
     const vyView = dot(velPlate, basis.up);
@@ -663,12 +860,12 @@ function createSnowMaterial(u, storm) {
     const flightFactor = clamp(storm.uFlightSpeed.div(float(FLY_SPEED)), 0.0, 2.0);
     const speedStretch = smoothstep(8.0, 44.0, vProjLen).mul(float(STREAK_LENGTH_MAX - 1.0));
     const streakMult = float(1.0).add(speedStretch.mul(float(0.32).add(gust.mul(0.68)).mul(clamp(flightFactor, 0.25, 1.5))));
-    const baseSize = aPos.w.mul(float(1.0).add(gust.mul(0.28)));
+    const baseSize = aPos.w.mul(float(1.0).add(gust.mul(0.28)).add(nearBokeh.mul(0.38)));
     const widthSz = baseSize.mul(float(1.0).sub(smoothstep(1.6, float(STREAK_LENGTH_MAX), streakMult).mul(0.18)));
     const lengthSz = baseSize.mul(streakMult);
 
-    // Opacity swells during storm bursts and relaxes in calm intervals.
-    const stormOpacity = aMeta.z.mul(float(0.76).add(gust.mul(0.36)));
+    // Opacity swells during storm bursts and relaxes gently for soft near-lens bokeh flakes.
+    const stormOpacity = aMeta.z.mul(float(0.76).add(gust.mul(0.36))).mul(float(1.0).sub(nearBokeh.mul(0.24)));
 
     vUv.assign(uv());
     vMeta.assign(vec4(stormOpacity, fadeY.mul(fadeZ).mul(nearClipFade), aMeta.w, aMeta.y));
@@ -724,15 +921,36 @@ export class ForestWorld extends World {
 
   constructor(options = {}) {
     super(options);
+    this._createCanvas = options.createCanvas || (
+      typeof document !== 'undefined' && typeof document.createElement === 'function'
+        ? () => document.createElement('canvas')
+        : null
+    );
+    this._createCloudRenderer = options.createCloudRenderer || defaultCreateCloudRenderer;
+
     this._groundMesh = null;
     this._groundMat = null;
     this._nearTreesMesh = null;
     this._nearTreesMat = null;
     this._farTreesMesh = null;
     this._farTreesMat = null;
+    this._mistMesh = null;
+    this._mistMat = null;
     this._snowMesh = null;
     this._snowMat = null;
     this._builtTier = -1;
+
+    this._fallbackTex = null;
+    this._canvasTexture = null;
+    this._cloudTexNode = null;
+    this._uCloudReady = uniform(0, 'float').setName('uForestCloudReady');
+
+    this._cloudCanvas = null;
+    this._cloudRenderer = null;
+    this._cloudInitStarted = false;
+    this._cloudFailed = false;
+    this._lastCanvasW = 0;
+    this._lastCanvasH = 0;
 
     // Flight-coupled snow-storm uniforms (allocated once, mutated in-place per frame).
     this._stormTime = 0;
@@ -745,6 +963,32 @@ export class ForestWorld extends World {
       uSnowVel: uniform(new THREE.Vector3(0, -SNOW_FLY_SPEED, -SNOW_FALL_SPEED)),
       uSnowTravel: uniform(new THREE.Vector3(0, 0, 0)),
     };
+
+    // Monotonic gust-coupled canopy/mist/eddy uniforms (allocated once, mutated in-place).
+    this.forestUniforms = {
+      uWindPhase: uniform(0.0, 'float').setName('uForestWindPhase'),
+      uFlutterPhase: uniform(0.0, 'float').setName('uForestFlutterPhase'),
+      uMistPhase: uniform(0.0, 'float').setName('uForestMistPhase'),
+      uSpindriftPhase: uniform(0.0, 'float').setName('uForestSpindriftPhase'),
+      uCanopyBend: uniform(new THREE.Vector2(0, 0)).setName('uForestCanopyBend'),
+      uGustSmooth: uniform(0.0, 'float').setName('uForestGustSmooth'),
+    };
+
+    // Pre-allocated scratch buffers for zero hot-path allocations in update().
+    this._forestMotion = {
+      clock: 0, windPhase: 0, flutterPhase: 0, mistPhase: 0, spindriftPhase: 0,
+      canopyBendX: 0, canopyBendY: 0, gustSmooth: 0,
+    };
+    this._forestMotionInput = { gust: 0, crossSpeed: 0, flightFactor: 1.0, dirX: 0, dirY: 1 };
+    this._cloudMotion = { clock: 0, phase: 0, speed: 0 };
+    this._cloudMotionInput = { baseWind: FOREST_CLOUD_DEFAULTS.wind, windX: 0.15, windY: -0.98, drift: 0.12, energy: 0 };
+    this._cloudSimInput = {
+      base: FOREST_CLOUD_DEFAULTS, time: 0, phase: 0,
+      windX: 0.15, windY: -0.98, drift: 0.12, energy: 0, pitchBalance: 0.5,
+    };
+    this._cloudState = { windDir: [0.15, 0.98] };
+    this._cloudCam = { position: [0, 3.4, -3.5], yaw: 0, pitch: 0.24, roll: 0, fov: 74 };
+    this._drawOpts = { quality: 0.80, accumulate: true, history: 0.44, filtering: 0.36 };
   }
 
   /**
@@ -765,17 +1009,28 @@ export class ForestWorld extends World {
   }
 
   _build() {
+    this._fallbackTex = createCloudPlaceholderTexture();
+    this._ownedTextures.add(this._fallbackTex);
+    this._cloudTexNode = texture(this._fallbackTex).setName('uForestCloudTex');
+
     const frame = this.plateFrame();
     this._group.add(frame);
-    frame.add(createSkyDomeMesh('forest:sky', SKY_RADIUS, buildForestSky, this.uniforms));
+    frame.add(createSkyDomeMesh(
+      'forest:sky',
+      SKY_RADIUS,
+      (ctx, u) => buildForestSky(ctx, u, this._cloudTexNode, this._uCloudReady),
+      this.uniforms,
+    ));
     frame.add(createSunDiscMesh('forest:sun', BACKDROPS.forest.sun, SUN_DISTANCE, SUN_RADIUS, buildForestSun, this.uniforms));
 
     this._groundMat = createSnowGroundMaterial(this.uniforms);
-    this._nearTreesMat = createTreeMaterial(this.uniforms, FOREST_Y_MIN, FOREST_SPAN_Y, false);
-    this._farTreesMat = createTreeMaterial(this.uniforms, FAR_Y_MIN, FAR_SPAN_Y, true);
-    this._snowMat = createSnowMaterial(this.uniforms, this.stormUniforms);
+    this._nearTreesMat = createTreeMaterial(this.uniforms, FOREST_Y_MIN, FOREST_SPAN_Y, false, this.forestUniforms);
+    this._farTreesMat = createTreeMaterial(this.uniforms, FAR_Y_MIN, FAR_SPAN_Y, true, this.forestUniforms);
+    this._mistMat = createForestMistMaterial(this.uniforms, this.forestUniforms);
+    this._snowMat = createSnowMaterial(this.uniforms, this.stormUniforms, this.forestUniforms);
 
     this._rebuildTierContent(this._tier);
+    this._ensureCloudLab();
   }
 
   _rebuildTierContent(tier) {
@@ -833,7 +1088,15 @@ export class ForestWorld extends World {
     });
     frame.add(this._farTreesMesh);
 
-    // 4. Falling & rushing 3D snow-storm layer.
+    // 4. Drifting volumetric valley mist & gust-driven ground spindrift sheets.
+    if (this._mistMesh) {
+      frame.remove(this._mistMesh);
+      this._mistMesh.geometry.dispose();
+    }
+    this._mistMesh = createForestMistMesh(cfg.mistCount, this._mistMat);
+    frame.add(this._mistMesh);
+
+    // 5. Falling & rushing 3D snow-storm layer.
     if (this._snowMesh) {
       frame.remove(this._snowMesh);
       this._snowMesh.geometry.dispose();
@@ -844,6 +1107,81 @@ export class ForestWorld extends World {
     this._builtTier = clamped;
   }
 
+  _ensureCloudLab() {
+    if (this._disposed || this._cloudInitStarted || this._cloudFailed || !this._createCanvas) return;
+    this._cloudInitStarted = true;
+    try {
+      const tierCfg = forestCloudTierConfig(this._tier);
+      const canvas = this._createCanvas();
+      if (!canvas) {
+        this._cloudFailed = true;
+        return;
+      }
+      canvas.width = tierCfg.width;
+      canvas.height = tierCfg.height;
+      this._cloudCanvas = canvas;
+      this._lastCanvasW = tierCfg.width;
+      this._lastCanvasH = tierCfg.height;
+
+      Promise.resolve(this._createCloudRenderer(canvas)).then((renderer) => {
+        if (this._disposed) {
+          if (renderer && typeof renderer.dispose === 'function') renderer.dispose();
+          return;
+        }
+        this._cloudRenderer = renderer;
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = NoColorSpace;
+        tex.magFilter = LinearFilter;
+        tex.minFilter = LinearFilter;
+        tex.generateMipmaps = false;
+        this._canvasTexture = tex;
+        this._ownedTextures.add(tex);
+        if (this._cloudTexNode) this._cloudTexNode.value = tex;
+      }).catch(() => {
+        this._cloudFailed = true;
+      });
+    } catch {
+      this._cloudFailed = true;
+    }
+  }
+
+  _updateCloudLab(step, gust, crossWave) {
+    if (this._disposed || this._cloudFailed) return;
+    if (!this._cloudRenderer) {
+      this._ensureCloudLab();
+      return;
+    }
+
+    const tierCfg = forestCloudTierConfig(this._tier);
+    if (tierCfg.width !== this._lastCanvasW || tierCfg.height !== this._lastCanvasH) {
+      this._cloudCanvas.width = tierCfg.width;
+      this._cloudCanvas.height = tierCfg.height;
+      this._lastCanvasW = tierCfg.width;
+      this._lastCanvasH = tierCfg.height;
+    }
+
+    this._cloudMotionInput.windX = 0.15 + crossWave * 0.24 * gust;
+    this._cloudMotionInput.windY = -0.96;
+    this._cloudMotionInput.energy = gust * 0.25;
+    stepCloudLabMotion(this._cloudMotion, step, this._cloudMotionInput);
+
+    this._cloudSimInput.time = this.uniforms.uTime ? this.uniforms.uTime.value : this._cloudMotion.clock;
+    this._cloudSimInput.phase = this._cloudMotion.phase;
+    this._cloudSimInput.windX = this._cloudMotionInput.windX;
+    this._cloudSimInput.windY = this._cloudMotionInput.windY;
+    this._cloudSimInput.energy = this._cloudMotionInput.energy;
+
+    cloudLabSimParams(this._cloudSimInput, this._cloudState);
+    this._drawOpts.quality = tierCfg.quality;
+    this._drawOpts.accumulate = tierCfg.accumulate;
+    this._drawOpts.history = tierCfg.history;
+    this._drawOpts.filtering = tierCfg.filtering;
+
+    this._cloudRenderer.draw(this._cloudState, this._cloudCam, this._cloudState.seconds, this._drawOpts);
+    if (this._canvasTexture) this._canvasTexture.needsUpdate = true;
+    this._uCloudReady.value = 1.0;
+  }
+
   setTier(tier) {
     const clamped = Math.max(0, Math.min(FOREST_TIERS.length - 1, tier | 0));
     this._tier = clamped;
@@ -852,7 +1190,8 @@ export class ForestWorld extends World {
 
   /**
    * Zero-allocation per-frame update driving the flight-coupled snow-storm
-   * gust envelope (0.15–0.3 Hz), lateral crosswind, and integrated travel.
+   * gust envelope (0.15–0.3 Hz), lateral crosswind, damped canopy bending,
+   * valley mist/spindrift phases, and optional Cloud Lab twilight sky.
    */
   update(dt, _ctx) {
     const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
@@ -890,16 +1229,34 @@ export class ForestWorld extends World {
       travel.y += vy * step;
       travel.z += vz * step;
     }
+
+    // Integrate monotonic canopy wind/flutter, valley mist, and spindrift phases.
+    this._forestMotionInput.gust = gust;
+    this._forestMotionInput.crossSpeed = crossSpeed;
+    this._forestMotionInput.flightFactor = flightFactor;
+    this._forestMotionInput.dirX = fx;
+    this._forestMotionInput.dirY = fy;
+    stepForestMotion(this._forestMotion, step, this._forestMotionInput);
+
+    this.forestUniforms.uWindPhase.value = this._forestMotion.windPhase;
+    this.forestUniforms.uFlutterPhase.value = this._forestMotion.flutterPhase;
+    this.forestUniforms.uMistPhase.value = this._forestMotion.mistPhase;
+    this.forestUniforms.uSpindriftPhase.value = this._forestMotion.spindriftPhase;
+    this.forestUniforms.uCanopyBend.value.set(this._forestMotion.canopyBendX, this._forestMotion.canopyBendY);
+    this.forestUniforms.uGustSmooth.value = this._forestMotion.gustSmooth;
+
+    this._updateCloudLab(step, gust, crossWave);
   }
 
   usage() {
     return measureBuilders([
-      buildForestSky,
+      (ctx, u) => buildForestSky(ctx, u, this._cloudTexNode, this._uCloudReady),
       buildForestSun,
       (ctx, u) => buildGroundVertex(ctx, u, null, null),
       (ctx, u) => buildGroundFragment(ctx, u),
-      (ctx, u) => buildTreeVertex(ctx, u, FOREST_Y_MIN, FOREST_SPAN_Y, null, null),
+      (ctx, u) => buildTreeVertex(ctx, u, FOREST_Y_MIN, FOREST_SPAN_Y, null, null, this.forestUniforms),
       (ctx, u) => buildTreeFragment(ctx, u, undefined, undefined, false),
+      (ctx, u) => buildForestMistFragment(ctx, u, undefined, undefined, this.forestUniforms),
       (ctx, u) => buildSnowFragment(ctx, u, undefined, undefined, this.stormUniforms.uGust),
     ], this.uniforms);
   }
@@ -909,12 +1266,28 @@ export class ForestWorld extends World {
   }
 
   dispose() {
+    if (this._cloudRenderer && typeof this._cloudRenderer.dispose === 'function') {
+      try { this._cloudRenderer.dispose(); } catch { /* ignore */ }
+    }
+    this._cloudRenderer = null;
+    this._cloudCanvas = null;
+    this._canvasTexture = null;
+    this._fallbackTex = null;
+    this._cloudTexNode = null;
+    this._uCloudReady.value = 0;
+    this._cloudInitStarted = false;
+    this._cloudFailed = false;
+    this._lastCanvasW = 0;
+    this._lastCanvasH = 0;
+
     this._groundMesh = null;
     this._groundMat = null;
     this._nearTreesMesh = null;
     this._nearTreesMat = null;
     this._farTreesMesh = null;
     this._farTreesMat = null;
+    this._mistMesh = null;
+    this._mistMat = null;
     this._snowMesh = null;
     this._snowMat = null;
     this._builtTier = -1;
