@@ -434,8 +434,8 @@ export function headGazeTarget(leftWrist, rightWrist, activeWeight = 0.5, out = 
  */
 export function pedalFootAngles(pedals = null, out = null) {
   const res = out || {
-    leftAnklePitch: 0,
-    rightAnklePitch: 0,
+    leftAnklePitch: -0.16,
+    rightAnklePitch: -0.16,
     leftFootX: PEDAL_X.unaCorda,
     rightFootX: PEDAL_X.damper,
   };
@@ -515,4 +515,66 @@ export function handReplacementMode(characterActive, characterHasFingers, userHa
     suppressStandaloneHands: active && hasFingers,
     driveHandsSolver: handsOn || active,
   };
+}
+
+/**
+ * Seated clothing spring-bone drape guardrails and procedural leg/lap collider
+ * proportions (pure constants, zero Three.js imports).
+ */
+export const SEATED_CLOTHING_POLICY = Object.freeze({
+  // Ensures VRoid skirts authored with gravityPower = 0 still drape onto thighs & bench.
+  gravityFloor: 0.38,
+  // Relaxes stiff standing-pose restoration so skirts fold instead of fighting legs/bench.
+  stiffnessScale: 0.50,
+  stiffnessMin: 0.08,
+  // Calms cloth jitter against rigid bench/leg colliders.
+  dragFloor: 0.38,
+  // Extra clearance in scene units around seated thigh/lap/shin capsule colliders.
+  thighRadiusMargin: 0.45,
+  lapBridgeRadiusRatio: 0.90,
+  shinRadiusRatio: 0.72,
+  // Bench cushion + apron thickness below BENCH_TOP_Y in scene units.
+  benchThickness: 4.0,
+  // Joints whose parent head is above `benchTopY - topBiasMargin` pop upward onto the seat.
+  benchTopBiasMargin: 2.5,
+  // Warm-start settle pass on the first seated frame so skirts never spawn inside the bench.
+  settleSteps: 24,
+  settleStepDt: 1 / 60,
+  settleDragFloor: 0.72,
+  settleLiftBiasY: 2.5,
+});
+
+/**
+ * Compute world-space finite box collider bounds for the procedural piano bench
+ * cushion and apron from a `seatedAnchor()` descriptor. Reuses `out` when
+ * supplied so hot-path callers stay allocation-free.
+ */
+export function benchColliderBounds(anchor, out = null) {
+  const res = out || {
+    enabled: false,
+    min: [0, 0, 0],
+    max: [0, 0, 0],
+    topY: BENCH_TOP_Y,
+    frontZ: 0,
+    backZ: 0,
+  };
+  const show = Boolean(anchor?.showBench);
+  const bx = Number(anchor?.benchPos?.[0]) || 0;
+  const topY = Number.isFinite(anchor?.benchTopY) ? anchor.benchTopY : BENCH_TOP_Y;
+  const bz = Number(anchor?.benchPos?.[2]) || (SEATED_PELVIS_Z - 0.5);
+  const halfW = Math.max(1.0, (Number(anchor?.benchWidth) || BENCH_WIDTH) * 0.5);
+  const halfD = Math.max(1.0, (Number(anchor?.benchDepth) || BENCH_DEPTH) * 0.5);
+  const thickness = SEATED_CLOTHING_POLICY.benchThickness;
+
+  res.enabled = show;
+  res.min[0] = bx - halfW;
+  res.min[1] = topY - thickness;
+  res.min[2] = bz - halfD;
+  res.max[0] = bx + halfW;
+  res.max[1] = topY;
+  res.max[2] = bz + halfD;
+  res.topY = topY;
+  res.frontZ = bz - halfD;
+  res.backZ = bz + halfD;
+  return res;
 }

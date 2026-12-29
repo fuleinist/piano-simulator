@@ -1,6 +1,7 @@
 // Zero-allocation Three.js Verlet spring-bone solver for VRM 0.x & VRM 1.0
-// secondary animation (hair, bust/chest, clothing) with sphere & capsule
-// colliders and scale-invariant physics (WebGPU + WebGL 2 compatible).
+// secondary animation (hair, bust/chest, clothing) with VRM sphere/capsule
+// colliders, procedural world-space box/capsule/sphere colliders, segment
+// midpoint collision, and scale-invariant physics (WebGPU + WebGL 2 compatible).
 
 import * as THREE from 'three';
 import { extractSpringBones } from './characterspringparser.js';
@@ -28,6 +29,9 @@ export class CharacterSpringRig {
     this._currW = new THREE.Vector3();
     this._prevW = new THREE.Vector3();
     this._nextW = new THREE.Vector3();
+    this._midW = new THREE.Vector3();
+    this._midBeforeW = new THREE.Vector3();
+    this._boxClamped = new THREE.Vector3();
     this._restAxisW = new THREE.Vector3();
     this._dirW = new THREE.Vector3();
     this._dirParent = new THREE.Vector3();
@@ -47,7 +51,7 @@ export class CharacterSpringRig {
     this._identityQ = new THREE.Quaternion();
     this._centerInv = new THREE.Matrix4();
 
-    // Runtime collider records with pre-allocated world-space caches.
+    // Runtime VRM-authored collider records with pre-allocated world-space caches.
     this.colliders = parsed.colliders.map((c) => ({
       node: c.node,
       shape: c.shape,
@@ -58,6 +62,9 @@ export class CharacterSpringRig {
       worldTail: new THREE.Vector3(),
       worldRadius: c.radius * this.scale,
     }));
+
+    // Procedural world-space colliders (e.g. piano bench box, seated thigh/lap/shin capsules).
+    this.worldColliders = [];
 
     if (this.modelRoot && typeof this.modelRoot.updateMatrixWorld === 'function') {
       this.modelRoot.updateMatrixWorld(true);
@@ -122,11 +129,88 @@ export class CharacterSpringRig {
     });
 
     this.hasSprings = this.chains.length > 0;
+    this.hasClothingSprings = this.chains.some((c) => c.group === 'clothing');
     this.jointCount = this.chains.reduce((sum, c) => sum + c.joints.length, 0);
 
     if (this.hasSprings) {
       this.reset();
     }
+  }
+
+  /**
+   * Register a procedural world-space collider (`'box'`, `'capsule'`, or
+   * `'sphere'`) targeting specific semantic spring groups (default `['clothing']`).
+   * Returns the live handle so callers can update its coordinates in-place per
+   * frame with zero allocations.
+   */
+  addWorldCollider(spec = {}) {
+    const shape = spec.shape === 'box' || spec.shape === 'capsule' ? spec.shape : 'sphere';
+    const groupList = Array.isArray(spec.groups) && spec.groups.length > 0
+      ? spec.groups
+      : ['clothing'];
+    const handle = {
+      id: typeof spec.id === 'string' ? spec.id : `world-col-${this.worldColliders.length}`,
+      shape,
+      enabled: spec.enabled !== false,
+      groups: new Set(groupList),
+      min: new THREE.Vector3(
+        Number(spec.min?.[0]) || 0,
+        Number(spec.min?.[1]) || 0,
+        Number(spec.min?.[2]) || 0,
+      ),
+      max: new THREE.Vector3(
+        Number(spec.max?.[0]) || 0,
+        Number(spec.max?.[1]) || 0,
+        Number(spec.max?.[2]) || 0,
+      ),
+      start: new THREE.Vector3(
+        Number(spec.start?.[0]) || 0,
+        Number(spec.start?.[1]) || 0,
+        Number(spec.start?.[2]) || 0,
+      ),
+      end: new THREE.Vector3(
+        Number(spec.end?.[0]) || 0,
+        Number(spec.end?.[1]) || 0,
+        Number(spec.end?.[2]) || 0,
+      ),
+      center: new THREE.Vector3(
+        Number(spec.center?.[0]) || 0,
+        Number(spec.center?.[1]) || 0,
+        Number(spec.center?.[2]) || 0,
+      ),
+      radius: Math.max(0, Number(spec.radius) || 0),
+      topBiasMargin: Number.isFinite(spec.topBiasMargin) ? spec.topBiasMargin : 2.5,
+      topBias: Boolean(spec.topBias),
+    };
+    this.worldColliders.push(handle);
+    return handle;
+  }
+
+  /**
+   * Apply seated-clothing drape guardrails (gravity floor, relaxed standing
+   * stiffness, calm drag floor) to `clothing` chains only, leaving hair, bust,
+   * and other chains untouched.
+   */
+  applySeatedClothingProfile(policy) {
+    if (!this.hasSprings || !policy) return 0;
+    const gravityFloor = Number.isFinite(policy.gravityFloor) ? policy.gravityFloor : 0.38;
+    const stiffnessScale = Number.isFinite(policy.stiffnessScale) ? policy.stiffnessScale : 0.5;
+    const stiffnessMin = Number.isFinite(policy.stiffnessMin) ? policy.stiffnessMin : 0.08;
+    const dragFloor = Number.isFinite(policy.dragFloor) ? policy.dragFloor : 0.38;
+
+    let adjusted = 0;
+    for (let c = 0; c < this.chains.length; c++) {
+      const chain = this.chains[c];
+      if (chain.group !== 'clothing') continue;
+      for (let j = 0; j < chain.joints.length; j++) {
+        const joint = chain.joints[j];
+        joint.gravityPower = Math.max(joint.gravityPower, gravityFloor);
+        joint.stiffness = Math.max(stiffnessMin, joint.stiffness * stiffnessScale);
+        joint.dragForce = Math.max(joint.dragForce, dragFloor);
+        adjusted++;
+      }
+    }
+    return adjusted;
   }
 
   /**
@@ -171,6 +255,80 @@ export class CharacterSpringRig {
         }
         joint.currentTail.copy(this._currW);
         joint.prevTail.copy(this._currW);
+      }
+    }
+  }
+
+  /**
+   * Warm-start settle pass for seated clothing: resets `onlyGroup`, optionally
+   * pre-lifts tails slightly above bench/thigh traps (`liftBiasY`), runs
+   * `steps` damped substeps with all colliders active, and zeros residual
+   * velocity so the skirt starts calmly draped on the seat and lap.
+   */
+  settle(
+    steps = 24,
+    {
+      onlyGroup = 'clothing',
+      liftBiasY = 0,
+      stepDt = MAX_SUBSTEP,
+      dragFloor = 0.72,
+    } = {},
+  ) {
+    if (!this.hasSprings || steps <= 0) return;
+
+    this.reset(onlyGroup);
+
+    if (liftBiasY > 0) {
+      for (let c = 0; c < this.chains.length; c++) {
+        const chain = this.chains[c];
+        if (onlyGroup && chain.group !== onlyGroup) continue;
+
+        const center = chain.centerNode;
+        if (center) {
+          center.updateWorldMatrix(true, false);
+          this._centerInv.copy(center.matrixWorld).invert();
+        }
+
+        for (let j = 0; j < chain.joints.length; j++) {
+          const joint = chain.joints[j];
+          joint.node.updateWorldMatrix(true, false);
+          joint.node.getWorldPosition(this._headW);
+
+          if (center) {
+            this._currW.copy(joint.currentTail).applyMatrix4(center.matrixWorld);
+          } else {
+            this._currW.copy(joint.currentTail);
+          }
+
+          this._currW.y += liftBiasY;
+          const boneLenW = joint.boneLengthM * this.scale;
+          this._dirW.copy(this._currW).sub(this._headW);
+          if (this._dirW.lengthSq() > 1e-12) {
+            this._dirW.normalize();
+            this._currW.copy(this._headW).addScaledVector(this._dirW, boneLenW);
+          }
+
+          if (center) {
+            this._currW.applyMatrix4(this._centerInv);
+          }
+          joint.currentTail.copy(this._currW);
+          joint.prevTail.copy(this._currW);
+        }
+      }
+    }
+
+    const dt = Math.min(Math.max(Number(stepDt) || MAX_SUBSTEP, 1 / 120), MAX_SUBSTEP);
+    const nSteps = Math.min(120, Math.max(1, Math.trunc(steps)));
+    for (let i = 0; i < nSteps; i++) {
+      this.update(dt, { onlyGroup, dragFloorOverride: dragFloor });
+    }
+
+    // Zero residual velocity after warm-start so frame 1 is completely calm.
+    for (let c = 0; c < this.chains.length; c++) {
+      const chain = this.chains[c];
+      if (onlyGroup && chain.group !== onlyGroup) continue;
+      for (let j = 0; j < chain.joints.length; j++) {
+        chain.joints[j].prevTail.copy(chain.joints[j].currentTail);
       }
     }
   }
@@ -226,6 +384,173 @@ export class CharacterSpringRig {
       }
     }
     return pushed;
+  }
+
+  _projectOntoHorizontalPlane(ptW, headW, surfaceY, boneLenW, col) {
+    ptW.y = surfaceY;
+    if (!headW || !boneLenW || boneLenW <= 1e-6) return;
+    const dy = headW.y - surfaceY;
+    if (Math.abs(dy) >= boneLenW) return;
+    const horizNeeded = Math.sqrt(Math.max(0, boneLenW * boneLenW - dy * dy));
+    let hx = ptW.x - headW.x;
+    let hz = ptW.z - headW.z;
+    const hLen = Math.hypot(hx, hz);
+    if (hLen < horizNeeded) {
+      if (hLen > 1e-5) {
+        const k = horizNeeded / hLen;
+        hx *= k;
+        hz *= k;
+      } else {
+        // Perfectly vertical bone: fold outward from bench center in XZ.
+        const bcx = (col.min.x + col.max.x) * 0.5;
+        const bcz = (col.min.z + col.max.z) * 0.5;
+        let ox = headW.x - bcx;
+        let oz = headW.z - bcz;
+        const oLen = Math.hypot(ox, oz);
+        if (oLen > 1e-5) {
+          hx = (ox / oLen) * horizNeeded;
+          hz = (oz / oLen) * horizNeeded;
+        } else {
+          hx = 0;
+          hz = horizNeeded;
+        }
+      }
+      ptW.x = headW.x + hx;
+      ptW.z = headW.z + hz;
+    }
+  }
+
+  _resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW = 0) {
+    const min = col.min;
+    const max = col.max;
+    const cx = ptW.x < min.x ? min.x : ptW.x > max.x ? max.x : ptW.x;
+    const cy = ptW.y < min.y ? min.y : ptW.y > max.y ? max.y : ptW.y;
+    const cz = ptW.z < min.z ? min.z : ptW.z > max.z ? max.z : ptW.z;
+    this._boxClamped.set(cx, cy, cz);
+
+    this._push.copy(ptW).sub(this._boxClamped);
+    const distSq = this._push.lengthSq();
+    if (distSq > 1e-12) {
+      // Outside the AABB: apply smooth rounded-corner push within hitRadiusW.
+      if (distSq < hitRadiusW * hitRadiusW) {
+        const dist = Math.sqrt(distSq);
+        this._push.multiplyScalar(hitRadiusW / dist);
+        ptW.copy(this._boxClamped).add(this._push);
+        // If resting on the top surface with a steep downward bone, fold horizontally along the seat.
+        if (this._push.y > hitRadiusW * 0.7 && ptW.x >= min.x && ptW.x <= max.x && ptW.z >= min.z && ptW.z <= max.z) {
+          this._projectOntoHorizontalPlane(ptW, headW, max.y + hitRadiusW, boneLenW, col);
+        }
+        return true;
+      }
+      return false;
+    }
+
+    // Inside or on the AABB: push out along the minimum-penetration face.
+    // For joints rooted above the seat top, never eject downward through the bench.
+    const dTop = max.y - ptW.y;
+    const dBot = headW && headW.y >= max.y - col.topBiasMargin ? Infinity : ptW.y - min.y;
+    const dFront = ptW.z - min.z;
+    const dBack = max.z - ptW.z;
+    const dLeft = ptW.x - min.x;
+    const dRight = max.x - ptW.x;
+
+    let bestDist = dTop;
+    let axis = 0; // 0:+Y, 1:-Y, 2:-Z, 3:+Z, 4:-X, 5:+X
+    if (dBot < bestDist) { bestDist = dBot; axis = 1; }
+    if (dFront < bestDist) { bestDist = dFront; axis = 2; }
+    if (dBack < bestDist) { bestDist = dBack; axis = 3; }
+    if (dLeft < bestDist) { bestDist = dLeft; axis = 4; }
+    if (dRight < bestDist) { bestDist = dRight; axis = 5; }
+
+    if (axis === 0) {
+      this._projectOntoHorizontalPlane(ptW, headW, max.y + hitRadiusW, boneLenW, col);
+    } else if (axis === 1) {
+      ptW.y = min.y - hitRadiusW;
+    } else if (axis === 2) {
+      ptW.z = min.z - hitRadiusW;
+    } else if (axis === 3) {
+      ptW.z = max.z + hitRadiusW;
+    } else if (axis === 4) {
+      ptW.x = min.x - hitRadiusW;
+    } else {
+      ptW.x = max.x + hitRadiusW;
+    }
+    return true;
+  }
+
+  _hasWorldCollidersForGroup(group) {
+    for (let i = 0; i < this.worldColliders.length; i++) {
+      const col = this.worldColliders[i];
+      if (col.enabled && col.groups.has(group)) return true;
+    }
+    return false;
+  }
+
+  _resolveWorldColliders(ptW, headW, hitRadiusW, group, boneLenW = 0) {
+    let pushed = false;
+    for (let i = 0; i < this.worldColliders.length; i++) {
+      const col = this.worldColliders[i];
+      if (!col.enabled || !col.groups.has(group)) continue;
+
+      if (col.shape === 'box') {
+        if (this._resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW)) {
+          pushed = true;
+        }
+        continue;
+      }
+
+      const minDist = hitRadiusW + col.radius;
+      if (minDist <= 0) continue;
+
+      if (col.shape === 'capsule') {
+        this._segAB.copy(col.end).sub(col.start);
+        const abLenSq = this._segAB.lengthSq();
+        if (abLenSq > 1e-10) {
+          this._segAP.copy(ptW).sub(col.start);
+          let t = this._segAP.dot(this._segAB) / abLenSq;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          this._closest.copy(col.start).addScaledVector(this._segAB, t);
+        } else {
+          this._closest.copy(col.start);
+        }
+      } else {
+        this._closest.copy(col.center);
+      }
+
+      this._push.copy(ptW).sub(this._closest);
+      const distSq = this._push.lengthSq();
+      if (distSq < minDist * minDist) {
+        if (col.topBias && headW && headW.y >= this._closest.y - col.radius * 0.5) {
+          // Keep waist-rooted skirts draped over the top of thighs/lap rather than trapped underneath.
+          const dist = Math.sqrt(distSq);
+          if (dist <= 1e-6 || this._push.y < dist * 0.35) {
+            this._projectOntoHorizontalPlane(ptW, headW, this._closest.y + minDist, boneLenW, col);
+          } else {
+            this._push.multiplyScalar(minDist / dist);
+            ptW.copy(this._closest).add(this._push);
+          }
+        } else if (distSq > 1e-12) {
+          const dist = Math.sqrt(distSq);
+          this._push.multiplyScalar(minDist / dist);
+          ptW.copy(this._closest).add(this._push);
+        } else {
+          ptW.copy(this._closest);
+          ptW.y += minDist;
+        }
+        pushed = true;
+      }
+    }
+    return pushed;
+  }
+
+  _enforceBoneLength(nextW, headW, restAxisW, boneLenW) {
+    this._dirW.copy(nextW).sub(headW);
+    if (this._dirW.lengthSq() < 1e-12) {
+      this._dirW.copy(restAxisW);
+    } else {
+      this._dirW.normalize();
+    }
+    nextW.copy(headW).addScaledVector(this._dirW, boneLenW);
   }
 
   /**
@@ -288,7 +613,7 @@ export class CharacterSpringRig {
    * Step Verlet spring-bone integration forward by `dt` seconds.
    * Safe against frame drops (`dt` clamped & substepped) and scale-invariant.
    */
-  update(dt, { skipHair = false } = {}) {
+  update(dt, { skipHair = false, onlyGroup = null, dragFloorOverride = 0 } = {}) {
     if (!this.hasSprings) return;
     const clampedDt = Math.min(Math.max(Number(dt) || 0, 0), MAX_DT);
     if (clampedDt <= 1e-6) return;
@@ -296,12 +621,14 @@ export class CharacterSpringRig {
     const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(clampedDt / MAX_SUBSTEP)));
     const subDt = clampedDt / steps;
     const s = this.scale;
+    const hasWorldCols = this.worldColliders.length > 0;
 
     for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
       this._updateColliders();
 
       for (let c = 0; c < this.chains.length; c++) {
         const chain = this.chains[c];
+        if (onlyGroup && chain.group !== onlyGroup) continue;
         if (skipHair && chain.group === 'hair') continue;
 
         const center = chain.centerNode;
@@ -312,6 +639,7 @@ export class CharacterSpringRig {
 
         const joints = chain.joints;
         const colIndices = chain.colliderIndices;
+        const useWorldCols = hasWorldCols && this._hasWorldCollidersForGroup(chain.group);
 
         for (let j = 0; j < joints.length; j++) {
           const joint = joints[j];
@@ -343,34 +671,54 @@ export class CharacterSpringRig {
             .normalize();
 
           const boneLenW = joint.boneLengthM * s;
+          const effectiveDrag = dragFloorOverride > joint.dragForce ? dragFloorOverride : joint.dragForce;
 
           // Verlet integration: inertia + stiffness restoration + gravity.
-          this._inertia.copy(this._currW).sub(this._prevW).multiplyScalar(1 - joint.dragForce);
+          this._inertia.copy(this._currW).sub(this._prevW).multiplyScalar(1 - effectiveDrag);
           this._stiff.copy(this._restAxisW).multiplyScalar(joint.stiffness * subDt * s);
           this._grav.copy(joint.gravityDir).multiplyScalar(joint.gravityPower * subDt * s);
 
           this._nextW.copy(this._currW).add(this._inertia).add(this._stiff).add(this._grav);
 
           // Enforce exact bone length constraint.
-          this._dirW.copy(this._nextW).sub(this._headW);
-          if (this._dirW.lengthSq() < 1e-12) {
-            this._dirW.copy(this._restAxisW);
-          } else {
-            this._dirW.normalize();
-          }
-          this._nextW.copy(this._headW).addScaledVector(this._dirW, boneLenW);
+          this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
 
-          // Resolve sphere & capsule colliders, then re-enforce bone length.
+          const hitRadiusW = joint.hitRadius * s;
+
+          // Resolve VRM sphere & capsule colliders.
+          let pushed = false;
           if (colIndices.length > 0) {
-            const pushed = this._resolveColliders(this._nextW, joint.hitRadius * s, colIndices);
-            if (pushed) {
-              this._dirW.copy(this._nextW).sub(this._headW);
-              if (this._dirW.lengthSq() < 1e-12) {
-                this._dirW.copy(this._restAxisW);
+            if (this._resolveColliders(this._nextW, hitRadiusW, colIndices)) {
+              pushed = true;
+            }
+          }
+
+          if (pushed) {
+            this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
+          }
+
+          // Resolve procedural world colliders (bench box, seated thigh/lap/shin capsules)
+          // with 2 projection passes + segment midpoint check so steep downward skirt bones
+          // fold smoothly along the seat and over the thighs without re-entering on length clamp.
+          if (useWorldCols) {
+            for (let pass = 0; pass < 2; pass++) {
+              if (this._resolveWorldColliders(this._nextW, this._headW, hitRadiusW, chain.group, boneLenW)) {
+                this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
               } else {
-                this._dirW.normalize();
+                break;
               }
-              this._nextW.copy(this._headW).addScaledVector(this._dirW, boneLenW);
+            }
+
+            this._midW.copy(this._headW).add(this._nextW).multiplyScalar(0.5);
+            this._midBeforeW.copy(this._midW);
+            if (this._resolveWorldColliders(this._midW, this._headW, hitRadiusW, chain.group, boneLenW * 0.5)) {
+              this._nextW.x += (this._midW.x - this._midBeforeW.x) * 1.5;
+              this._nextW.y += (this._midW.y - this._midBeforeW.y) * 1.5;
+              this._nextW.z += (this._midW.z - this._midBeforeW.z) * 1.5;
+              this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
+              if (this._resolveWorldColliders(this._nextW, this._headW, hitRadiusW, chain.group, boneLenW)) {
+                this._enforceBoneLength(this._nextW, this._headW, this._restAxisW, boneLenW);
+              }
             }
           }
 

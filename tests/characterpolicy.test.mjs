@@ -19,6 +19,8 @@ import {
   cycleCharacterPreset,
   characterModelUrls,
   seatedAnchor,
+  benchColliderBounds,
+  SEATED_CLOTHING_POLICY,
   pedalTargets,
   handTargetOffset,
   solveTwoBoneIK,
@@ -254,5 +256,35 @@ describe('camera occlusion and hand replacement policy', () => {
     assert.doesNotMatch(src, /from\s+['"]three/);
     assert.doesNotMatch(src, /from\s+['"]tone/);
     assert.doesNotMatch(src, /\b(document|window|localStorage)\b/);
+  });
+});
+
+describe('seated clothing bench collider policy', () => {
+  it('computes finite bench AABB bounds for grand/upright and disables for keys', () => {
+    const grand = seatedAnchor('grand', 1.62);
+    const out = { enabled: false, min: [0, 0, 0], max: [0, 0, 0], topY: 0, frontZ: 0, backZ: 0 };
+    const b = benchColliderBounds(grand, out);
+    assert.equal(b, out, 'must reuse caller-supplied out object');
+    assert.equal(b.enabled, true);
+    assert.equal(b.max[1], grand.benchTopY);
+    assert.equal(b.min[1], grand.benchTopY - SEATED_CLOTHING_POLICY.benchThickness);
+    assert.ok(b.frontZ < grand.benchPos[2] && b.backZ > grand.benchPos[2]);
+    assert.ok(Math.abs((b.max[0] - b.min[0]) - grand.benchWidth) < 1e-6);
+    assert.ok(Math.abs((b.max[2] - b.min[2]) - grand.benchDepth) < 1e-6);
+
+    const upright = seatedAnchor('upright', 1.62);
+    const bu = benchColliderBounds(upright);
+    assert.equal(bu.enabled, true);
+    assert.ok(bu.frontZ < b.frontZ, 'upright bench sits closer to piano than grand');
+
+    const keys = seatedAnchor('keys', 1.62);
+    const bk = benchColliderBounds(keys);
+    assert.equal(bk.enabled, false, 'keys-only mode hides bench and disables bench collider');
+  });
+
+  it('keeps SEATED_CLOTHING_POLICY guardrails within physically stable bounds', () => {
+    assert.ok(SEATED_CLOTHING_POLICY.gravityFloor >= 0.25 && SEATED_CLOTHING_POLICY.gravityFloor <= 0.8);
+    assert.ok(SEATED_CLOTHING_POLICY.stiffnessScale > 0.1 && SEATED_CLOTHING_POLICY.stiffnessScale < 1.0);
+    assert.ok(SEATED_CLOTHING_POLICY.settleSteps >= 12 && SEATED_CLOTHING_POLICY.settleSteps <= 60);
   });
 });

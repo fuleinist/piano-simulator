@@ -14,6 +14,8 @@ import {
   headGazeTarget,
   pedalFootAngles,
   characterVisibilityPolicy,
+  benchColliderBounds,
+  SEATED_CLOTHING_POLICY,
 } from './characterpolicy.js';
 import { extractHumanoidBones, vrmFacingYaw } from './characterbones.js';
 import { CharacterSpringRig } from './characterspring.js';
@@ -253,6 +255,12 @@ export class CharacterRig {
     });
     this.hasSprings = this.springRig.hasSprings;
     this._springInitialized = false;
+    this._benchBounds = benchColliderBounds(this.anchor);
+    this._seatedColliders = null;
+    if (this.springRig.hasClothingSprings) {
+      this.springRig.applySeatedClothingProfile(SEATED_CLOTHING_POLICY);
+      this._initSeatedColliders();
+    }
 
     // Pre-allocated scratch buffers (zero GC in update()).
     this._vA = new THREE.Vector3();
@@ -589,6 +597,134 @@ export class CharacterRig {
     );
   }
 
+  _initSeatedColliders() {
+    const groups = ['clothing'];
+    const thighR = this.anchor.thighRadius + SEATED_CLOTHING_POLICY.thighRadiusMargin;
+    const lapR = thighR * SEATED_CLOTHING_POLICY.lapBridgeRadiusRatio;
+    const shinR = thighR * SEATED_CLOTHING_POLICY.shinRadiusRatio;
+    const b = benchColliderBounds(this.anchor, this._benchBounds);
+
+    this._seatedColliders = {
+      bench: this.springRig.addWorldCollider({
+        id: 'seated-bench',
+        shape: 'box',
+        groups,
+        enabled: b.enabled,
+        min: b.min,
+        max: b.max,
+        topBiasMargin: SEATED_CLOTHING_POLICY.benchTopBiasMargin,
+      }),
+      leftThigh: this.springRig.addWorldCollider({
+        id: 'seated-left-thigh',
+        shape: 'capsule',
+        groups,
+        enabled: false,
+        topBias: true,
+        radius: thighR,
+      }),
+      rightThigh: this.springRig.addWorldCollider({
+        id: 'seated-right-thigh',
+        shape: 'capsule',
+        groups,
+        enabled: false,
+        topBias: true,
+        radius: thighR,
+      }),
+      lapBridge: this.springRig.addWorldCollider({
+        id: 'seated-lap-bridge',
+        shape: 'capsule',
+        groups,
+        enabled: false,
+        topBias: true,
+        radius: lapR,
+      }),
+      leftShin: this.springRig.addWorldCollider({
+        id: 'seated-left-shin',
+        shape: 'capsule',
+        groups,
+        enabled: false,
+        radius: shinR,
+      }),
+      rightShin: this.springRig.addWorldCollider({
+        id: 'seated-right-shin',
+        shape: 'capsule',
+        groups,
+        enabled: false,
+        radius: shinR,
+      }),
+    };
+  }
+
+  _syncSeatedColliders() {
+    const sc = this._seatedColliders;
+    if (!sc) return;
+
+    const b = benchColliderBounds(this.anchor, this._benchBounds);
+    sc.bench.enabled = b.enabled;
+    sc.bench.min.set(b.min[0], b.min[1], b.min[2]);
+    sc.bench.max.set(b.max[0], b.max[1], b.max[2]);
+
+    const thighR = this.anchor.thighRadius + SEATED_CLOTHING_POLICY.thighRadiusMargin;
+    const lapR = thighR * SEATED_CLOTHING_POLICY.lapBridgeRadiusRatio;
+    const shinR = thighR * SEATED_CLOTHING_POLICY.shinRadiusRatio;
+
+    const lUp = this.bones.leftUpperLeg;
+    const lLo = this.bones.leftLowerLeg;
+    const lFt = this.bones.leftFoot;
+    const rUp = this.bones.rightUpperLeg;
+    const rLo = this.bones.rightLowerLeg;
+    const rFt = this.bones.rightFoot;
+
+    const hasLThigh = Boolean(lUp && lLo);
+    const hasRThigh = Boolean(rUp && rLo);
+
+    if (hasLThigh) {
+      lUp.getWorldPosition(sc.leftThigh.start);
+      lLo.getWorldPosition(sc.leftThigh.end);
+      sc.leftThigh.radius = thighR;
+      sc.leftThigh.enabled = true;
+    } else {
+      sc.leftThigh.enabled = false;
+    }
+
+    if (hasRThigh) {
+      rUp.getWorldPosition(sc.rightThigh.start);
+      rLo.getWorldPosition(sc.rightThigh.end);
+      sc.rightThigh.radius = thighR;
+      sc.rightThigh.enabled = true;
+    } else {
+      sc.rightThigh.enabled = false;
+    }
+
+    if (hasLThigh && hasRThigh) {
+      // Transverse lap bridge at mid-thigh prevents skirts from sinking into the gap between legs.
+      sc.lapBridge.start.copy(sc.leftThigh.start).lerp(sc.leftThigh.end, 0.55);
+      sc.lapBridge.end.copy(sc.rightThigh.start).lerp(sc.rightThigh.end, 0.55);
+      sc.lapBridge.radius = lapR;
+      sc.lapBridge.enabled = true;
+    } else {
+      sc.lapBridge.enabled = false;
+    }
+
+    if (lLo && lFt) {
+      lLo.getWorldPosition(sc.leftShin.start);
+      lFt.getWorldPosition(sc.leftShin.end);
+      sc.leftShin.radius = shinR;
+      sc.leftShin.enabled = true;
+    } else {
+      sc.leftShin.enabled = false;
+    }
+
+    if (rLo && rFt) {
+      rLo.getWorldPosition(sc.rightShin.start);
+      rFt.getWorldPosition(sc.rightShin.end);
+      sc.rightShin.radius = shinR;
+      sc.rightShin.enabled = true;
+    } else {
+      sc.rightShin.enabled = false;
+    }
+  }
+
   setPianoModel(pianoModel) {
     if (pianoModel === this.pianoModel) return;
     this.pianoModel = pianoModel;
@@ -604,7 +740,16 @@ export class CharacterRig {
     this._applyRootPosition(this._smoothLeanX);
     if (this.springRig?.hasSprings) {
       this.root.updateMatrixWorld(true);
+      this._syncSeatedColliders();
       this.springRig.reset();
+      if (this.springRig.hasClothingSprings) {
+        this.springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, {
+          onlyGroup: 'clothing',
+          liftBiasY: SEATED_CLOTHING_POLICY.settleLiftBiasY,
+          stepDt: SEATED_CLOTHING_POLICY.settleStepDt,
+          dragFloor: SEATED_CLOTHING_POLICY.settleDragFloor,
+        });
+      }
     }
   }
 
@@ -959,12 +1104,22 @@ export class CharacterRig {
     // 6. Camera-preset occlusion & near-head protection (applies head scale)
     this._applyVisibilityPolicy(preset, camera);
 
-    // 7. VRM spring-bone secondary animation (hair & bust gravity/inertia).
-    // Seed tails after the first seated pose frame to prevent a launch-frame whip.
+    // 7. VRM spring-bone secondary animation (hair, bust & seated clothing).
+    // Seed tails after the first seated pose frame and warm-start clothing
+    // colliders so skirts drape calmly onto the bench and thighs without whip.
     if (this.springRig?.hasSprings) {
       this.root.updateMatrixWorld(true);
+      this._syncSeatedColliders();
       if (!this._springInitialized) {
         this.springRig.reset();
+        if (this.springRig.hasClothingSprings) {
+          this.springRig.settle(SEATED_CLOTHING_POLICY.settleSteps, {
+            onlyGroup: 'clothing',
+            liftBiasY: SEATED_CLOTHING_POLICY.settleLiftBiasY,
+            stepDt: SEATED_CLOTHING_POLICY.settleStepDt,
+            dragFloor: SEATED_CLOTHING_POLICY.settleDragFloor,
+          });
+        }
         this._springInitialized = true;
       } else {
         this.springRig.update(step, { skipHair: this._headHidden });

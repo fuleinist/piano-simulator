@@ -574,3 +574,131 @@ describe('CharacterRig spring-bone hair & bust physics integration', () => {
     });
   }
 });
+
+describe('CharacterRig seated clothing bench & leg collider integration', () => {
+  for (const format of ['vrm0', 'vrm1']) {
+    it(`keeps back/side skirt chains above BENCH_TOP_Y and settles cleanly on ${format}`, () => {
+      const gltf = buildSyntheticVrmGltf(format);
+      const { scene, parser } = gltf;
+      const nodes = parser.json.nodes;
+      const associations = parser.associations;
+      const hips = scene.getObjectByName('hips');
+      const fwd = format === 'vrm0' ? -1 : 1;
+
+      const addBone = (name, parent, x, y, z) => {
+        const b = new THREE.Bone();
+        b.name = name;
+        b.position.set(x, y, z);
+        parent.add(b);
+        const idx = nodes.length;
+        nodes.push({ name });
+        associations.set(b, { nodes: idx });
+        return { bone: b, idx };
+      };
+
+      // Back skirt chain behind hips (-fwd in model space => +Z in world space).
+      const back0 = addBone('J_Sec_Skirt_Back_01', hips, 0, -0.03, -fwd * 0.12);
+      const back1 = addBone('J_Sec_Skirt_Back_02', back0.bone, 0, -0.18, -fwd * 0.02);
+      const back2 = addBone('J_Sec_Skirt_Back_End', back1.bone, 0, -0.18, -fwd * 0.01);
+
+      // Front skirt chain in front of hips (+fwd in model space => -Z in world space).
+      const front0 = addBone('J_Sec_Skirt_Front_01', hips, 0, -0.03, fwd * 0.12);
+      const front1 = addBone('J_Sec_Skirt_Front_02', front0.bone, 0, -0.18, fwd * 0.02);
+      const front2 = addBone('J_Sec_Skirt_Front_End', front1.bone, 0, -0.18, fwd * 0.01);
+
+      if (format === 'vrm0') {
+        parser.json.extensions.VRM.secondaryAnimation = {
+          colliderGroups: [],
+          boneGroups: [
+            {
+              comment: 'SkirtBack',
+              stiffiness: 1.2,
+              gravityPower: 0.0,
+              gravityDir: { x: 0, y: -1, z: 0 },
+              dragForce: 0.25,
+              center: -1,
+              hitRadius: 0.02,
+              bones: [back0.idx],
+              colliderGroups: [],
+            },
+            {
+              comment: 'SkirtFront',
+              stiffiness: 1.2,
+              gravityPower: 0.0,
+              gravityDir: { x: 0, y: -1, z: 0 },
+              dragForce: 0.25,
+              center: -1,
+              hitRadius: 0.02,
+              bones: [front0.idx],
+              colliderGroups: [],
+            },
+          ],
+        };
+      } else {
+        parser.json.extensions.VRMC_springBone = {
+          colliders: [],
+          colliderGroups: [],
+          springs: [
+            {
+              name: 'SkirtBack',
+              joints: [
+                { node: back0.idx, stiffness: 1.2, gravityPower: 0.0, gravityDir: [0, -1, 0], dragForce: 0.25, hitRadius: 0.02 },
+                { node: back1.idx, stiffness: 1.2, gravityPower: 0.0, gravityDir: [0, -1, 0], dragForce: 0.25, hitRadius: 0.02 },
+                { node: back2.idx },
+              ],
+              colliderGroups: [],
+            },
+            {
+              name: 'SkirtFront',
+              joints: [
+                { node: front0.idx, stiffness: 1.2, gravityPower: 0.0, gravityDir: [0, -1, 0], dragForce: 0.25, hitRadius: 0.02 },
+                { node: front1.idx, stiffness: 1.2, gravityPower: 0.0, gravityDir: [0, -1, 0], dragForce: 0.25, hitRadius: 0.02 },
+                { node: front2.idx },
+              ],
+              colliderGroups: [],
+            },
+          ],
+        };
+      }
+
+      const rig = new CharacterRig(gltf, { preset: { id: format, defaultHeightM: 1.62 }, pianoModel: 'grand' });
+      assert.equal(rig.springRig.hasClothingSprings, true);
+      assert.ok(rig.springRig.worldColliders.length >= 4, 'must register bench + leg/lap world colliders');
+
+      for (let i = 0; i < 30; i++) {
+        rig.update(0.016, { preset: 'side', energy: 0.25 });
+      }
+
+      const backMid = new THREE.Vector3();
+      const backTip = new THREE.Vector3();
+      const frontTip = new THREE.Vector3();
+      back1.bone.getWorldPosition(backMid);
+      back2.bone.getWorldPosition(backTip);
+      front2.bone.getWorldPosition(frontTip);
+
+      // Back skirt must never penetrate inside the bench box (either rests on BENCH_TOP_Y or drapes cleanly past the back edge).
+      const benchBackZ = rig.anchor.benchPos[2] + rig.anchor.benchDepth * 0.5;
+      assert.ok(
+        backMid.y >= BENCH_TOP_Y - 0.5 || backMid.z >= benchBackZ - 0.2,
+        `${format} back skirt mid (y=${backMid.y.toFixed(2)}, z=${backMid.z.toFixed(2)}) must rest on bench (${BENCH_TOP_Y}) or clear back edge (${benchBackZ.toFixed(2)})`,
+      );
+      assert.ok(
+        backTip.y >= BENCH_TOP_Y - 0.5 || backTip.z >= benchBackZ - 0.2,
+        `${format} back skirt tip (y=${backTip.y.toFixed(2)}, z=${backTip.z.toFixed(2)}) must not slice under bench`,
+      );
+      assert.ok(
+        Number.isFinite(frontTip.x) && Number.isFinite(frontTip.y) && Number.isFinite(frontTip.z),
+        `${format} front skirt tip must remain finite`,
+      );
+
+      // Switching piano models updates bench collider and re-settles cleanly.
+      rig.setPianoModel('upright');
+      rig.update(0.016, { preset: 'side', energy: 0.2 });
+      rig.setPianoModel('keys');
+      rig.update(0.016, { preset: 'side', energy: 0.2 });
+      assert.equal(rig._seatedColliders.bench.enabled, false, 'bench collider disables in keys-only mode');
+
+      rig.dispose();
+    });
+  }
+});
