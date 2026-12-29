@@ -9,7 +9,7 @@ export const OCEAN_CLOUD_DEFAULTS = Object.freeze({
   preset: 'dusk',
   coverage: 0.48,
   density: 0.78,
-  wind: 0.34,
+  wind: 0.68,
   turbulence: 0.28,
   sunElevation: 6.0,
   sunAzimuth: 168.0,
@@ -29,16 +29,16 @@ const OCEAN_CLOUD_TIERS = Object.freeze([
  * and Hasselman directional spreading across macro swell, wind-sea, and chop.
  */
 export const OCEAN_SPECTRUM = Object.freeze([
-  Object.freeze({ dir: [0.18, -0.984], freq: 0.19, speed: 0.96, amp: 0.84, steep: 0.36, orbital: 0.50, weight: 0.24, fadeNear: 88, fadeFar: 270 }),
-  Object.freeze({ dir: [-0.36, -0.933], freq: 0.31, speed: 1.22, amp: 0.58, steep: 0.34, orbital: 0.45, weight: 0.18, fadeNear: 72, fadeFar: 230 }),
-  Object.freeze({ dir: [0.49, -0.872], freq: 0.48, speed: 1.52, amp: 0.38, steep: 0.30, orbital: 0.39, weight: 0.14, fadeNear: 58, fadeFar: 185 }),
-  Object.freeze({ dir: [-0.62, -0.785], freq: 0.72, speed: 1.86, amp: 0.24, steep: 0.27, orbital: 0.33, weight: 0.11, fadeNear: 44, fadeFar: 145 }),
-  Object.freeze({ dir: [0.71, -0.704], freq: 1.04, speed: 2.24, amp: 0.15, steep: 0.24, orbital: 0.27, weight: 0.09, fadeNear: 34, fadeFar: 112 }),
-  Object.freeze({ dir: [-0.79, -0.613], freq: 1.46, speed: 2.66, amp: 0.10, steep: 0.21, orbital: 0.22, weight: 0.07, fadeNear: 25, fadeFar: 86 }),
-  Object.freeze({ dir: [0.88, -0.475], freq: 1.98, speed: 3.10, amp: 0.068, steep: 0.18, orbital: 0.18, weight: 0.06, fadeNear: 19, fadeFar: 66 }),
-  Object.freeze({ dir: [-0.24, -0.971], freq: 2.62, speed: 3.56, amp: 0.046, steep: 0.16, orbital: 0.14, weight: 0.05, fadeNear: 15, fadeFar: 52 }),
-  Object.freeze({ dir: [0.34, -0.940], freq: 3.38, speed: 4.04, amp: 0.032, steep: 0.14, orbital: 0.11, weight: 0.035, fadeNear: 12, fadeFar: 42 }),
-  Object.freeze({ dir: [-0.51, -0.860], freq: 4.25, speed: 4.54, amp: 0.022, steep: 0.12, orbital: 0.09, weight: 0.025, fadeNear: 10, fadeFar: 34 }),
+  Object.freeze({ dir: [0.18, -0.984], freq: 0.19, speed: 0.96, amp: 1.68, steep: 0.36, orbital: 0.36, weight: 0.24, fadeNear: 88, fadeFar: 270 }),
+  Object.freeze({ dir: [-0.36, -0.933], freq: 0.31, speed: 1.22, amp: 1.16, steep: 0.34, orbital: 0.32, weight: 0.18, fadeNear: 72, fadeFar: 230 }),
+  Object.freeze({ dir: [0.49, -0.872], freq: 0.48, speed: 1.52, amp: 0.76, steep: 0.30, orbital: 0.28, weight: 0.14, fadeNear: 58, fadeFar: 185 }),
+  Object.freeze({ dir: [-0.62, -0.785], freq: 0.72, speed: 1.86, amp: 0.48, steep: 0.27, orbital: 0.24, weight: 0.11, fadeNear: 44, fadeFar: 145 }),
+  Object.freeze({ dir: [0.71, -0.704], freq: 1.04, speed: 2.24, amp: 0.30, steep: 0.24, orbital: 0.20, weight: 0.09, fadeNear: 34, fadeFar: 112 }),
+  Object.freeze({ dir: [-0.79, -0.613], freq: 1.46, speed: 2.66, amp: 0.20, steep: 0.21, orbital: 0.16, weight: 0.07, fadeNear: 25, fadeFar: 86 }),
+  Object.freeze({ dir: [0.88, -0.475], freq: 1.98, speed: 3.10, amp: 0.136, steep: 0.18, orbital: 0.13, weight: 0.06, fadeNear: 19, fadeFar: 66 }),
+  Object.freeze({ dir: [-0.24, -0.971], freq: 2.62, speed: 3.56, amp: 0.092, steep: 0.16, orbital: 0.10, weight: 0.05, fadeNear: 15, fadeFar: 52 }),
+  Object.freeze({ dir: [0.34, -0.940], freq: 3.38, speed: 4.04, amp: 0.064, steep: 0.14, orbital: 0.08, weight: 0.035, fadeNear: 12, fadeFar: 42 }),
+  Object.freeze({ dir: [-0.51, -0.860], freq: 4.25, speed: 4.54, amp: 0.044, steep: 0.12, orbital: 0.065, weight: 0.025, fadeNear: 10, fadeFar: 34 }),
 ]);
 
 function clampFinite(value, min, max, fallback = min) {
@@ -77,9 +77,9 @@ export function stepOceanMotion(state, dt, input = null) {
   state.clock = (Number.isFinite(state.clock) ? state.clock : 0) + step;
   const seaState = clampFinite(oceanSeaStateEnvelope(state.clock) * (0.92 + 0.32 * energy) * windScale, 0.5, 1.8, 1.0);
 
-  const swellRate = 0.85 + 0.25 * seaState;
-  const chopRate = 0.90 + 0.40 * seaState;
-  const foamRate = 0.35 + 0.25 * seaState;
+  const swellRate = 1.70 + 0.50 * seaState;
+  const chopRate = 1.80 + 0.80 * seaState;
+  const foamRate = 0.70 + 0.50 * seaState;
 
   state.swellPhase = (Number.isFinite(state.swellPhase) ? state.swellPhase : 0) + step * swellRate;
   state.chopPhase = (Number.isFinite(state.chopPhase) ? state.chopPhase : 0) + step * chopRate;
@@ -99,9 +99,9 @@ export function stepOceanFoamField(foamA, foamB, rgbaOut, size, dt, swellPhase, 
   const n = size | 0;
   if (n <= 0 || !foamA || !foamB || !rgbaOut) return;
   const step = clampFinite(dt, 0, 0.1, 1 / 60);
-  const decay = Math.exp(-step * 0.42);
-  const advectY = step * (0.9 + 0.45 * seaState);
-  const advectX = step * 0.18 * seaState;
+  const decay = Math.exp(-step * 0.64);
+  const advectY = step * (1.8 + 0.90 * seaState);
+  const advectX = step * 0.36 * seaState;
   const ph = Number.isFinite(swellPhase) ? swellPhase : 0;
   const invN = 1 / n;
 
