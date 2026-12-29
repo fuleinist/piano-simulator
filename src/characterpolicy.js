@@ -553,7 +553,7 @@ export const SEATED_CLOTHING_POLICY = Object.freeze({
   ringMaxStretch: 1.24,
   ringMinCompress: 0.68,
   ringStiffness: 0.35,
-  ringIterations: 2,
+  ringIterations: 3,
 });
 
 /**

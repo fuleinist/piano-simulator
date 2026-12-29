@@ -644,7 +644,7 @@ export class CharacterSpringRig {
     }
   }
 
-  _resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW = 0) {
+  _resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW = 0, isMid = false) {
     const min = col.min;
     const max = col.max;
     const cx = ptW.x < min.x ? min.x : ptW.x > max.x ? max.x : ptW.x;
@@ -661,7 +661,8 @@ export class CharacterSpringRig {
         this._push.multiplyScalar(hitRadiusW / dist);
         ptW.copy(this._boxClamped).add(this._push);
         // If resting on the top surface with a steep downward bone, fold horizontally along the seat.
-        if (this._push.y > hitRadiusW * 0.7 && ptW.x >= min.x && ptW.x <= max.x && ptW.z >= min.z && ptW.z <= max.z) {
+        // Midpoint samples keep the plain push-out so the joint tail is not teleported onto the seat.
+        if (!isMid && this._push.y > hitRadiusW * 0.7 && ptW.x >= min.x && ptW.x <= max.x && ptW.z >= min.z && ptW.z <= max.z) {
           this._projectOntoHorizontalPlane(ptW, headW, max.y + hitRadiusW, boneLenW, col);
         }
         return true;
@@ -687,7 +688,11 @@ export class CharacterSpringRig {
     if (dRight < bestDist) { bestDist = dRight; axis = 5; }
 
     if (axis === 0) {
-      this._projectOntoHorizontalPlane(ptW, headW, max.y + hitRadiusW, boneLenW, col);
+      if (isMid) {
+        ptW.y = max.y + hitRadiusW;
+      } else {
+        this._projectOntoHorizontalPlane(ptW, headW, max.y + hitRadiusW, boneLenW, col);
+      }
     } else if (axis === 1) {
       ptW.y = min.y - hitRadiusW;
     } else if (axis === 2) {
@@ -710,14 +715,14 @@ export class CharacterSpringRig {
     return false;
   }
 
-  _resolveWorldColliders(ptW, headW, hitRadiusW, group, boneLenW = 0) {
+  _resolveWorldColliders(ptW, headW, hitRadiusW, group, boneLenW = 0, isMid = false) {
     let pushed = false;
     for (let i = 0; i < this.worldColliders.length; i++) {
       const col = this.worldColliders[i];
       if (!col.enabled || !col.groups.has(group)) continue;
 
       if (col.shape === 'box') {
-        if (this._resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW)) {
+        if (this._resolveBoxCollider(ptW, headW, hitRadiusW, col, boneLenW, isMid)) {
           pushed = true;
         }
         continue;
@@ -744,7 +749,10 @@ export class CharacterSpringRig {
       this._push.copy(ptW).sub(this._closest);
       const distSq = this._push.lengthSq();
       if (distSq < minDist * minDist) {
-        if (col.topBias && headW && headW.y >= this._closest.y - col.radius * 0.5) {
+        // Midpoint samples take the radial push instead of snapping onto the capsule top. A large
+        // top snap on the midpoint (up to hitRadius + radius in one frame) makes the tail launch,
+        // fall back, and re-snap every few frames as a visible limit cycle near the bench/thighs.
+        if (col.topBias && !isMid && headW && headW.y >= this._closest.y - col.radius * 0.5) {
           // Keep waist-rooted skirts draped over the top of thighs/lap rather than trapped underneath.
           const dist = Math.sqrt(distSq);
           if (dist <= 1e-6 || this._push.y < dist * 0.35) {
@@ -1041,7 +1049,7 @@ export class CharacterSpringRig {
 
             this._midW.copy(this._headW).add(this._nextW).multiplyScalar(0.5);
             this._midBeforeW.copy(this._midW);
-            if (this._resolveWorldColliders(this._midW, this._headW, hitRadiusW, chain.group, boneLenW * 0.5)) {
+            if (this._resolveWorldColliders(this._midW, this._headW, hitRadiusW, chain.group, boneLenW * 0.5, true)) {
               hitWorldCol = true;
               this._nextW.x += (this._midW.x - this._midBeforeW.x) * 1.5;
               this._nextW.y += (this._midW.y - this._midBeforeW.y) * 1.5;
