@@ -1,27 +1,29 @@
-// Pure policy, spectral wave, and procedural micro-texture helpers for the
-// 3D sunset ocean backdrop (inspired by noniv/web-ocean's physically grounded
-// shading, LEAN slope variance, Jacobian whitecaps, and bubble-lace foam).
-// Zero Three.js or DOM imports so every formula, monotonic gust integrator,
-// tileable micro-texture generator, and persistent foam advection step is
-// Node-testable and zero-allocation on the per-frame hot path.
+// Pure policy, 2D JONSWAP/Donelan-Banner spectral FFT wave-map synthesis, and
+// procedural micro-texture helpers for the 3D midday ocean backdrop (inspired
+// by noniv/web-ocean's physically grounded shading, hardware mip-mapped LEAN
+// slope variance, Jacobian whitecaps, and bubble-lace foam).
+// Zero Three.js or DOM imports so every formula, 2D IFFT map baker, monotonic
+// motion integrator, and persistent foam advection step is Node-testable and
+// zero-allocation on the per-frame hot path.
 
 const PI = Math.PI;
 const TAU = PI * 2;
 const GRAV = 9.81;
 const SURF_TENSION = 7.4e-5; // surface tension / water density (m^3/s^2)
 
-/** Sunset dusk volumetric cloud defaults for Cloud Lab sky & water reflection. */
+/** Midday volumetric cumulus defaults for Cloud Lab sky & water reflection. */
 export const OCEAN_CLOUD_DEFAULTS = Object.freeze({
-  form: 'stratus',
-  preset: 'dusk',
-  coverage: 0.44,
-  density: 0.76,
-  wind: 0.68,
-  turbulence: 0.30,
-  sunElevation: 4.5,
-  sunAzimuth: 168.0,
-  exposure: 1.08,
-  silverLining: 0.72,
+  cloud: 'cumulus',
+  lighting: 'alpine',
+  density: 0.72,
+  erosion: 1.48,
+  wind: 0.58,
+  scattering: 1.05,
+  rays: 0.45,
+  exposure: 0.0,
+  haze: 0.68,
+  elevation: 38.0,
+  bearing: -20.0,
 });
 
 const OCEAN_CLOUD_TIERS = Object.freeze([
@@ -31,25 +33,27 @@ const OCEAN_CLOUD_TIERS = Object.freeze([
 ]);
 
 /**
- * Physically motivated ocean optical & shading parameters tuned to match
- * web-ocean's sunset sea look while preserving piano readability across all
- * five camera presets.
+ * Physically motivated midday open-ocean optical & shading parameters modeled
+ * on web-ocean's shading equations while preserving piano readability across
+ * all five camera presets.
  */
 export const OCEAN_RENDER_PARAMS = Object.freeze({
-  /** Turbid coastal teal-blue upwelling body scatter (linear RGB). */
-  waterBody: Object.freeze([0.022, 0.104, 0.130]),
-  /** Emerald-jade backlit wave-crest subsurface scattering (linear RGB). */
-  sssColor: Object.freeze([0.046, 0.178, 0.130]),
-  sssStrength: 1.85,
+  /** Deep midday sapphire-cobalt upwelling water body (linear RGB). */
+  waterBody: Object.freeze([0.006, 0.038, 0.088]),
+  /** Sunlit translucent turquoise-emerald wave-crest SSS (linear RGB). */
+  sssColor: Object.freeze([0.018, 0.240, 0.255]),
+  sssStrength: 2.35,
+  /** Maximum encoded 2D wave slope magnitude in `buildOceanSpectralMaps`. */
+  slopeMax: 0.85,
   /** Base unresolved capillary slope variance & far-field Cox-Munk ramp. */
-  unresolvedVariance: 0.0024,
-  farSheenVariance: 0.0068,
+  unresolvedVariance: 0.0018,
+  farSheenVariance: 0.0052,
   /** Jacobian determinant threshold & gain where wave crests fold into foam. */
-  foamJacobianThreshold: 0.54,
-  foamJacobianGain: 2.35,
-  foamIntensity: 1.05,
-  /** Exponential marine haze extinction per scene unit (linear RGB). */
-  fogExtinction: Object.freeze([0.0022, 0.0029, 0.0044]),
+  foamJacobianThreshold: 0.64,
+  foamJacobianGain: 2.25,
+  foamIntensity: 0.96,
+  /** Exponential midday marine aerial haze extinction per scene unit (linear RGB). */
+  fogExtinction: Object.freeze([0.0016, 0.0021, 0.0029]),
   /** Wind direction unit vector in world XZ (x, z) for gusts & foam streaks. */
   windDir: Object.freeze([0.18, 0.984]),
 });
@@ -66,7 +70,7 @@ export function oceanDispersionOmega(k) {
 /**
  * Full 2D horizontal-displacement surface Jacobian determinant:
  * J = (1 + jxx) * (1 + jzz) - jxz^2.
- * Flat water gives J = 1; steep choppy crests fold toward J <= 0.54.
+ * Flat water gives J = 1; steep choppy crests fold toward J <= 0.64.
  */
 export function oceanJacobian(jxx, jzz, jxz) {
   const ax = Number.isFinite(jxx) ? jxx : 0;
@@ -104,16 +108,16 @@ export function oceanSmithLambda(cotTheta, directionalVariance) {
  * and choppy short waves.
  */
 export const OCEAN_SPECTRUM = Object.freeze([
-  Object.freeze({ dir: [0.16, -0.987], freq: 0.18, speed: 0.94, amp: 1.72, steep: 0.38, orbital: 0.42, weight: 0.24, fadeNear: 92, fadeFar: 280 }),
-  Object.freeze({ dir: [-0.28, -0.960], freq: 0.30, speed: 1.20, amp: 1.18, steep: 0.35, orbital: 0.36, weight: 0.18, fadeNear: 76, fadeFar: 240 }),
-  Object.freeze({ dir: [0.46, -0.888], freq: 0.47, speed: 1.50, amp: 0.78, steep: 0.32, orbital: 0.31, weight: 0.14, fadeNear: 60, fadeFar: 192 }),
-  Object.freeze({ dir: [-0.59, -0.807], freq: 0.71, speed: 1.85, amp: 0.50, steep: 0.29, orbital: 0.26, weight: 0.11, fadeNear: 46, fadeFar: 150 }),
-  Object.freeze({ dir: [0.70, -0.714], freq: 1.03, speed: 2.23, amp: 0.32, steep: 0.26, orbital: 0.22, weight: 0.09, fadeNear: 35, fadeFar: 116 }),
-  Object.freeze({ dir: [-0.78, -0.626], freq: 1.45, speed: 2.65, amp: 0.21, steep: 0.23, orbital: 0.18, weight: 0.07, fadeNear: 26, fadeFar: 88 }),
-  Object.freeze({ dir: [0.87, -0.493], freq: 1.97, speed: 3.09, amp: 0.142, steep: 0.20, orbital: 0.14, weight: 0.06, fadeNear: 20, fadeFar: 68 }),
-  Object.freeze({ dir: [-0.24, -0.971], freq: 2.62, speed: 3.57, amp: 0.096, steep: 0.17, orbital: 0.11, weight: 0.05, fadeNear: 15, fadeFar: 54 }),
-  Object.freeze({ dir: [0.34, -0.940], freq: 3.40, speed: 4.07, amp: 0.066, steep: 0.15, orbital: 0.085, weight: 0.035, fadeNear: 12, fadeFar: 42 }),
-  Object.freeze({ dir: [-0.51, -0.860], freq: 4.30, speed: 4.58, amp: 0.045, steep: 0.13, orbital: 0.068, weight: 0.025, fadeNear: 10, fadeFar: 34 }),
+  Object.freeze({ dir: [0.16, -0.987], freq: 0.18, speed: 0.94, amp: 1.48, steep: 0.38, orbital: 0.44, weight: 0.24, fadeNear: 120, fadeFar: 360 }),
+  Object.freeze({ dir: [-0.28, -0.960], freq: 0.30, speed: 1.20, amp: 1.02, steep: 0.35, orbital: 0.38, weight: 0.18, fadeNear: 100, fadeFar: 310 }),
+  Object.freeze({ dir: [0.46, -0.888], freq: 0.47, speed: 1.50, amp: 0.68, steep: 0.32, orbital: 0.33, weight: 0.14, fadeNear: 82, fadeFar: 250 }),
+  Object.freeze({ dir: [-0.59, -0.807], freq: 0.71, speed: 1.85, amp: 0.44, steep: 0.29, orbital: 0.28, weight: 0.11, fadeNear: 64, fadeFar: 200 }),
+  Object.freeze({ dir: [0.70, -0.714], freq: 1.03, speed: 2.23, amp: 0.28, steep: 0.26, orbital: 0.23, weight: 0.09, fadeNear: 50, fadeFar: 160 }),
+  Object.freeze({ dir: [-0.78, -0.626], freq: 1.45, speed: 2.65, amp: 0.185, steep: 0.23, orbital: 0.19, weight: 0.07, fadeNear: 38, fadeFar: 126 }),
+  Object.freeze({ dir: [0.87, -0.493], freq: 1.97, speed: 3.09, amp: 0.125, steep: 0.20, orbital: 0.15, weight: 0.06, fadeNear: 28, fadeFar: 98 }),
+  Object.freeze({ dir: [-0.24, -0.971], freq: 2.62, speed: 3.57, amp: 0.084, steep: 0.17, orbital: 0.12, weight: 0.05, fadeNear: 22, fadeFar: 76 }),
+  Object.freeze({ dir: [0.34, -0.940], freq: 3.40, speed: 4.07, amp: 0.058, steep: 0.15, orbital: 0.09, weight: 0.035, fadeNear: 16, fadeFar: 58 }),
+  Object.freeze({ dir: [-0.51, -0.860], freq: 4.30, speed: 4.58, amp: 0.040, steep: 0.13, orbital: 0.07, weight: 0.025, fadeNear: 12, fadeFar: 44 }),
 ]);
 
 function clampFinite(value, min, max, fallback = min) {
@@ -184,6 +188,198 @@ function hash2Pair(ix, iy, salt) {
   const h1 = pcgHash((Math.imul(ix | 0, 73856093) ^ pcgHash((Math.imul(iy | 0, 19349663) + salt) >>> 0)) >>> 0);
   const h2 = pcgHash((h1 + 0x9e3779b9) >>> 0);
   return [(h1 >>> 8) / 16777216, (h2 >>> 8) / 16777216];
+}
+
+/**
+ * In-place 1D radix-2 inverse FFT (`sign = +1`, unnormalized) over `n` complex
+ * elements starting at `offset` with `stride`. `n` must be a power of 2.
+ */
+function ifft1d(re, im, n, offset, stride) {
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const pi = offset + i * stride;
+      const pj = offset + j * stride;
+      const tr = re[pi]; re[pi] = re[pj]; re[pj] = tr;
+      const ti = im[pi]; im[pi] = im[pj]; im[pj] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    const ang = TAU / len;
+    const wCos = Math.cos(ang);
+    const wSin = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let wr = 1.0;
+      let wi = 0.0;
+      for (let j = 0; j < half; j++) {
+        const uIdx = offset + (i + j) * stride;
+        const vIdx = offset + (i + j + half) * stride;
+        const ur = re[uIdx];
+        const ui = im[uIdx];
+        const vr = re[vIdx] * wr - im[vIdx] * wi;
+        const vi = re[vIdx] * wi + im[vIdx] * wr;
+        re[uIdx] = ur + vr;
+        im[uIdx] = ui + vi;
+        re[vIdx] = ur - vr;
+        im[vIdx] = ui - vi;
+        const nwr = wr * wCos - wi * wSin;
+        wi = wr * wSin + wi * wCos;
+        wr = nwr;
+      }
+    }
+  }
+}
+
+function ifft2d(re, im, n) {
+  for (let y = 0; y < n; y++) ifft1d(re, im, n, y * n, 1);
+  for (let x = 0; x < n; x++) ifft1d(re, im, n, x, n);
+}
+
+/**
+ * Synthesize a deterministic, tileable 2D JONSWAP + Donelan-Banner spectral
+ * ocean patch via radix-2 2D IFFT and pack TWO hardware-mipmap-ready RGBA8
+ * maps for per-pixel multi-scale wave slopes and exact LEAN second moments:
+ *
+ *   derivData (RGBA8):
+ *     R = (sx / slopeMax) * 0.5 + 0.5
+ *     G = (sz / slopeMax) * 0.5 + 0.5
+ *     B = normalized wave height [0, 1]
+ *     A = breaking-crest convergence / curvature [0, 1]
+ *
+ *   momentData (RGBA8):
+ *     R = (sx / slopeMax)^2         (E[sx^2] under hardware mipmaps)
+ *     G = (sz / slopeMax)^2         (E[sz^2] under hardware mipmaps)
+ *     B = (sx * sz / slopeMax^2) * 0.5 + 0.5  (E[sx * sz] under mipmaps)
+ *     A = min(1, hypot(sx, sz) / slopeMax)    (local slope magnitude)
+ */
+export function buildOceanSpectralMaps(size = 128) {
+  // Snap to nearest power of two in [16, 256].
+  let n = 16;
+  const target = clampFinite(size, 16, 256, 128);
+  while (n * 2 <= target) n *= 2;
+
+  const cells = n * n;
+  const hRe = new Float32Array(cells);
+  const hIm = new Float32Array(cells);
+  const sxRe = new Float32Array(cells);
+  const sxIm = new Float32Array(cells);
+  const szRe = new Float32Array(cells);
+  const szIm = new Float32Array(cells);
+  const cvRe = new Float32Array(cells);
+  const cvIm = new Float32Array(cells);
+
+  const patchL = 32.0; // physical domain size in meters
+  const dk = TAU / patchL;
+  const windX = OCEAN_RENDER_PARAMS.windDir[0];
+  const windZ = OCEAN_RENDER_PARAMS.windDir[1];
+  const kp = 0.24; // JONSWAP peak wavenumber
+
+  for (let iy = 0; iy < n; iy++) {
+    const mz = iy <= n / 2 ? iy : iy - n;
+    const kz = mz * dk;
+    for (let ix = 0; ix < n; ix++) {
+      const mx = ix <= n / 2 ? ix : ix - n;
+      const kx = mx * dk;
+      const k2 = kx * kx + kz * kz;
+      if (k2 < 1e-8) continue;
+
+      const k = Math.sqrt(k2);
+      const omega = oceanDispersionOmega(k);
+      const op = oceanDispersionOmega(kp);
+      const ratio = omega / op;
+
+      // JONSWAP-inspired spectral energy density with high-frequency capillary tail.
+      const pm = Math.exp(-1.25 / Math.pow(Math.max(ratio, 0.15), 4.0)) / Math.pow(k, 3.25);
+      const sigma = omega <= op ? 0.07 : 0.09;
+      const gammaExp = Math.exp(-0.5 * Math.pow((ratio - 1.0) / sigma, 2.0));
+      const jonswap = pm * Math.pow(3.3, gammaExp);
+
+      // Directional spreading aligned with wind + cross-sea component so ripples
+      // form authentic 3D pyramidal/diamond wavelets rather than 1D stripes.
+      const cosT = (kx * windX + kz * windZ) / k;
+      const align = Math.max(0.0, cosT);
+      const spread = 0.24 + 0.76 * (align * align * (0.55 + 0.45 * align));
+      const damp = Math.exp(-k2 * 0.0008);
+      const amp = Math.sqrt(Math.max(0, jonswap * spread * damp)) * dk;
+
+      // Box-Muller deterministic complex Gaussian random draw.
+      const [u1Raw, u2] = hash2Pair(ix + 11, iy + 29, 419);
+      const u1 = Math.max(1e-6, u1Raw);
+      const r = Math.sqrt(-2.0 * Math.log(u1)) * amp;
+      const theta = u2 * TAU;
+      const hr = r * Math.cos(theta);
+      const hi = r * Math.sin(theta);
+
+      const idx = iy * n + ix;
+      hRe[idx] = hr;
+      hIm[idx] = hi;
+
+      // Spatial derivatives in Fourier space: d/dx -> i * kx, d/dz -> i * kz.
+      sxRe[idx] = -hi * kx;
+      sxIm[idx] = hr * kx;
+      szRe[idx] = -hi * kz;
+      szIm[idx] = hr * kz;
+
+      // Horizontal convergence (negative Jacobian divergence ~ k * h) highlights
+      // sharp pinching crests where breaking foam originates.
+      const cWeight = Math.min(k, 4.5);
+      cvRe[idx] = hr * cWeight;
+      cvIm[idx] = hi * cWeight;
+    }
+  }
+
+  ifft2d(hRe, hIm, n);
+  ifft2d(sxRe, sxIm, n);
+  ifft2d(szRe, szIm, n);
+  ifft2d(cvRe, cvIm, n);
+
+  // Normalize RMS slopes cleanly so peak slopes span [-slopeMax, +slopeMax].
+  let sumS2 = 0;
+  let sumH2 = 0;
+  let sumC2 = 0;
+  for (let i = 0; i < cells; i++) {
+    sumS2 += sxRe[i] * sxRe[i] + szRe[i] * szRe[i];
+    sumH2 += hRe[i] * hRe[i];
+    sumC2 += cvRe[i] * cvRe[i];
+  }
+  const rmsSlope = Math.sqrt(sumS2 / (2 * cells)) || 1;
+  const rmsH = Math.sqrt(sumH2 / cells) || 1;
+  const rmsC = Math.sqrt(sumC2 / cells) || 1;
+
+  const slopeMax = OCEAN_RENDER_PARAMS.slopeMax;
+  const targetRmsSlope = slopeMax * 0.34;
+  const slopeScale = targetRmsSlope / rmsSlope;
+  const invSlopeMax = 1 / slopeMax;
+
+  const derivData = new Uint8Array(cells * 4);
+  const momentData = new Uint8Array(cells * 4);
+
+  for (let i = 0; i < cells; i++) {
+    const sx = clampFinite(sxRe[i] * slopeScale, -slopeMax, slopeMax, 0);
+    const sz = clampFinite(szRe[i] * slopeScale, -slopeMax, slopeMax, 0);
+    const sxN = sx * invSlopeMax; // [-1, 1]
+    const szN = sz * invSlopeMax; // [-1, 1]
+
+    const hNorm = clampFinite(hRe[i] / (rmsH * 4.2) + 0.5, 0, 1, 0.5);
+    const cNorm = clampFinite(cvRe[i] / (rmsC * 3.8) + 0.45, 0, 1, 0.45);
+    const magNorm = clampFinite(Math.hypot(sxN, szN), 0, 1, 0);
+
+    const p4 = i * 4;
+    derivData[p4] = Math.round((sxN * 0.5 + 0.5) * 255);
+    derivData[p4 + 1] = Math.round((szN * 0.5 + 0.5) * 255);
+    derivData[p4 + 2] = Math.round(hNorm * 255);
+    derivData[p4 + 3] = Math.round(cNorm * 255);
+
+    momentData[p4] = Math.round(clampFinite(sxN * sxN, 0, 1, 0) * 255);
+    momentData[p4 + 1] = Math.round(clampFinite(szN * szN, 0, 1, 0) * 255);
+    momentData[p4 + 2] = Math.round(clampFinite(sxN * szN * 0.5 + 0.5, 0, 1, 0.5) * 255);
+    momentData[p4 + 3] = Math.round(magNorm * 255);
+  }
+
+  return { derivData, momentData, slopeMax, size: n };
 }
 
 /**
@@ -267,7 +463,7 @@ export function buildOceanMicroTexture(size = 128) {
   return data;
 }
 
-/** Return the Cloud Lab volumetric dusk sky config for quality tier `0 | 1 | 2`. */
+/** Return the Cloud Lab volumetric midday sky config for quality tier `0 | 1 | 2`. */
 export function oceanCloudTierConfig(tier = 0) {
   const idx = Math.max(0, Math.min(OCEAN_CLOUD_TIERS.length - 1, tier | 0));
   return OCEAN_CLOUD_TIERS[idx];
@@ -311,8 +507,8 @@ export function stepOceanMotion(state, dt, input = null) {
 
 /**
  * Zero-allocation persistent foam advection step on a periodic 2D grid
- * (`size x size`). Injects breaking-crest whitecaps where synthetic spectral
- * swell energy crosses threshold, advects existing foam downwind, and decays
+ * (`size x size`). Injects breaking-crest whitecaps where spectral swell
+ * energy crosses threshold, advects existing foam downwind, and decays
  * persistent cover (R) slowly while decaying crest freshness (G) rapidly so
  * freshly broken crests read opaque & bright while aging trails break into
  * wind-aligned streaks.
