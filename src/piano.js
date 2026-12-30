@@ -10,7 +10,10 @@
 
 import * as THREE from 'three';
 import { MIDI_MIN } from './layout.js';
-import { FELT_BOUNCE_HEX, KEY_CONTACT_CONFIG, keyContactResponse, keyHighlight } from './keylight.js';
+import {
+  FELT_BOUNCE_HEX, FINGER_SHADOW_CONFIG, KEY_CONTACT_CONFIG,
+  accumulateFingertipShadows, keyContactResponse, keyHighlight,
+} from './keylight.js';
 import {
   CUSTOM_FINISH_SPEC, DEFAULT_MODEL_OPACITY, DEFAULT_PIANO_FINISH, DEFAULT_PIANO_MODEL,
   PIANO_DIMS, PIANO_FINISH_BY_ID, clampOpacity, findPianoFinish, formatOpacityPercent,
@@ -94,6 +97,8 @@ export class Piano {
     this._feltBounceColor = new THREE.Color(FELT_BOUNCE_HEX);
     this._scratchColor = new THREE.Color();
     this._contactQuery = { depth: 0, velocity: 0, black: false };
+    this._fingerShadows = new Float32Array(88);
+    this._fingerShadowStrength = 1;
     this._body = null;
 
     this._materials = createPianoMaterials();
@@ -301,6 +306,21 @@ export class Piano {
     return this._opacity;
   }
 
+  /**
+   * Feed per-frame world-space fingertip positions (`Float32Array` of `[x, y, z, ...]`)
+   * into overhead key-surface contact shading (zero hot-path allocations).
+   */
+  setFingertipPositions(tips, count = 0, opacity = 1) {
+    if (this._disposed) return;
+    const strength = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1;
+    this._fingerShadowStrength = strength;
+    if (!tips || !(count > 0) || strength <= 0.001) {
+      this._fingerShadows.fill(0);
+      return;
+    }
+    accumulateFingertipShadows(tips, count, this._fingerShadows);
+  }
+
   /** Drive the 3 physical brass pedals (`{ unaCorda, sostenuto, damper }`). */
   setPedals(pedals) {
     if (this._disposed || !pedals) return;
@@ -377,6 +397,7 @@ export class Piano {
       // alone washes out on bright ivory under tone mapping. Black keys stay
       // emissive-only (light.tint === 0) so they keep their satin-ebony contrast.
       key.mat.color.copy(key.baseColor).lerp(key.color, light.tint);
+      const hoverShadow = this._fingerShadows[i] * this._fingerShadowStrength;
       if (!key.black) {
         const prevAo = i > 0 ? list[i - 1].contact.creviceAo : 0;
         const nextAo = i + 1 < list.length ? list[i + 1].contact.creviceAo : 0;
@@ -384,9 +405,12 @@ export class Piano {
         const shade = Math.max(
           0.5,
           1 - c.creviceAo * KEY_CONTACT_CONFIG.selfCreviceShade
-            - neighborAo * KEY_CONTACT_CONFIG.neighborCreviceShade,
+            - neighborAo * KEY_CONTACT_CONFIG.neighborCreviceShade
+            - hoverShadow * FINGER_SHADOW_CONFIG.maxWhiteDarken,
         );
         if (shade < 1) key.mat.color.multiplyScalar(shade);
+      } else if (hoverShadow > 0) {
+        key.mat.color.multiplyScalar(1 - hoverShadow * FINGER_SHADOW_CONFIG.maxBlackDarken);
       }
 
       const gapScale = key.black
