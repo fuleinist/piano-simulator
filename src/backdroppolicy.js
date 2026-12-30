@@ -121,25 +121,25 @@ export const BACKDROPS = {
   },
   ocean: {
     label: 'Ocean',
-    // Blue hour: the sun sits low on the left after dusk, leaving a faint rose
-    // mist on the horizon and a silver twilight path across cobalt swells.
-    fog: 0x5c759a,
-    key: { color: 0xd0e2ff, intensity: 2.35, pos: [-10, 5.5, -44] },
-    hemi: { sky: 0x94bcf0, ground: 0x26446e, intensity: 0.9 },
-    rim: { color: 0x7db0f2, intensity: 1.15, pos: [24, 16, 26] },
-    warm: { color: 0xffb370, intensity: 56 },
-    treble: { color: 0xffc992, intensity: 34, pos: [22, 28, 4] },
-    environmentIntensity: 0.78,
+    // Golden sunset sea: a low horizon sun carves an anisotropic glitter path
+    // across turbid teal-blue swells with backlit jade crests and wispy clouds.
+    fog: 0xc99a7e,
+    key: { color: 0xffcfa0, intensity: 2.55, pos: [-8, 3.8, -46] },
+    hemi: { sky: 0x8db4e2, ground: 0x1e3f4e, intensity: 0.85 },
+    rim: { color: 0x74a8e8, intensity: 1.10, pos: [24, 16, 26] },
+    warm: { color: 0xffb574, intensity: 54 },
+    treble: { color: 0xffcb96, intensity: 34, pos: [22, 28, 4] },
+    environmentIntensity: 0.76,
     background: {
-      top: 0x0e1d3d,
-      mid: 0x365582,
-      bottom: 0x5c759a,
+      top: 0x11254a,
+      mid: 0x5a6e92,
+      bottom: 0xc99a7e,
       stars: false,
-      glow: { x: 0.32, y: 0.86, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
+      glow: { x: 0.36, y: 0.82, rx: 0.48, ry: 0.20, color: 0xffd7a0, strength: 0.68, disc: 0.022 },
     },
     shadow: 0.10,
-    shadowColor: 0x0a162c,
-    sun: [-10, 5.5, -44],
+    shadowColor: 0x0b1a2a,
+    sun: [-8, 3.8, -46],
   },
   beach: {
     label: 'Beach',
