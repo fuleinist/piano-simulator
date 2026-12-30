@@ -11,6 +11,8 @@
 // Every colour is a 0xRRGGBB integer in sRGB, which is how three's Color
 // constructor reads a hex. Positions are scene units.
 
+import { OCEAN_RENDER_PARAMS } from './oceanpolicy.js';
+
 // The stage numbers the plate and the far plane derive from. src/scene.js
 // imports these, so the fog, the camera limits and the plate agree.
 
@@ -121,25 +123,28 @@ export const BACKDROPS = {
   },
   ocean: {
     label: 'Ocean',
-    // Blue hour: the sun sits low on the left after dusk, leaving a faint rose
-    // mist on the horizon and a silver twilight path across cobalt swells.
-    fog: 0x5c759a,
-    key: { color: 0xd0e2ff, intensity: 2.35, pos: [-10, 5.5, -44] },
-    hemi: { sky: 0x94bcf0, ground: 0x26446e, intensity: 0.9 },
-    rim: { color: 0x7db0f2, intensity: 1.15, pos: [24, 16, 26] },
-    warm: { color: 0xffb370, intensity: 56 },
-    treble: { color: 0xffc992, intensity: 34, pos: [22, 28, 4] },
-    environmentIntensity: 0.78,
+    // Daylight open ocean: azure sky and deep sapphire swells over a sea set
+    // low beneath the keyboard, with turquoise crests and a tempered glitter path.
+    // The palette is 40% below the midday draft so the white keys stay legible.
+    fog: 0x748592,
+    key: { color: 0xfff8ec, intensity: 2.0, pos: [-16, 36, -44] },
+    hemi: { sky: 0x99ccfa, ground: 0x1b4c6e, intensity: 0.92 },
+    rim: { color: 0x82bfff, intensity: 0.95, pos: [24, 18, 26] },
+    warm: { color: 0xffe4be, intensity: 36 },
+    treble: { color: 0xfff0d4, intensity: 32, pos: [22, 28, 4] },
+    environmentIntensity: 0.82,
     background: {
-      top: 0x0e1d3d,
-      mid: 0x365582,
-      bottom: 0x5c759a,
+      top: 0x0d2c5c,
+      mid: 0x2d5580,
+      bottom: 0x748592,
       stars: false,
-      glow: { x: 0.32, y: 0.86, rx: 0.52, ry: 0.22, color: 0xe4b2a8, strength: 0.34, disc: 0 },
+      glow: { x: 0.36, y: 0.62, rx: 0.34, ry: 0.18, color: 0xfff8e8, strength: 0.56, disc: 0.022 },
     },
-    shadow: 0.10,
-    shadowColor: 0x0a162c,
-    sun: [-10, 5.5, -44],
+    shadow: 0.12,
+    shadowColor: 0x0d2842,
+    /** Shadow catcher on the water surface, `waterDrop` below the plate. */
+    shadowY: PLATE_Y - OCEAN_RENDER_PARAMS.waterDrop,
+    sun: [-16, 36, -44],
   },
   beach: {
     label: 'Beach',
