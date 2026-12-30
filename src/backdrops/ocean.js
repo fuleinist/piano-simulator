@@ -1,18 +1,19 @@
 import * as THREE from 'three';
 import {
-  DataTexture, LinearFilter, MeshBasicNodeMaterial, NoColorSpace,
-  RepeatWrapping, RGBAFormat, UnsignedByteType,
+  DataTexture, LinearFilter, LinearMipmapLinearFilter, MeshBasicNodeMaterial,
+  NoColorSpace, RepeatWrapping, RGBAFormat, UnsignedByteType,
 } from 'three/webgpu';
 import {
-  Fn, abs, atan, cameraPosition, clamp, cos, dot, exp, float, fract, fwidth,
-  length, max, mix, negate, normalize, positionLocal, positionView,
-  positionWorld, pow, reflect, screenCoordinate, sin, smoothstep, texture,
-  uniform, uv, varying, vec2, vec3, vec4,
+  Fn, abs, atan, cameraPosition, clamp, cos, dFdx, dFdy, dot, exp, float,
+  fract, fwidth, inverseSqrt, length, max, min, mix, negate, normalize,
+  positionLocal, positionView, positionWorld, pow, reflect, screenCoordinate,
+  select, sin, smoothstep, sqrt, step, texture, uniform, uv, varying,
+  vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
-  ROT, aerialPerspective, atmosphereScattering, createContext, fromSRGB,
-  hash12, invToneFit, keyGlow, toSRGB, toneFit,
+  ROT, atmosphereScattering, createContext, fromSRGB, hash12, hgPhase,
+  invToneFit, keyGlow, toSRGB, toneFit,
 } from '../backdropcommon.js';
 import {
   World, createSkyDomeMesh, createSunDiscMesh, hexToSceneLinear,
@@ -22,30 +23,42 @@ import { createCloudRenderer as defaultCreateCloudRenderer } from '../cloudlab/i
 import { cloudLabSimParams, stepCloudLabMotion } from '../cloudlabpolicy.js';
 import {
   OCEAN_CLOUD_DEFAULTS,
+  OCEAN_RENDER_PARAMS,
   OCEAN_SPECTRUM,
+  buildOceanMicroTexture,
+  buildOceanSpectralMaps,
   oceanCloudTierConfig,
   stepOceanFoamField,
   stepOceanMotion,
 } from '../oceanpolicy.js';
 
-// 3D blue-hour ocean built inside the plate's own frame (+X across the
-// keyboard, +Y toward the dusk horizon, +Z up out of the water surface).
-// Upgraded with:
-//   - 10-band JONSWAP-inspired directional spectral Gerstner cascades (10/6/3
-//     by tier) driven by monotonic C¹ sea-state & swell phase integration.
-//   - Persistent advected 2D foam trail texture (zero-alloc semi-Lagrangian
-//     advection + decay) blended with instantaneous Jacobian crest folding and
-//     wind-aligned Langmuir streaks.
-//   - Backlit wave-crest subsurface scattering (emerald/cyan transmission).
-//   - GGX microfacet BRDF with Toksvig slope-variance anti-aliasing for silky,
-//     alias-free dusk glitter across all 5 camera presets.
-//   - Shared Cloud Lab volumetric dusk sky coupled into both sky dome and
-//     Schlick Fresnel water reflections (with seamless analytic fallback).
+// 3D midday open ocean built inside the plate's own frame (+X across the
+// keyboard, +Y toward the horizon, +Z up out of the water surface).
+// Physically grounded architecture modeled on noniv/web-ocean:
+//   - 10-band JONSWAP + narrow-swell directional Gerstner cascades (10/6/3 by
+//     tier) with full 2x2 horizontal displacement Jacobian (jxx, jzz, jxz) and
+//     steep-crest slope normalization.
+//   - Three-scale drifting 2D JONSWAP/Donelan-Banner IFFT spectral slope &
+//     second-moment maps with hardware mipmaps (`LinearMipmapLinearFilter`),
+//     delivering true multi-directional wavelets and exact LEAN sub-pixel
+//     anisotropic slope covariance at every distance.
+//   - Wind gusts ("cat's paws") modulating fine capillary wavelets across the sea.
+//   - Anisotropic Gaussian midday sun glitter with Smith masking & Schlick
+//     Fresnel (F0 = 0.02, n = 1.333) plus grazing-angle visible-facet sky
+//     reflection and roughness-filtered horizon blur.
+//   - Deep sapphire upwelling body + translucent backlit & zenith-transmitted
+//     turquoise crest SSS + crest-locked Jacobian/spectral whitecaps with
+//     wind-aligned streaks and "swiss-cheese" Worley bubble-lace thresholding.
+//   - Crisp midday azure sky with sunlit white cumulus/cirrus clouds coupled
+//     with Cloud Lab (`cloud: 'cumulus', lighting: 'alpine'`), limb-darkened
+//     daylight solar disc, and seamless marine horizon aerial perspective.
 
 const SKY_RADIUS = 560;
 const SUN_DISTANCE = 520;
-const SUN_RADIUS = 54;
+const SUN_RADIUS = 44;
 const FOAM_GRID_SIZE = 48;
+const MICRO_TEX_SIZE = 128;
+const SPECTRAL_TEX_SIZE = 128;
 
 /** Real geometry and vertex-stage spectral cascade work per quality tier. */
 const OCEAN_TIERS = Object.freeze([
@@ -55,7 +68,7 @@ const OCEAN_TIERS = Object.freeze([
 ]);
 
 function createCloudPlaceholderTexture() {
-  const tex = new DataTexture(new Uint8Array([92, 117, 154, 255]), 1, 1, RGBAFormat, UnsignedByteType);
+  const tex = new DataTexture(new Uint8Array([122, 168, 224, 255]), 1, 1, RGBAFormat, UnsignedByteType);
   tex.colorSpace = NoColorSpace;
   tex.magFilter = LinearFilter;
   tex.minFilter = LinearFilter;
@@ -72,8 +85,8 @@ function createCloudPlaceholderTexture() {
 function createWaterGeometry(segments, halfExtent) {
   const geo = new THREE.PlaneGeometry(2, 2, segments, segments);
   const pos = geo.attributes.position;
-  const nearX = 56;
-  const nearY = 96;
+  const nearX = 64;
+  const nearY = 108;
   const farX = Math.max(100, halfExtent - nearX);
   const farY = Math.max(100, halfExtent - nearY);
 
@@ -90,8 +103,36 @@ function createWaterGeometry(segments, halfExtent) {
   return geo;
 }
 
-/** Shared blue-hour sky radiance with optional Cloud Lab volumetric dusk blend. */
-function evalOceanSkyLinear(dir, u, cloudTexNode = null, uCloudReady = null) {
+/** Schlick Fresnel for an air-water boundary (n = 1.333, F0 = 0.02). */
+function fresnelWater(cosTheta) {
+  const x = float(1.0).sub(clamp(cosTheta, 0.0, 1.0));
+  const x2 = x.mul(x);
+  return float(0.02).add(x2.mul(x2).mul(x).mul(0.98));
+}
+
+/** Smith masking/shadowing Lambda(a) for anisotropic Gaussian slope covariance. */
+function lambdaSmith(w, cov) {
+  const xz2 = max(dot(w.xz, w.xz), 1e-8);
+  const il = inverseSqrt(xz2);
+  const az = w.xz.mul(il);
+  const sig2 = az.x.mul(az.x).mul(cov.x)
+    .add(az.y.mul(az.y).mul(cov.y))
+    .add(az.x.mul(az.y).mul(cov.z).mul(2.0));
+  const cotT = w.y.mul(il);
+  const a = max(cotT, 1e-3).div(sqrt(max(sig2, 1e-7).mul(2.0)));
+  const a2 = a.mul(a);
+  const rational = float(1.0).sub(a.mul(1.259)).add(a2.mul(0.396))
+    .div(a.mul(3.535).add(a2.mul(2.181)).add(1e-6));
+  return select(a.greaterThanEqual(1.6), float(0.0), rational);
+}
+
+/**
+ * Shared midday sky radiance with analytic two-layer daylight clouds (bright
+ * sunlit white cumulus with cool blue-grey undersides + delicate high cirrus
+ * veil) and optional Cloud Lab volumetric midday cumulus blend. Uses the
+ * pre-baked tileable micro-texture so it incurs zero extra fBM/vnoise cost.
+ */
+function evalOceanSkyLinear(dir, u, cloudTexNode = null, uCloudReady = null, microTexNode = null) {
   const bg = BACKDROPS.ocean.background;
   const topLin = vec3(...hexToSceneLinear(bg.top));
   const midLin = vec3(...hexToSceneLinear(bg.mid));
@@ -101,11 +142,56 @@ function evalOceanSkyLinear(dir, u, cloudTexNode = null, uCloudReady = null) {
   const elev = clamp(dir.y, 0.0, 1.0);
   const sunDir = normalize(u.uSunDir);
 
-  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.64).toVar();
+  const skyLin = atmosphereScattering(dir, sunDir, botLin, midLin, topLin, glowLin, 0.72).toVar();
 
-  const sunDot = max(dot(dir, sunDir), 0.0);
-  const horizonMask = exp(dir.y.mul(dir.y).mul(-12.0));
-  skyLin.addAssign(glowLin.mul(pow(sunDot, 4.5).mul(0.22)).mul(horizonMask).mul(smoothstep(-0.08, 0.14, dir.y)));
+  const cosT = clamp(dot(dir, sunDir), -1.0, 1.0);
+  const sunDot = max(cosT, 0.0);
+  // Crisp midday solar aureole + subtle marine horizon brightening.
+  const aureole = pow(sunDot, 10.0).mul(0.22).add(pow(sunDot, 64.0).mul(0.45));
+  skyLin.addAssign(glowLin.mul(aureole).mul(smoothstep(-0.04, 0.10, dir.y)));
+
+  // Two-layer midday clouds (sunlit white cumulus + high wispy cirrus).
+  if (microTexNode) {
+    const mu = max(elev, 0.04);
+    const driftT = u.uTime.mul(0.0018);
+    const sunStep = sunDir.xz.div(max(length(sunDir.xz), 1e-4));
+    const sunWhite = vec3(1.0, 0.99, 0.96);
+
+    // Fair-weather midday cumulus puffs.
+    const loPlane = dir.xz.div(mu).mul(0.095).add(vec2(driftT, driftT.mul(0.32)));
+    const loFar = smoothstep(0.025, 0.18, elev).mul(float(1.0).sub(smoothstep(0.76, 0.99, elev).mul(0.30)));
+    const loSample = texture(microTexNode, loPlane);
+    const loDetail = texture(microTexNode, loPlane.mul(2.4).add(vec2(0.31, 0.67))).r;
+    const loDensity = clamp(loSample.b.mul(0.70).add(loDetail.mul(0.40)).sub(0.50).mul(2.35), 0.0, 1.0).mul(loFar);
+
+    const loSunSample = texture(microTexNode, loPlane.add(sunStep.mul(0.022)));
+    const loSunD = clamp(loSunSample.b.mul(0.84).add(loSunSample.r.mul(0.24)).sub(0.50).mul(2.2), 0.0, 1.0).mul(loFar);
+    const loRim = clamp(loDensity.sub(loSunD).mul(2.6), 0.0, 1.0);
+    const loTau = loDensity.mul(2.2);
+    const loAlpha = float(1.0).sub(exp(loTau.negate()));
+    const loTs = exp(loDensity.mul(0.55).add(loSunD.mul(1.05)).negate().mul(1.25));
+
+    const ph = mix(hgPhase(cosT, float(0.68)), hgPhase(cosT, float(-0.18)), 0.30);
+    const fwd = smoothstep(-0.25, 0.78, cosT);
+    const silver = sunWhite.mul(loTs).mul(ph).mul(mix(loAlpha.mul(0.40), loTau.mul(exp(loTau.negate())).mul(1.4), fwd)).mul(0.50);
+    const topLit = sunWhite.mul(loRim.mul(0.65).add(0.42)).mul(mix(float(1.0), loTs, 0.42)).mul(loAlpha);
+    const baseAmb = mix(midLin, topLin, 0.35).mul(loAlpha).mul(float(1.0).sub(loDensity.mul(0.28))).mul(0.68);
+    const loCol = silver.add(topLit.mul(0.95)).add(baseAmb);
+    const loVis = exp(float(0.042).div(mu).negate());
+
+    // Delicate high-altitude midday cirrus wisps.
+    const hiPlane = dir.xz.div(mu).mul(0.050).add(vec2(driftT.mul(0.40), 0.17));
+    const hiFar = smoothstep(0.04, 0.22, elev);
+    const hiTex = texture(microTexNode, hiPlane);
+    const hiDensity = clamp(hiTex.a.mul(0.66).add(hiTex.b.mul(0.34)).sub(0.56).mul(2.0), 0.0, 1.0).mul(hiFar);
+    const hiAlpha = clamp(hiDensity.mul(0.38), 0.0, 0.55);
+    const hiLit = mix(botLin.mul(0.95), sunWhite.mul(1.15), fwd.mul(0.45).add(0.35)).mul(hiAlpha);
+    const hiVis = exp(float(0.022).div(mu).negate());
+
+    const cloudRgb = loCol.mul(loVis).add(hiLit.mul(hiVis).mul(float(1.0).sub(loAlpha)));
+    const cloudHidden = clamp(loAlpha.mul(loVis).add(hiAlpha.mul(hiVis).mul(float(1.0).sub(loAlpha))), 0.0, 0.90);
+    skyLin.assign(skyLin.mul(float(1.0).sub(cloudHidden)).add(cloudRgb));
+  }
 
   if (cloudTexNode && uCloudReady) {
     const az = atan(dir.x, dir.z.negate());
@@ -113,49 +199,84 @@ function evalOceanSkyLinear(dir, u, cloudTexNode = null, uCloudReady = null) {
     const domeV = clamp(pow(elev, 0.72).mul(0.90).add(0.05), 0.002, 0.998);
     const volSrgb = texture(cloudTexNode, vec2(domeU, domeV)).rgb;
     const volLin = invToneFit(fromSRGB(volSrgb), u.uExposure);
-    const volMask = clamp(uCloudReady, 0.0, 1.0).mul(smoothstep(0.015, 0.12, elev));
-    skyLin.assign(mix(skyLin, volLin, volMask.mul(0.68)));
+    const volMask = clamp(uCloudReady, 0.0, 1.0).mul(smoothstep(0.02, 0.16, elev));
+    skyLin.assign(mix(skyLin, volLin, volMask.mul(0.48)));
   }
 
-  return skyLin;
+  return skyLin.mul(OCEAN_RENDER_PARAMS.lightScale);
 }
 
-/** Build the blue-hour horizon sky dome with Rayleigh/Mie dusk scattering into uFogColor. */
-function buildOceanSky(_ctx, u, cloudTexNode = null, uCloudReady = null) {
+/** The policy fog colour, dimmed in linear space by `OCEAN_RENDER_PARAMS.lightScale`. */
+function oceanFogCol(u) {
+  return toSRGB(fromSRGB(u.uFogColor).mul(OCEAN_RENDER_PARAMS.lightScale));
+}
+
+/** `finish` from backdropcommon with the ocean's dimmed fog colour. */
+function finishOcean(linearColor, u) {
+  const fogDepth = negate(positionView.z);
+  const cBase = toSRGB(toneFit(linearColor, u.uExposure));
+  const fogEnd = min(u.uFogFar.mul(2.4), 650.0);
+  const f = smoothstep(u.uFogNear, fogEnd, fogDepth);
+  const fog = f.mul(float(2.0).sub(f));
+  const cFog = mix(cBase, oceanFogCol(u), fog);
+  const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
+  return vec4(cFog.add(dither), 1.0);
+}
+
+/** Build the crisp midday ocean sky dome seamlessly meeting horizon aerial haze. */
+function buildOceanSky(_ctx, u, cloudTexNode = null, uCloudReady = null, microTexNode = null) {
   const dir = normalize(positionWorld.sub(cameraPosition));
   const elev = clamp(dir.y, 0.0, 1.0);
-  const skyLin = evalOceanSkyLinear(dir, u, cloudTexNode, uCloudReady);
+  const skyLin = evalOceanSkyLinear(dir, u, cloudTexNode, uCloudReady, microTexNode);
 
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
-  const horizonFog = exp(elev.mul(elev).negate().mul(22.0)).mul(0.92).add(float(1.0).sub(smoothstep(0.0, 0.24, elev)).mul(0.08));
-  const col = mix(skySrgb, u.uFogColor, clamp(horizonFog, 0.0, 1.0));
+  const horizonFog = exp(elev.mul(elev).negate().mul(34.0)).mul(0.76)
+    .add(float(1.0).sub(smoothstep(0.0, 0.16, elev)).mul(0.14));
+  const fogDim = oceanFogCol(u);
+  const col = mix(skySrgb, fogDim, clamp(horizonFog, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
 
-/** Build the low twilight sun disc billboard aligned on the glitter axis. */
+/** Build the limb-darkened midday solar disc billboard aligned on the glitter axis. */
 function buildOceanSun(_ctx, u) {
   const glowLin = hexToSceneLinear(BACKDROPS.ocean.background.glow.color);
   const p = uv().sub(0.5).mul(2.0);
   const r = length(p);
-  const halo = exp(r.mul(r).negate().mul(4.5)).mul(0.45);
-  const core = smoothstep(0.25, 0.06, r).mul(0.70);
-  const rimFade = smoothstep(1.0, 0.50, r);
-  const intensity = halo.add(core);
+  const discR = float(0.22);
+  const x = min(r.div(discR), 1.0);
+  const mu = sqrt(max(float(1.0).sub(x.mul(x)), 0.0));
+  // Solar limb darkening matching web-ocean's sunDisk() coefficients.
+  const limb = vec3(1.0, 1.0, 1.0).sub(vec3(0.397, 0.503, 0.652).mul(float(1.0).sub(mu)));
+  const discEdge = smoothstep(discR.add(0.025), discR.sub(0.025), r);
+  const halo = exp(r.mul(r).negate().mul(6.0)).mul(0.45);
+  const rimFade = smoothstep(1.0, 0.42, r);
 
-  const discCol = mix(vec3(...glowLin), mix(u.uSunColor, vec3(1.0, 0.78, 0.68), 0.55).mul(1.75), smoothstep(0.45, 0.0, r));
-  const cBase = toSRGB(toneFit(discCol.mul(intensity.add(0.35)), u.uExposure));
+  const sunScale = OCEAN_RENDER_PARAMS.lightScale;
+  const sunCore = vec3(1.0, 0.98, 0.93).mul(limb).mul(discEdge.mul(3.0 * sunScale));
+  const sunGlow = vec3(...glowLin).mul(halo.mul(1.05 * sunScale));
+  const cBase = toSRGB(toneFit(sunCore.add(sunGlow), u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
-  const alpha = clamp(intensity.mul(rimFade), 0.0, 1.0);
+  const alpha = clamp(discEdge.add(halo).mul(rimFade), 0.0, 1.0);
   return vec4(cBase.add(dither), alpha);
 }
 
 /**
  * Vertex stage: 3D Gerstner orbital wave displacement across `waveCount`
- * JONSWAP-weighted directional spectral cascades modulated by traveling swell
- * sets (`groupEnv`) and monotonic C¹ sea-state breathing.
+ * JONSWAP + narrow-swell directional cascades with full 2x2 horizontal
+ * Jacobian (jxx, jzz, jxz) and steep-crest slope normalization.
  */
-function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth, oceanUniforms = null) {
+function buildOceanVertex(
+  ctx,
+  u,
+  waveCount,
+  vWaveNormal,
+  vWaveCrest,
+  vWaveHeight,
+  vJacobian,
+  vViewDepth,
+  oceanUniforms = null,
+) {
   const pos = positionLocal;
   const t = oceanUniforms ? oceanUniforms.uSwellPhase : u.uTime;
   const seaState = oceanUniforms ? oceanUniforms.uSeaState : float(1.0);
@@ -164,27 +285,30 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
   const worldBase = vec3(pos.x, float(PLATE_Y), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
 
-  const nearLift = mix(float(1.62), float(0.42), smoothstep(18.0, 115.0, camDist));
-  const farFlat = float(1.0).sub(smoothstep(105.0, 265.0, camDist));
-  const energyScale = seaState.mul(float(1.0).add(energy.mul(0.78)));
+  // Natural open-ocean amplitude envelope (no near-camera bloat or premature mid-field flattening).
+  const nearLift = mix(float(1.08), float(0.72), smoothstep(25.0, 165.0, camDist));
+  const farFlat = float(1.0).sub(smoothstep(180.0, 420.0, camDist));
+  const energyScale = seaState.mul(float(1.0).add(energy.mul(0.65)));
 
   // Traveling ocean swell sets (wave-group packets) so wave amplitude rises & subsides organically.
-  const groupEnv = sin(dot(pos.xy, vec2(0.18, -0.984)).mul(0.040).sub(t.mul(0.42))).mul(0.26).add(0.86);
+  const groupEnv = sin(dot(pos.xy, vec2(0.16, -0.987)).mul(0.036).sub(t.mul(0.38))).mul(0.24).add(0.88);
 
   // Subtle low-frequency dispersion warp breaks residual periodicity across cascades.
   const wA = pos.x.mul(0.053).add(pos.y.mul(0.031)).add(t.mul(0.14));
   const wB = pos.x.mul(0.037).sub(pos.y.mul(0.061)).sub(t.mul(0.11));
-  const phaseWarp = sin(wA).mul(1.12).add(cos(wB).mul(0.88));
-  const warpDx = cos(wA).mul(1.12 * 0.053).sub(sin(wB).mul(0.88 * 0.037));
-  const warpDy = cos(wA).mul(1.12 * 0.031).add(sin(wB).mul(0.88 * 0.061));
+  const phaseWarp = sin(wA).mul(1.08).add(cos(wB).mul(0.84));
+  const warpDx = cos(wA).mul(1.08 * 0.053).sub(sin(wB).mul(0.84 * 0.037));
+  const warpDy = cos(wA).mul(1.08 * 0.031).add(sin(wB).mul(0.84 * 0.061));
 
   const dxOrb = float(0.0).toVar();
   const dyOrb = float(0.0).toVar();
   const h = float(0.0).toVar();
   const dhdx = float(0.0).toVar();
   const dhdy = float(0.0).toVar();
+  const jxxAcc = float(0.0).toVar();
+  const jzzAcc = float(0.0).toVar();
+  const jxzAcc = float(0.0).toVar();
   const crestAcc = float(0.0).toVar();
-  const foldAcc = float(0.0).toVar();
   let weightSum = 0;
 
   const count = Math.max(1, Math.min(OCEAN_SPECTRUM.length, waveCount | 0));
@@ -201,8 +325,9 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
     const c = cos(phase);
     const s2 = sin(phase.mul(2.0));
     const c2 = cos(phase.mul(2.0));
-    const sharp = float(0.20).mul(bandAtten);
-    const horiz = c.negate().mul(amp).mul(w.orbital).mul(bandAtten);
+    const sharp = float(0.22).mul(bandAtten);
+    const orbAmp = amp.mul(w.orbital).mul(bandAtten);
+    const horiz = c.negate().mul(orbAmp);
 
     dxOrb.addAssign(horiz.mul(w.dir[0]));
     dyOrb.addAssign(horiz.mul(w.dir[1]));
@@ -214,36 +339,60 @@ function buildOceanVertex(ctx, u, waveCount, vWaveNormal, vWaveCrest, vViewDepth
     dhdx.addAssign(slope.mul(dPhiDx));
     dhdy.addAssign(slope.mul(dPhiDy));
 
-    const jacFold = max(s.mul(w.steep).mul(bandAtten).mul(energyScale).mul(groupEnv), 0.0);
-    foldAcc.addAssign(jacFold.mul(w.weight));
+    // Full 2x2 horizontal displacement Jacobian (matching web-ocean's choppy crest folding).
+    const jScale = s.negate().mul(orbAmp).mul(w.freq).mul(0.95);
+    jxxAcc.addAssign(jScale.mul(w.dir[0] * w.dir[0]));
+    jzzAcc.addAssign(jScale.mul(w.dir[1] * w.dir[1]));
+    jxzAcc.addAssign(jScale.mul(w.dir[0] * w.dir[1]));
+
     crestAcc.addAssign(s.mul(0.5).add(0.5).mul(bandAtten.mul(0.65).add(0.35)).mul(w.weight));
   }
 
-  const normalW = normalize(vec3(dhdx.negate(), 1.0, dhdy));
-  const crest = clamp(crestAcc.div(Math.max(weightSum, 1e-4)).add(foldAcc.mul(1.18)), 0.0, 1.0);
+  // Divide height slopes by Jacobian diagonal terms for crisp choppy crests.
+  const jx = max(float(1.0).add(jxxAcc), 0.18);
+  const jz = max(float(1.0).add(jzzAcc), 0.18);
+  const J = float(1.0).add(jxxAcc).mul(float(1.0).add(jzzAcc)).sub(jxzAcc.mul(jxzAcc));
+
+  const normalW = normalize(vec3(dhdx.div(jx).negate(), 1.0, dhdy.div(jz)));
+  const crest = clamp(crestAcc.div(Math.max(weightSum, 1e-4)).add(max(float(0.92).sub(J), 0.0).mul(0.65)), 0.0, 1.0);
 
   if (vWaveNormal) vWaveNormal.assign(normalW);
   if (vWaveCrest) vWaveCrest.assign(crest);
+  if (vWaveHeight) vWaveHeight.assign(h);
+  if (vJacobian) vJacobian.assign(J);
   if (vViewDepth) vViewDepth.assign(camDist);
 
-  return vec3(pos.x.add(dxOrb), pos.y.add(dyOrb), pos.z.add(h));
+  return vec3(pos.x.add(dxOrb), pos.y.add(dyOrb), pos.z.add(h).sub(OCEAN_RENDER_PARAMS.waterDrop));
 }
 
 /**
- * Fragment stage: open-ocean cobalt body, backlit wave-crest subsurface
- * scattering (SSS), persistent advected foam trails + Jacobian whitecaps,
- * GGX + Toksvig anti-aliased sun glitter, Cloud Lab dusk sky Fresnel coupling,
- * uKeyTexture bioluminescent wakes, and Rayleigh/Mie aerial horizon haze.
+ * Fragment stage:
+ *   - 3-cascade drifting 2D JONSWAP IFFT spectral slopes & hardware mip-mapped
+ *     LEAN second moments (zero diagonal-normal artifacts, exact sub-pixel
+ *     anisotropic roughness at all distances)
+ *   - Wind gusts ("cat's paws") modulating fine capillary wavelets
+ *   - Full-strength midday anisotropic Gaussian sun glitter + Smith masking +
+ *     Schlick Fresnel
+ *   - Grazing-angle visible-facet sky reflection & roughness-filtered blur
+ *   - Deep sapphire upwelling body + backlit & zenith-transmitted turquoise SSS
+ *   - Crest-locked breaking whitecaps (vertex Jacobian + fragment spectral
+ *     convergence) + persistent downwind trails + "swiss-cheese" bubble lace
+ *   - Seamless midday marine aerial perspective
  */
 function buildOceanFragment(
   ctx,
   u,
   vWaveNormal = vec3(0, 1, 0),
   vWaveCrest = float(0.5),
+  vWaveHeight = float(0.0),
+  vJacobian = float(1.0),
   vViewDepth = float(50.0),
   cloudTexNode = null,
   uCloudReady = null,
   foamTexNode = null,
+  microTexNode = null,
+  derivTexNode = null,
+  momentTexNode = null,
   oceanUniforms = null,
 ) {
   const fogDepth = negate(positionView.z);
@@ -251,123 +400,310 @@ function buildOceanFragment(
   const xz = positionWorld.xz;
   const t = oceanUniforms ? oceanUniforms.uChopPhase : u.uTime;
   const foamP = oceanUniforms ? oceanUniforms.uFoamPhase : u.uTime.mul(0.42);
-  const fogLin = vec3(...hexToSceneLinear(BACKDROPS.ocean.fog));
+  const windDir = vec2(OCEAN_RENDER_PARAMS.windDir[0], OCEAN_RENDER_PARAMS.windDir[1]);
 
-  const foamNoise = ctx.vnoise(vec2(xz.x.mul(0.32), xz.y.mul(0.36).add(3.7).sub(foamP)));
+  // Wind gusts ("cat's paws"): low-frequency patches calming or roughening capillary ripples.
+  const gustWarp = vec2(
+    sin(xz.y.mul(0.05).sub(t.mul(0.20))).mul(0.35),
+    cos(xz.x.mul(0.045).add(t.mul(0.15))).mul(0.35),
+  );
+  const gustFbm = ctx.fbm(ROT.mul(vec2(xz.x.mul(0.032), xz.y.mul(0.032)).add(gustWarp).sub(windDir.mul(t.mul(0.04)))));
+  const gustTex = microTexNode
+    ? texture(microTexNode, xz.mul(0.010).sub(windDir.mul(u.uTime.mul(0.004)))).b
+    : float(0.55);
+  const gustN = gustTex.mul(0.65).add(gustFbm.mul(0.35));
+  const gust = mix(float(0.45), float(1.30), smoothstep(0.26, 0.76, gustN));
 
-  const nearDetail = float(1.0).sub(smoothstep(40.0, 260.0, viewDist));
-  const farBandFade = float(1.0).sub(smoothstep(65.0, 240.0, viewDist));
-  const chopWarp = vec2(sin(xz.y.mul(0.08).sub(t.mul(0.38))).mul(0.52), cos(xz.x.mul(0.07).add(t.mul(0.24))).mul(0.48));
-  const chop = ctx.fbm(ROT.mul(vec2(xz.x.mul(0.95).sub(t.mul(0.46)), xz.y.mul(1.08).sub(t.mul(0.92))).add(chopWarp)));
+  const foamNoise = ctx.vnoise(vec2(xz.x.mul(0.34), xz.y.mul(0.38).add(3.7).sub(foamP)));
 
+  const nearDetail = float(1.0).sub(smoothstep(55.0, 340.0, viewDist));
+  const farBandFade = float(1.0).sub(smoothstep(140.0, 380.0, viewDist));
+
+  // ---- 3-cascade 2D spectral slopes & mip-mapped LEAN second moments ----
+  const slopeMax = float(OCEAN_RENDER_PARAMS.slopeMax);
+  const specSlX = float(0.0).toVar();
+  const specSlZ = float(0.0).toVar();
+  const leanVarX = float(0.0).toVar();
+  const leanVarZ = float(0.0).toVar();
+  const leanCovXZ = float(0.0).toVar();
+  const specHeight = float(0.5).toVar();
+  const specCrest = float(0.45).toVar();
+
+  if (derivTexNode && momentTexNode) {
+    // Cascade 1: Medium wind-waves (~28 u patch), aligned with wind.
+    const w1 = float(0.44);
+    const uv1 = xz.mul(0.036).sub(windDir.mul(t.mul(0.022)));
+    const d1 = texture(derivTexNode, uv1);
+    const m1 = texture(momentTexNode, uv1);
+    const s1x = d1.r.mul(2.0).sub(1.0);
+    const s1z = d1.g.mul(2.0).sub(1.0);
+    const k1 = w1.mul(slopeMax);
+    const k1sq = k1.mul(k1);
+    specSlX.addAssign(s1x.mul(k1));
+    specSlZ.addAssign(s1z.mul(k1));
+    leanVarX.addAssign(max(m1.r.sub(s1x.mul(s1x)), 0.0).mul(k1sq));
+    leanVarZ.addAssign(max(m1.g.sub(s1z.mul(s1z)), 0.0).mul(k1sq));
+    leanCovXZ.addAssign(m1.b.mul(2.0).sub(1.0).sub(s1x.mul(s1z)).mul(k1sq));
+
+    // Cascade 2: Short pyramidal chop (~9.3 u patch), rotated +90 deg to break any tiling.
+    const w2 = float(0.36);
+    const xzRot2 = vec2(xz.y, xz.x.negate());
+    const uv2 = xzRot2.mul(0.107).sub(vec2(windDir.y, windDir.x.negate()).mul(t.mul(0.044))).add(vec2(0.37, 0.71));
+    const d2 = texture(derivTexNode, uv2);
+    const m2 = texture(momentTexNode, uv2);
+    const s2u = d2.r.mul(2.0).sub(1.0);
+    const s2v = d2.g.mul(2.0).sub(1.0);
+    const k2 = w2.mul(slopeMax);
+    const k2sq = k2.mul(k2);
+    // Chain rule for (u, v) = (z, -x): d/dx = -d/dv, d/dz = d/du.
+    specSlX.addAssign(s2v.negate().mul(k2));
+    specSlZ.addAssign(s2u.mul(k2));
+    const v2u = max(m2.r.sub(s2u.mul(s2u)), 0.0);
+    const v2v = max(m2.g.sub(s2v.mul(s2v)), 0.0);
+    const c2uv = m2.b.mul(2.0).sub(1.0).sub(s2u.mul(s2v));
+    leanVarX.addAssign(v2v.mul(k2sq));
+    leanVarZ.addAssign(v2u.mul(k2sq));
+    leanCovXZ.addAssign(c2uv.negate().mul(k2sq));
+
+    // Cascade 3: Fine capillary wavelets (~3.2 u patch), rotated 35 deg & gust-modulated.
+    const c3 = 0.819152; // cos(35 deg)
+    const s3 = 0.573576; // sin(35 deg)
+    const w3 = float(0.25).mul(gust);
+    const xzRot3 = vec2(xz.x.mul(c3).add(xz.y.mul(s3)), xz.x.mul(-s3).add(xz.y.mul(c3)));
+    const uv3 = xzRot3.mul(0.31).sub(vec2(0.62, 0.78).mul(t.mul(0.072))).add(vec2(0.19, 0.53));
+    const d3 = texture(derivTexNode, uv3);
+    const m3 = texture(momentTexNode, uv3);
+    const s3u = d3.r.mul(2.0).sub(1.0);
+    const s3v = d3.g.mul(2.0).sub(1.0);
+    const k3 = w3.mul(slopeMax);
+    const k3sq = k3.mul(k3);
+    // Chain rule for 35 deg rotation: d/dx = c*du - s*dv, d/dz = s*du + c*dv.
+    specSlX.addAssign(s3u.mul(c3).sub(s3v.mul(s3)).mul(k3));
+    specSlZ.addAssign(s3u.mul(s3).add(s3v.mul(c3)).mul(k3));
+    const v3u = max(m3.r.sub(s3u.mul(s3u)), 0.0);
+    const v3v = max(m3.g.sub(s3v.mul(s3v)), 0.0);
+    const c3uv = m3.b.mul(2.0).sub(1.0).sub(s3u.mul(s3v));
+    leanVarX.addAssign(v3u.mul(c3 * c3).add(v3v.mul(s3 * s3)).sub(c3uv.mul(2.0 * c3 * s3)).mul(k3sq));
+    leanVarZ.addAssign(v3u.mul(s3 * s3).add(v3v.mul(c3 * c3)).add(c3uv.mul(2.0 * c3 * s3)).mul(k3sq));
+    leanCovXZ.addAssign(v3u.sub(v3v).mul(c3 * s3).add(c3uv.mul(c3 * c3 - s3 * s3)).mul(k3sq));
+
+    specHeight.assign(d1.b.mul(0.58).add(d2.b.mul(0.42)));
+    specCrest.assign(d1.a.mul(0.55).add(d2.a.mul(0.45)));
+  }
+
+  // Subtle MIDI key-ripple wake right beneath active piano keys.
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const keyX = keyGlow(xz.x);
   const keyV = clamp(ctx.sampleKey(vec2(keyX, 0.5)).r, 0.0, 1.0);
   const keyRipple = sin(xz.y.mul(3.4).sub(u.uTime.mul(5.8)))
     .mul(keyV)
     .mul(energy.mul(0.7).add(0.3))
-    .mul(0.16)
+    .mul(0.14)
     .mul(farBandFade);
 
+  // Combine macro vertex slopes with 3-cascade 2D spectral slopes.
   const vN = normalize(vWaveNormal);
-  const flatN = normalize(mix(vec3(0.0, 1.0, 0.0), vN, farBandFade.mul(0.85).add(0.15)));
-  const chopSlopeX = chop.sub(0.5).mul(0.50).add(foamNoise.sub(0.5).mul(0.24)).mul(nearDetail);
-  const chopSlopeZ = chop.sub(0.5).mul(0.44).add(foamNoise.sub(0.5).mul(0.22)).mul(nearDetail);
-  const N = normalize(vec3(
-    flatN.x.add(chopSlopeX).add(keyRipple.mul(0.55)),
-    flatN.y,
-    flatN.z.add(chopSlopeZ).add(keyRipple),
-  ));
-  const V = normalize(positionWorld.sub(cameraPosition));
-  const viewToCam = V.negate();
+  const macroN = normalize(mix(vec3(0.0, 1.0, 0.0), vN, farBandFade.mul(0.88).add(0.12)));
+  const slMacro = vec2(macroN.x.negate(), macroN.z.negate()).div(max(macroN.y, 0.16));
+  const sl = vec2(
+    slMacro.x.add(specSlX).sub(keyRipple.mul(0.45)),
+    slMacro.y.add(specSlZ).sub(keyRipple),
+  );
+  const N = normalize(vec3(sl.x.negate(), 1.0, sl.y.negate()));
+
+  const viewRay = normalize(positionWorld.sub(cameraPosition)); // camera -> surface
+  const V = viewRay.negate();                                   // surface -> camera
   const sunDir = normalize(u.uSunDir);
+  // Bright crisp midday solar irradiance.
+  const sunE = vec3(1.0, 0.97, 0.90).mul(9.2 * OCEAN_RENDER_PARAMS.lightScale);
 
-  // Schlick Fresnel (F0 = 0.02 for water) coupled to volumetric dusk sky radiance.
-  const ndotv = clamp(dot(N, viewToCam), 0.0, 1.0);
-  const fresnel = float(0.02).add(pow(float(1.0).sub(ndotv), 5.0).mul(0.98));
-  const Rraw = reflect(V, N);
-  const R = normalize(vec3(Rraw.x, max(Rraw.y, 0.004), Rraw.z));
-  const skyRefl = evalOceanSkyLinear(R, u, cloudTexNode, uCloudReady);
+  // ---- Hardware mip-mapped LEAN covariance + screen-space specular AA ----
+  const dsx = dFdx(sl);
+  const dsy = dFdy(sl);
+  const aaRaw = vec3(
+    dsx.x.mul(dsx.x).add(dsy.x.mul(dsy.x)),
+    dsx.y.mul(dsx.y).add(dsy.y.mul(dsy.y)),
+    dsx.x.mul(dsx.y).add(dsy.x.mul(dsy.y)),
+  ).mul(0.5);
+  const aaScale = min(float(1.0), float(0.025).div(max(max(aaRaw.x, aaRaw.y), 1e-8)));
+  const unres = float(OCEAN_RENDER_PARAMS.unresolvedVariance)
+    .add(float(OCEAN_RENDER_PARAMS.farSheenVariance).mul(smoothstep(45.0, 280.0, viewDist)))
+    .mul(mix(float(0.75), float(1.25), smoothstep(0.28, 0.76, gustN)));
+  const cov = vec3(
+    unres.add(leanVarX).add(aaRaw.x.mul(aaScale)),
+    unres.add(leanVarZ).add(aaRaw.y.mul(aaScale)),
+    leanCovXZ.add(aaRaw.z.mul(aaScale)),
+  );
 
-  // Deep cobalt ocean body + physically inspired backlit crest subsurface scattering (SSS).
-  const deep = vec3(0.014, 0.055, 0.145);
-  const crestTint = vec3(0.032, 0.155, 0.245);
-  const sssDir = normalize(sunDir.add(N.mul(0.42)));
-  const sssBacklit = pow(clamp(dot(V, sssDir), 0.0, 1.0), 3.6);
-  const sssThickness = smoothstep(0.42, 0.94, vWaveCrest).mul(farBandFade);
-  const sssScatter = vec3(0.03, 0.28, 0.34).mul(sssBacklit).mul(sssThickness).mul(0.72);
+  // ---- Anisotropic Gaussian midday sun glitter with Smith masking ----
+  const Hv = normalize(V.add(sunDir));
+  const hs = vec2(Hv.x.negate(), Hv.z.negate()).div(max(Hv.y, 1e-3));
+  const dsl = hs.sub(sl);
+  const det = max(cov.x.mul(cov.y).sub(cov.z.mul(cov.z)), 1e-10);
+  const quad = dsl.x.mul(dsl.x).mul(cov.y)
+    .add(dsl.y.mul(dsl.y).mul(cov.x))
+    .sub(dsl.x.mul(dsl.y).mul(cov.z).mul(2.0))
+    .div(det);
+  const pdf = exp(quad.mul(-0.5)).div(sqrt(det).mul(Math.PI * 2.0));
+  const hy2 = Hv.y.mul(Hv.y);
+  const Dm = pdf.div(max(hy2.mul(hy2), 1e-6));
+  const G = float(1.0).div(float(1.0).add(lambdaSmith(V, cov)).add(lambdaSmith(sunDir, cov)));
+  const Fh = fresnelWater(dot(V, Hv));
+  const specRaw = sunE.mul(Fh.mul(Dm).mul(G).div(max(V.y, 0.04).mul(4.0))).mul(step(0.0, sunDir.y));
+  const spec = min(specRaw.mul(0.42), vec3(7.5, 7.2, 6.8));
 
-  const waterBody = mix(deep, crestTint, smoothstep(0.45, 0.92, vWaveCrest).mul(0.36))
-    .mul(vWaveCrest.mul(0.36).mul(farBandFade).add(0.82))
-    .add(vec3(0.024, 0.070, 0.105).mul(chop).mul(nearDetail))
-    .add(sssScatter);
-  const water = mix(waterBody, skyRefl, fresnel.mul(0.90)).toVar();
+  // ---- Grazing-angle visible-facet sky reflection ----
+  const sig = sqrt(max(cov.x.add(cov.y), 1e-6).mul(0.5));
+  const vh = normalize(vec3(V.x.add(1e-5), 0.0, V.z));
+  const sigV = sqrt(max(
+    vh.x.mul(vh.x).mul(cov.x).add(vh.z.mul(vh.z).mul(cov.y)).add(vh.x.mul(vh.z).mul(cov.z).mul(2.0)),
+    1e-6,
+  ));
+  const aV = max(V.y, 1e-3).div(max(sqrt(max(float(1.0).sub(V.y.mul(V.y)), 0.0)), 1e-3)).div(sigV.mul(1.4142));
+  const tilt = sigV.mul(0.32).mul(float(1.0).sub(smoothstep(0.0, 2.5, aV)));
+  const nV = normalize(N.add(vh.mul(tilt)));
+  const Rraw = reflect(viewRay, nV);
+  const R = normalize(vec3(Rraw.x, abs(Rraw.y).mul(0.38).add(max(Rraw.y, 0.0).mul(0.62)).add(0.002), Rraw.z));
+  const skyReflSharp = evalOceanSkyLinear(R, u, cloudTexNode, uCloudReady, microTexNode);
+  const skyHz = evalOceanSkyLinear(normalize(vec3(R.x, 0.14, R.z)), u, cloudTexNode, uCloudReady, microTexNode);
+  const refl = mix(skyReflSharp, skyHz, clamp(sig.mul(3.0), 0.0, 0.62));
 
-  // Subtle bioluminescent subsurface wake beneath sounding keys.
+  // Preserve individual wave-facet Fresnel contrast (crisp dark sapphire troughs vs bright sky reflections).
+  const nF = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.24));
+  const Fr = fresnelWater(max(dot(nF, V), 0.0));
+
+  // ---- Midday ocean body: deep sapphire upwelling + translucent turquoise crest SSS ----
+  const skyUp = evalOceanSkyLinear(vec3(0.0, 1.0, 0.0), u, null, null, null);
+  const skyHemi = mix(skyUp, skyHz, 0.48);
+  const waterCol = vec3(...OCEAN_RENDER_PARAMS.waterBody);
+  const sssCol = vec3(...OCEAN_RENDER_PARAMS.sssColor);
+
+  const body = waterCol.mul(skyHemi.mul(1.75).add(sunE.mul(max(sunDir.y, 0.08)).mul(0.36))).toVar();
+  const crestLift = clamp(vWaveHeight.add(specHeight.sub(0.5).mul(0.85)).sub(0.08).div(1.35), 0.0, 1.0);
+  const toSun = max(dot(sunDir, viewRay), 0.0);
+  const thin = pow(clamp(float(0.55).sub(dot(sunDir, N).mul(0.45)), 0.0, 1.0), 2.2);
+  // Both backlit wave transmission and high-sun zenith crest translucency.
+  const sunScatter = pow(toSun, 2.8).mul(0.82).add(max(sunDir.y, 0.0).mul(0.34));
+  const sssK = float(OCEAN_RENDER_PARAMS.sssStrength)
+    .mul(crestLift.mul(crestLift))
+    .mul(sunScatter)
+    .mul(thin)
+    .mul(exp(viewDist.div(240.0).negate()));
+  body.addAssign(sssCol.mul(sunE.mul(0.32)).mul(sssK));
+  // Subtle turquoise scatter on steep sunlit spectral ridges.
+  body.addAssign(vec3(0.004, 0.042, 0.068).mul(vWaveCrest.mul(0.6).add(specHeight.mul(0.4))).mul(farBandFade));
+
+  // ---- Crest-locked whitecaps + persistent downwind trails + bubble lace ----
+  const foamSample = foamTexNode
+    ? texture(foamTexNode, xz.mul(0.018).add(vec2(specSlX.mul(0.03), specSlZ.mul(0.03))))
+    : vec4(0.0, 0.0, 0.0, 1.0);
+  const vBreak = clamp(
+    float(OCEAN_RENDER_PARAMS.foamJacobianThreshold).sub(vJacobian).mul(OCEAN_RENDER_PARAMS.foamJacobianGain),
+    0.0,
+    1.0,
+  );
+  const sBreak = clamp(specCrest.sub(0.58).mul(2.8), 0.0, 1.0).mul(smoothstep(0.34, 0.78, vWaveCrest));
+  const instFresh = clamp(max(vBreak, sBreak.mul(0.85)), 0.0, 1.0);
+  // Gate advected persistent trails by crest proximity so foam rides swells instead of floating in troughs.
+  const crestGate = smoothstep(0.28, 0.80, vWaveCrest.mul(0.62).add(specHeight.mul(0.38)));
+  const advectedTrail = foamSample.r.mul(crestGate);
+  const coverBase = clamp(
+    max(advectedTrail.mul(0.85), instFresh.mul(0.95)).add(foamSample.g.mul(crestGate).mul(0.35)).mul(OCEAN_RENDER_PARAMS.foamIntensity),
+    0.0,
+    1.40,
+  );
+
+  // Wind-aligned streaks break aging foam into elongated windrows while fresh crests stay dense.
+  const ws = vec2(dot(xz, windDir), dot(xz, vec2(windDir.y.negate(), windDir.x)));
+  const streak = microTexNode
+    ? texture(microTexNode, ws.mul(vec2(0.032, 0.105))).a
+    : foamNoise;
+  const freshK = clamp(foamSample.g.mul(crestGate).mul(1.2).add(instFresh), 0.0, 1.0);
+  const cover = coverBase.mul(mix(smoothstep(0.26, 0.76, streak).mul(1.42), float(1.0), freshK)).mul(nearDetail);
+
+  // Two-scale "swiss-cheese" bubble-lace pattern with analytic fwidth anti-aliasing.
+  const patA = microTexNode ? texture(microTexNode, xz.mul(0.22).add(vec2(u.uTime.mul(0.012), 0.0))).r : foamNoise;
+  const patB = microTexNode ? texture(microTexNode, xz.mul(0.72).add(vec2(0.37, 0.71))).g : foamNoise;
+  const pat = patA.mul(0.72).add(patB.mul(0.28)).mul(float(0.88).add(foamNoise.mul(0.24)));
+  const fw = fwidth(pat).add(0.03);
+  const soft = float(0.04).add(float(1.0).sub(clamp(cover, 0.0, 1.0)).mul(0.14));
+  const fm = smoothstep(float(1.0).sub(cover).sub(fw).sub(soft), float(1.0).sub(cover).add(fw).add(soft), pat);
+  const foamMaskBase = clamp(fm.mul(smoothstep(0.0, 0.45, cover)), 0.0, 1.0)
+    .mul(float(0.70).add(smoothstep(0.3, 0.9, cover).mul(0.30)));
+  const foamMask = max(
+    foamMaskBase,
+    smoothstep(0.38, 0.90, freshK).mul(smoothstep(0.24, 0.62, pat.add(0.24))).mul(0.92).mul(nearDetail),
+  );
+
+  // Submerged aerated turquoise bubbles brighten water right beneath foam patches.
+  body.addAssign(sssCol.mul(sunE.mul(0.04).add(skyHemi.mul(0.40))).mul(clamp(cover, 0.0, 1.0)));
+  body.addAssign(vec3(0.06, 0.30, 0.32).mul(skyUp).mul(freshK).mul(0.30).mul(nearDetail));
+
+  // Crisp midday whitecap albedo with bubbly micro-variation + daylight sun & sky ambient.
+  const bub = microTexNode ? texture(microTexNode, xz.mul(1.70).add(vec2(0.21, 0.53))).g : foamNoise;
+  const foamAlb = vec3(0.92, 0.95, 0.98).mul(float(0.80).add(bub.mul(0.26)));
+  const foamAmbLuma = dot(skyHemi, vec3(0.2126, 0.7152, 0.0722));
+  const foamAmbN = mix(skyHemi, vec3(foamAmbLuma, foamAmbLuma, foamAmbLuma), 0.72);
+  const foamLit = foamAlb.mul(sunE.mul(max(dot(N, sunDir), 0.0)).mul(0.14).add(foamAmbN.mul(1.32)));
+
+  // Combine water body, Fresnel sky reflection, and midday Gaussian sun glitter.
+  const reflScale = OCEAN_RENDER_PARAMS.reflectionScale;
+  const col = body.mul(float(1.0).sub(Fr)).add(refl.mul(Fr).mul(reflScale)).add(spec.mul(reflScale)).toVar();
+
+  // Subtle MIDI aqua wake & key-responsive glitter shimmer beneath active keys.
   const wakeBand = exp(xz.y.add(6.0).div(22.0).mul(xz.y.add(6.0).div(22.0)).negate());
-  const bioPulse = smoothstep(0.45, 0.90, vWaveCrest.mul(0.65).add(chop.mul(0.35)));
-  water.addAssign(vec3(0.04, 0.24, 0.34).mul(keyV).mul(wakeBand).mul(bioPulse).mul(energy.mul(0.65).add(0.35)).mul(0.28));
+  const bioPulse = smoothstep(0.42, 0.90, vWaveCrest.mul(0.65).add(specHeight.mul(0.35)));
+  col.addAssign(vec3(0.04, 0.28, 0.36).mul(keyV).mul(wakeBand).mul(bioPulse).mul(energy.mul(0.65).add(0.35)).mul(0.24));
+  const sheen = pow(max(dot(N, Hv), 0.0), 32.0);
+  col.addAssign(sunE.mul(0.18).mul(sheen.mul(0.12).add(spec.mul(0.08))).mul(energy.mul(0.55).add(keyV.mul(0.45))).mul(float(1.0).sub(foamMask.mul(0.7))));
 
-  // Persistent advected foam trails blended with instantaneous Jacobian crest foam & Langmuir windrows.
-  const persistentTrail = foamTexNode
-    ? texture(foamTexNode, vec2(xz.x.mul(0.018), xz.y.mul(0.018)).add(vec2(chop.sub(0.5).mul(0.06), foamNoise.sub(0.5).mul(0.06)))).r
-    : float(0.0);
-  const breakMask = smoothstep(0.32, 0.72, foamNoise.mul(0.58).add(chop.mul(0.42)));
-  const crestFoam = smoothstep(0.66, 0.92, vWaveCrest).mul(pow(smoothstep(0.40, 0.76, chop), 1.5)).mul(breakMask).mul(nearDetail).mul(0.64);
-  const advectedLace = smoothstep(0.18, 0.72, persistentTrail).mul(smoothstep(0.36, 0.78, chop.mul(0.7).add(foamNoise.mul(0.3))))
-    .mul(nearDetail).mul(0.42);
-  const langmuir = smoothstep(0.58, 0.90, sin(xz.x.mul(0.65).add(chop.mul(3.2)).sub(foamP.mul(0.85)))).mul(smoothstep(0.55, 0.85, chop)).mul(nearDetail).mul(0.16);
-  const foam = clamp(crestFoam.add(advectedLace).add(langmuir), 0.0, 1.0);
+  // Blend crisp whitecaps on top of water & glitter.
+  col.assign(mix(col, foamLit, clamp(foamMask.mul(0.95), 0.0, 0.95)));
 
-  // GGX microfacet BRDF with Toksvig slope-variance anti-aliasing (eliminates distant sparkle aliasing).
-  const H = normalize(sunDir.add(viewToCam));
-  const ndoth = max(dot(N, H), 0.0);
-  const normalVar = clamp(length(fwidth(N)), 0.0, 1.0);
-  const distRough = smoothstep(45.0, 260.0, viewDist).mul(0.14);
-  const alpha = clamp(float(0.042).add(normalVar.mul(0.22)).add(distRough), 0.038, 0.34);
-  const a2 = alpha.mul(alpha);
-  const denom = ndoth.mul(ndoth).mul(a2.sub(1.0)).add(1.0);
-  const ggxD = a2.div(denom.mul(denom).mul(Math.PI).add(1e-4));
-  const glint = clamp(ggxD.mul(0.022), 0.0, 2.2);
-  const sheen = pow(ndoth, 28.0);
-  const glintCol = mix(u.uSunColor, vec3(1.0, 0.78, 0.68), 0.35);
+  // ---- Exponential midday marine aerial perspective seamlessly meeting horizon sky ----
+  const fogExt = vec3(...OCEAN_RENDER_PARAMS.fogExtinction);
+  const T = exp(fogExt.mul(viewDist).negate());
+  const hzDir = normalize(vec3(viewRay.x, 0.004, viewRay.z));
+  const fogCol = evalOceanSkyLinear(hzDir, u, null, null, null);
+  col.assign(col.mul(T).add(fogCol.mul(vec3(1.0, 1.0, 1.0).sub(T))));
 
-  const col = mix(water, vec3(0.72, 0.80, 0.90), foam).toVar();
-
-  const horizonHaze = clamp(smoothstep(75.0, 290.0, viewDist).add(pow(float(1.0).sub(clamp(abs(V.y), 0.0, 1.0)), 6.0).mul(0.55)), 0.0, 1.0);
-  const glintMask = float(1.0).sub(horizonHaze.mul(0.62)).mul(float(1.0).sub(foam.mul(0.65)));
-  col.addAssign(glintCol.mul(glint.mul(1.35).add(sheen.mul(0.11))).mul(glintMask));
-
-  col.addAssign(glintCol.mul(glint).mul(energy).mul(0.14).mul(glintMask));
-  col.addAssign(glintCol.mul(sheen.add(glint.mul(0.62))).mul(keyV).mul(energy.mul(0.65).add(0.35)).mul(0.16).mul(glintMask));
-
-  const sunAlign = max(dot(normalize(V.xz.add(1e-5)), normalize(u.uSunDir.xz)), 0.0);
-  col.assign(aerialPerspective(col, fogLin, viewDist, V.y, 75.0, 290.0, sunAlign, vec3(0.34, 0.20, 0.24), 0.84));
-  return ctx.finish(col);
+  return finishOcean(col, u);
 }
 
 /** Construct a water MeshBasicNodeMaterial with `waveCount` summed spectral cascades. */
-function createWaterMaterial(u, waveCount, cloudTexNode, uCloudReady, foamTexNode, oceanUniforms) {
+function createWaterMaterial(
+  u,
+  waveCount,
+  cloudTexNode,
+  uCloudReady,
+  foamTexNode,
+  microTexNode,
+  derivTexNode,
+  momentTexNode,
+  oceanUniforms,
+) {
   const vWaveNormal = varying(vec3(0, 1, 0), 'vWaveNormal');
   const vWaveCrest = varying(float(0.5), 'vWaveCrest');
+  const vWaveHeight = varying(float(0.0), 'vWaveHeight');
+  const vJacobian = varying(float(1.0), 'vJacobian');
   const vViewDepth = varying(float(50.0), 'vViewDepth');
   const mat = new MeshBasicNodeMaterial({
     depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false,
   });
   mat.positionNode = Fn(() => buildOceanVertex(
-    createContext(u, false), u, waveCount, vWaveNormal, vWaveCrest, vViewDepth, oceanUniforms,
+    createContext(u, false), u, waveCount, vWaveNormal, vWaveCrest, vWaveHeight, vJacobian, vViewDepth, oceanUniforms,
   ))();
   mat.colorNode = Fn(() => buildOceanFragment(
-    createContext(u, false), u, vWaveNormal, vWaveCrest, vViewDepth,
-    cloudTexNode, uCloudReady, foamTexNode, oceanUniforms,
+    createContext(u, false), u, vWaveNormal, vWaveCrest, vWaveHeight, vJacobian, vViewDepth,
+    cloudTexNode, uCloudReady, foamTexNode, microTexNode, derivTexNode, momentTexNode, oceanUniforms,
   ))();
 
   setBloomEmissive(mat, Fn(() => {
     const V = normalize(cameraPosition.sub(positionWorld));
     const H = normalize(normalize(u.uSunDir).add(V));
     const ndoth = max(dot(normalize(vWaveNormal), H), 0.0);
-    const glint = pow(ndoth, 180.0).mul(1.75).mul(float(1.0).sub(smoothstep(90.0, 260.0, vViewDepth)));
-    const glintCol = mix(u.uSunColor, vec3(1.0, 0.80, 0.70), 0.35);
+    const glint = pow(ndoth, 220.0).mul(1.75).mul(float(1.0).sub(smoothstep(110.0, 320.0, vViewDepth)));
+    const glintCol = vec3(1.0, 0.98, 0.92);
     return vec4(glintCol.mul(glint), 1.0);
   })());
   return mat;
@@ -403,13 +739,25 @@ export class OceanWorld extends World {
     this._lastCanvasW = 0;
     this._lastCanvasH = 0;
 
-    // Pre-allocated ping-pong buffers for persistent advected foam texture (zero hot-path allocs).
+    // Pre-allocated ping-pong buffers for persistent advected foam cover & freshness (zero hot-path allocs).
     const cells = FOAM_GRID_SIZE * FOAM_GRID_SIZE;
     this._foamA = new Float32Array(cells);
     this._foamB = new Float32Array(cells);
+    this._freshA = new Float32Array(cells);
+    this._freshB = new Float32Array(cells);
     this._foamRgba = new Uint8Array(cells * 4);
     this._foamTex = null;
     this._foamTexNode = null;
+
+    // Pre-baked tileable bubble-lace / gust / streak micro-texture.
+    this._microTex = null;
+    this._microTexNode = null;
+
+    // Pre-baked hardware mip-mapped 2D JONSWAP spectral slope & LEAN moment maps.
+    this._derivTex = null;
+    this._derivTexNode = null;
+    this._momentTex = null;
+    this._momentTexNode = null;
 
     this.oceanUniforms = {
       uSwellPhase: uniform(0, 'float').setName('uOceanSwellPhase'),
@@ -453,12 +801,47 @@ export class OceanWorld extends World {
     this._ownedTextures.add(this._foamTex);
     this._foamTexNode = texture(this._foamTex).setName('uOceanFoamTex');
 
+    const microData = buildOceanMicroTexture(MICRO_TEX_SIZE);
+    this._microTex = new DataTexture(microData, MICRO_TEX_SIZE, MICRO_TEX_SIZE, RGBAFormat, UnsignedByteType);
+    this._microTex.colorSpace = NoColorSpace;
+    this._microTex.wrapS = RepeatWrapping;
+    this._microTex.wrapT = RepeatWrapping;
+    this._microTex.magFilter = LinearFilter;
+    this._microTex.minFilter = LinearMipmapLinearFilter;
+    this._microTex.generateMipmaps = true;
+    this._microTex.needsUpdate = true;
+    this._ownedTextures.add(this._microTex);
+    this._microTexNode = texture(this._microTex).setName('uOceanMicroTex');
+
+    const spectral = buildOceanSpectralMaps(SPECTRAL_TEX_SIZE);
+    this._derivTex = new DataTexture(spectral.derivData, spectral.size, spectral.size, RGBAFormat, UnsignedByteType);
+    this._derivTex.colorSpace = NoColorSpace;
+    this._derivTex.wrapS = RepeatWrapping;
+    this._derivTex.wrapT = RepeatWrapping;
+    this._derivTex.magFilter = LinearFilter;
+    this._derivTex.minFilter = LinearMipmapLinearFilter;
+    this._derivTex.generateMipmaps = true;
+    this._derivTex.needsUpdate = true;
+    this._ownedTextures.add(this._derivTex);
+    this._derivTexNode = texture(this._derivTex).setName('uOceanDerivTex');
+
+    this._momentTex = new DataTexture(spectral.momentData, spectral.size, spectral.size, RGBAFormat, UnsignedByteType);
+    this._momentTex.colorSpace = NoColorSpace;
+    this._momentTex.wrapS = RepeatWrapping;
+    this._momentTex.wrapT = RepeatWrapping;
+    this._momentTex.magFilter = LinearFilter;
+    this._momentTex.minFilter = LinearMipmapLinearFilter;
+    this._momentTex.generateMipmaps = true;
+    this._momentTex.needsUpdate = true;
+    this._ownedTextures.add(this._momentTex);
+    this._momentTexNode = texture(this._momentTex).setName('uOceanMomentTex');
+
     const frame = this.plateFrame();
     this._group.add(frame);
     frame.add(createSkyDomeMesh(
       'ocean:sky',
       SKY_RADIUS,
-      (ctx, u) => buildOceanSky(ctx, u, this._cloudTexNode, this._uCloudReady),
+      (ctx, u) => buildOceanSky(ctx, u, this._cloudTexNode, this._uCloudReady, this._microTexNode),
       this.uniforms,
     ));
     frame.add(createSunDiscMesh('ocean:sun', BACKDROPS.ocean.sun, SUN_DISTANCE, SUN_RADIUS, buildOceanSun, this.uniforms));
@@ -509,7 +892,15 @@ export class OceanWorld extends World {
     const cfg = OCEAN_TIERS[clamped];
     const nextGeo = createWaterGeometry(cfg.segments, halfExtent);
     const nextMat = createWaterMaterial(
-      this.uniforms, cfg.waves, this._cloudTexNode, this._uCloudReady, this._foamTexNode, this.oceanUniforms,
+      this.uniforms,
+      cfg.waves,
+      this._cloudTexNode,
+      this._uCloudReady,
+      this._foamTexNode,
+      this._microTexNode,
+      this._derivTexNode,
+      this._momentTexNode,
+      this.oceanUniforms,
     );
 
     if (this._waterMesh) {
@@ -536,7 +927,7 @@ export class OceanWorld extends World {
     if (this._built && !this._disposed) this._rebuildWater(clamped);
   }
 
-  /** Zero-allocation per-frame update integrating spectral swell phases, persistent foam, and dusk sky. */
+  /** Zero-allocation per-frame update integrating spectral swell phases, dual-channel foam, and midday clouds. */
   update(dt, _ctx) {
     if (this._disposed) return;
     const step = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 0.25)) : 0;
@@ -551,12 +942,22 @@ export class OceanWorld extends World {
 
     if (this._foamTex) {
       stepOceanFoamField(
-        this._foamA, this._foamB, this._foamRgba, FOAM_GRID_SIZE, step,
-        this._oceanMotion.swellPhase, this._oceanMotion.seaState,
+        this._foamA,
+        this._foamB,
+        this._foamRgba,
+        FOAM_GRID_SIZE,
+        step,
+        this._oceanMotion.swellPhase,
+        this._oceanMotion.seaState,
+        this._freshA,
+        this._freshB,
       );
       const swap = this._foamA;
       this._foamA = this._foamB;
       this._foamB = swap;
+      const swapF = this._freshA;
+      this._freshA = this._freshB;
+      this._freshB = swapF;
       this._foamTex.needsUpdate = true;
     }
 
@@ -592,10 +993,12 @@ export class OceanWorld extends World {
   usage() {
     const waves = this.waveCount;
     return measureBuilders([
-      (ctx, u) => buildOceanSky(ctx, u, null, null),
+      (ctx, u) => buildOceanSky(ctx, u, null, null, null),
       buildOceanSun,
-      (ctx, u) => buildOceanVertex(ctx, u, waves, null, null, null, null),
-      (ctx, u) => buildOceanFragment(ctx, u, vec3(0, 1, 0), float(0.5), float(50.0), null, null, null, null),
+      (ctx, u) => buildOceanVertex(ctx, u, waves, null, null, null, null, null, null),
+      (ctx, u) => buildOceanFragment(
+        ctx, u, vec3(0, 1, 0), float(0.5), float(0.0), float(1.0), float(50.0), null, null, null, null, null, null, null,
+      ),
     ], this.uniforms);
   }
 
@@ -619,6 +1022,12 @@ export class OceanWorld extends World {
     this._cloudTexNode = null;
     this._foamTex = null;
     this._foamTexNode = null;
+    this._microTex = null;
+    this._microTexNode = null;
+    this._derivTex = null;
+    this._derivTexNode = null;
+    this._momentTex = null;
+    this._momentTexNode = null;
     this._uCloudReady.value = 0;
     this._waterMesh = null;
     this._builtTier = -1;

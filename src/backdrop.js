@@ -299,6 +299,9 @@ export class Backdrop {
     this._applyWorldUniforms(id);
     this.shadow.material.opacity = b.shadow;
     this.shadow.material.color.setHex(b.shadowColor ?? 0x000000);
+    // A world whose surface is not on the plate (e.g. the lowered ocean) sets
+    // `shadowY` so the piano's shadow lands on its surface, not in mid-air.
+    this.shadow.position.y = (Number.isFinite(b.shadowY) ? b.shadowY : PLATE_Y) + 0.01;
   }
 
   /** Switch to a backdrop by id. The outgoing world cross-fades into the incoming one. */
