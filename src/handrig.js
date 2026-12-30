@@ -32,6 +32,33 @@ export const TIP_PAD = 0.06;
  */
 export const MAX_ABDUCTION = 0.55;
 
+/** Chord span (in white keys inclusive) above which bounded palm-arch flattening engages. */
+export const WIDE_SPAN_KEYS = 8;
+
+/** Maximum thumb-CMC / pinky-CMC opposition relaxation on wide-span (> 8-key) chords, in radians. */
+export const MAX_PALM_RELAX = 0.14;
+
+/**
+ * Bounded palm-flattening / thumb-CMC + pinky-CMC opposition relaxation (in radians)
+ * for wide-span chords exceeding an octave (`> WIDE_SPAN_KEYS` white keys inclusive).
+ * Returns `0` on all normal chords (`<= 8` keys), ramping smoothly to `MAX_PALM_RELAX`
+ * (`0.14 rad`) across 9ths and 10ths without distorting palm width on normal chords.
+ */
+export function palmArchRelaxation(spanKeys) {
+  if (!Number.isFinite(spanKeys) || spanKeys <= WIDE_SPAN_KEYS) return 0;
+  const t = Math.min(1, Math.max(0, (spanKeys - WIDE_SPAN_KEYS) / 1.5));
+  return MAX_PALM_RELAX * t * t * (3 - 2 * t);
+}
+
+/** Signed CMC opposition angle (radians around `rig.normal`) for outer digits under wide-span relaxation. */
+function cmcOppositionAngle(rig, finger, palmRelax) {
+  if (!palmRelax) return 0;
+  const r = Math.min(MAX_PALM_RELAX, Math.max(0, palmRelax));
+  if (finger === 1) return rig.thumbSign * r;
+  if (finger === 5) return -rig.thumbSign * r;
+  return 0;
+}
+
 /**
  * True when a finger fans from its knuckle (the MCP) instead of from the base
  * of its metacarpal (the CMC).
@@ -322,18 +349,22 @@ function rollOffset(offset, angle) {
   return [offset[0] * c - offset[1] * s, offset[0] * s + offset[1] * c, offset[2]];
 }
 
-export function fingerTip(rig, finger, curls, abduction = 0, roll = 0) {
+export function fingerTip(rig, finger, curls, abduction = 0, roll = 0, palmRelax = 0) {
   const chain = CHAINS[finger];
   const axis = flexionAxis(rig, finger);
-  const abduct = abduction === 0 ? null : qFromAxisAngle(rig.normal, abduction);
+  const cmcAngle = cmcOppositionAngle(rig, finger, palmRelax);
+  const totalAbd = abduction + cmcAngle;
+  const abduct = totalAbd === 0 ? null : qFromAxisAngle(rig.normal, totalAbd);
 
-  // The palm holds its width. A knuckle fan leaves the metacarpal in its bind
-  // pose, so only the finger swings. The thumb swings from its base joint, so
-  // its metacarpal moves with it.
+  // The palm holds its width on normal chords. A knuckle fan leaves the
+  // metacarpal in its bind pose, so only the finger swings; on wide spans
+  // (> 8 keys), bounded CMC opposition relaxation lets the 5th metacarpal
+  // pivot slightly outward from its base. The thumb always swings from CMC.
   const cmc = rig.worldPos.get(chain[0]);
   const mcp = rig.worldPos.get(chain[1]);
-  let tip = abduct && !fansAtKnuckle(finger)
-    ? add(cmc, qRotate(abduct, sub(mcp, cmc)))
+  const baseAngle = !fansAtKnuckle(finger) ? totalAbd : cmcAngle;
+  let tip = baseAngle !== 0
+    ? add(cmc, qRotate(qFromAxisAngle(rig.normal, baseAngle), sub(mcp, cmc)))
     : mcp.slice();
   let total = 0;
   for (let i = 0; i < rig.segments[finger].length; i++) {
@@ -360,7 +391,7 @@ export function fingerTip(rig, finger, curls, abduction = 0, roll = 0) {
  * @param {number[]|Float32Array|Float64Array} [out] caller-owned 3-element output buffer
  * @returns {number[]|Float32Array|Float64Array} `out`
  */
-export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out = [0, 0, 0]) {
+export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out = [0, 0, 0], palmRelax = 0) {
   const chain = CHAINS[finger];
   const cmc = rig.worldPos.get(chain[0]);
   const mcp = rig.worldPos.get(chain[1]);
@@ -372,27 +403,39 @@ export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out =
   const ay = _axisScratch[1];
   const az = _axisScratch[2];
 
-  const hasAbd = abduction !== 0;
+  const cmcAngle = cmcOppositionAngle(rig, finger, palmRelax);
+  const totalAbd = abduction + cmcAngle;
+  const hasAbd = totalAbd !== 0;
   let abx = 0, aby = 0, abz = 0, abw = 1;
-  if (hasAbd) {
-    const nLen = Math.hypot(nx, ny, nz);
+  let nLen = 0;
+  if (hasAbd || cmcAngle !== 0) {
+    nLen = Math.hypot(nx, ny, nz);
     if (!(nLen > 1e-9)) throw new Error('zero-length vector');
-    const half = abduction * 0.5;
+  }
+  if (hasAbd) {
+    const half = totalAbd * 0.5;
     const s = Math.sin(half) / nLen;
     abx = nx * s; aby = ny * s; abz = nz * s; abw = Math.cos(half);
   }
 
+  const baseAngle = !fansAtKnuckle(finger) ? totalAbd : cmcAngle;
   let tx, ty, tz;
-  if (hasAbd && !fansAtKnuckle(finger)) {
+  if (baseAngle !== 0) {
+    let bx = abx, by = aby, bz = abz, bw = abw;
+    if (baseAngle !== totalAbd) {
+      const half = baseAngle * 0.5;
+      const s = Math.sin(half) / nLen;
+      bx = nx * s; by = ny * s; bz = nz * s; bw = Math.cos(half);
+    }
     const vx = mcp[0] - cmc[0];
     const vy = mcp[1] - cmc[1];
     const vz = mcp[2] - cmc[2];
-    const cx = aby * vz - abz * vy + abw * vx;
-    const cy = abz * vx - abx * vz + abw * vy;
-    const cz = abx * vy - aby * vx + abw * vz;
-    tx = cmc[0] + vx + 2 * (aby * cz - abz * cy);
-    ty = cmc[1] + vy + 2 * (abz * cx - abx * cz);
-    tz = cmc[2] + vz + 2 * (abx * cy - aby * cx);
+    const cx = by * vz - bz * vy + bw * vx;
+    const cy = bz * vx - bx * vz + bw * vy;
+    const cz = bx * vy - by * vx + bw * vz;
+    tx = cmc[0] + vx + 2 * (by * cz - bz * cy);
+    ty = cmc[1] + vy + 2 * (bz * cx - bx * cz);
+    tz = cmc[2] + vz + 2 * (bx * cy - by * cx);
   } else {
     tx = mcp[0];
     ty = mcp[1];
@@ -456,14 +499,17 @@ export function fingerTipInto(rig, finger, curls, abduction = 0, roll = 0, out =
  * Collision checks need the shaft, not just the tip. Analytic, like fingerTip,
  * so the solver can call it thousands of times without allocating a skeleton.
  */
-export function fingerSamples(rig, finger, curls, abduction = 0, roll = 0) {
+export function fingerSamples(rig, finger, curls, abduction = 0, roll = 0, palmRelax = 0) {
   const chain = CHAINS[finger];
   const axis = flexionAxis(rig, finger);
-  const abduct = abduction === 0 ? null : qFromAxisAngle(rig.normal, abduction);
+  const cmcAngle = cmcOppositionAngle(rig, finger, palmRelax);
+  const totalAbd = abduction + cmcAngle;
+  const abduct = totalAbd === 0 ? null : qFromAxisAngle(rig.normal, totalAbd);
   const cmc = rig.worldPos.get(chain[0]);
   const mcp = rig.worldPos.get(chain[1]);
-  const joints = [cmc, abduct && !fansAtKnuckle(finger)
-    ? add(cmc, qRotate(abduct, sub(mcp, cmc)))
+  const baseAngle = !fansAtKnuckle(finger) ? totalAbd : cmcAngle;
+  const joints = [cmc, baseAngle !== 0
+    ? add(cmc, qRotate(qFromAxisAngle(rig.normal, baseAngle), sub(mcp, cmc)))
     : mcp];
   let total = 0;
   for (let i = 0; i < rig.segments[finger].length; i++) {
@@ -516,18 +562,21 @@ export function metacarpalSpacing(rig) {
  * `generic-hand` skeleton is flat (every joint is a child of the armature), so
  * the local and absolute values coincide there.
  */
-export function poseChain(rig, finger, curls, abduction = 0) {
+export function poseChain(rig, finger, curls, abduction = 0, palmRelax = 0) {
   const chain = CHAINS[finger];
   const axis = flexionAxis(rig, finger);
-  const abduct = qFromAxisAngle(rig.normal, abduction);
+  const cmcAngle = cmcOppositionAngle(rig, finger, palmRelax);
+  const abduct = qFromAxisAngle(rig.normal, abduction + cmcAngle);
   const knuckle = fansAtKnuckle(finger);
 
   const bones = [];
   let position = rig.worldPos.get(chain[0]).slice();
-  // A knuckle fan keeps the metacarpal at rest, so the fan starts at the next
-  // joint. The thumb fans from its base joint, so its metacarpal carries the
-  // fan.
-  let rotation = knuckle ? IDENTITY : abduct;
+  // A knuckle fan keeps the metacarpal at rest on normal chords (`cmcAngle === 0`);
+  // wide-span palm relaxation pivots the 5th metacarpal gently at its CMC.
+  // The thumb always fans from its base joint.
+  let rotation = knuckle
+    ? (cmcAngle !== 0 ? qFromAxisAngle(rig.normal, cmcAngle) : IDENTITY)
+    : abduct;
 
   for (let i = 0; i < chain.length; i++) {
     const name = chain[i];
@@ -591,7 +640,7 @@ function ternaryMin(fn, lo, hi, iterations = 18) {
  * Returns { abduction, lateral } keyed by finger number. Lateral positions are
  * scene units measured from the wrist, positive from thumb towards pinky.
  */
-export function placeFingers(rig, items, roll = 0, wristX = 0) {
+export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0) {
   const sign = rig.thumbSign;
   const lateralOf = (x) => -sign * x;
   const playing = new Map(items.map((it) => [it.finger, it]));
@@ -600,7 +649,7 @@ export function placeFingers(rig, items, roll = 0, wristX = 0) {
   // Lateral position at a given abduction, relative to the wrist. Monotonic,
   // so bisection finds the abduction for any reachable position.
   const lateralAt = (f, abduction) =>
-    lateralOf(fingerTip(rig, f, curlsOf(f), abduction, roll)[0]);
+    lateralOf(fingerTip(rig, f, curlsOf(f), abduction, roll, palmRelax)[0]);
   const bounds = {};
   const increasing = {};
   for (const f of FINGERS) {
@@ -621,7 +670,7 @@ export function placeFingers(rig, items, roll = 0, wristX = 0) {
 
   // Rest laterals give the spacing the hand keeps when nothing plays.
   const restU = {};
-  for (const f of FINGERS) restU[f] = lateralOf(fingerTip(rig, f, REST_CURLS[f], 0, roll)[0]);
+  for (const f of FINGERS) restU[f] = lateralOf(fingerTip(rig, f, REST_CURLS[f], 0, roll, palmRelax)[0]);
 
   const want = {};
   for (const f of FINGERS) {
@@ -681,8 +730,8 @@ export function placeFingers(rig, items, roll = 0, wristX = 0) {
     let moved = false;
     for (let i = 0; i < FINGERS.length - 1; i++) {
       const a = FINGERS[i], b = FINGERS[i + 1];
-      const pa = fingerSamples(rig, a, curlsOf(a), abduction[a], roll);
-      const pb = fingerSamples(rig, b, curlsOf(b), abduction[b], roll);
+      const pa = fingerSamples(rig, a, curlsOf(a), abduction[a], roll, palmRelax);
+      const pb = fingerSamples(rig, b, curlsOf(b), abduction[b], roll, palmRelax);
       let closest = Infinity;
       for (const p of pa) for (const q of pb) {
         const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
@@ -747,15 +796,23 @@ export function solveContact(rig, notes) {
     };
   });
   if (!items.length) {
-    const spread = placeFingers(rig, [], 0, 0);
+    const spread = placeFingers(rig, [], 0, 0, 0);
     return { wrist: [0, 0, 0], tips: [], residuals: [], maxResidual: 0,
-             abductions: [], spread: spread.abduction, curls: {}, roll: 0 };
+             abductions: [], spread: spread.abduction, curls: {}, roll: 0, palmRelax: 0 };
   }
 
   const targets = items.map((it) => keyContact(it.midi));
+  let minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < targets.length; i++) {
+    if (targets[i][0] < minX) minX = targets[i][0];
+    if (targets[i][0] > maxX) maxX = targets[i][0];
+  }
+  const spanKeys = targets.length > 1 ? (maxX - minX) + 1 : 1;
+  const palmRelax = palmArchRelaxation(spanKeys);
+
   const ranges = items.map((it) => keyStrikeRange(it.midi));
   const topY = Math.max(...items.map((it) => keyTopY(it.midi)));
-  const restOffsets = items.map((it) => fingerTip(rig, it.finger, it.curls, 0, 0));
+  const restOffsets = items.map((it) => fingerTip(rig, it.finger, it.curls, 0, 0, palmRelax));
   const thumbIndex = items.findIndex((it) => it.finger === 1);
   const mean = (values) => values.reduce((s, v) => s + v, 0) / values.length;
 
@@ -766,7 +823,7 @@ export function solveContact(rig, notes) {
   const trimToHeight = (it, abduction, roll, wristY, wantY) => {
     const rest = REST_CURLS[it.finger];
     const at = (s) => wristY + fingerTip(
-      rig, it.finger, rest.map((v, i) => v + s * it.delta[i]), abduction, roll)[1];
+      rig, it.finger, rest.map((v, i) => v + s * it.delta[i]), abduction, roll, palmRelax)[1];
     let lo = 0.2, hi = 1.9;
     if (at(lo) <= wantY) return rest.map((v, i) => v + lo * it.delta[i]);
     if (at(hi) >= wantY) return rest.map((v, i) => v + hi * it.delta[i]);
@@ -785,16 +842,16 @@ export function solveContact(rig, notes) {
     const idleCurls = {};
 
     for (let pass = 0; pass < 2; pass++) {
-      spread = placeFingers(rig, items, roll, wrist[0]);
+      spread = placeFingers(rig, items, roll, wrist[0], palmRelax);
       offsets = items.map((it) =>
-        fingerTip(rig, it.finger, it.curls, spread.abduction[it.finger], roll));
+        fingerTip(rig, it.finger, it.curls, spread.abduction[it.finger], roll, palmRelax));
 
       // Sideways: the range of wrist positions where every finger reaches.
       let xLo = -Infinity, xHi = Infinity;
       const xRanges = [];
       for (let i = 0; i < items.length; i++) {
-        const a = fingerTip(rig, items[i].finger, items[i].curls, -MAX_ABDUCTION, roll)[0];
-        const b = fingerTip(rig, items[i].finger, items[i].curls, MAX_ABDUCTION, roll)[0];
+        const a = fingerTip(rig, items[i].finger, items[i].curls, -MAX_ABDUCTION, roll, palmRelax)[0];
+        const b = fingerTip(rig, items[i].finger, items[i].curls, MAX_ABDUCTION, roll, palmRelax)[0];
         const rlo = targets[i][0] - Math.max(a, b);
         const rhi = targets[i][0] - Math.min(a, b);
         xRanges.push([rlo, rhi]);
@@ -840,8 +897,8 @@ export function solveContact(rig, notes) {
         if (items.some((it) => it.finger === f)) continue;
         const rest = REST_CURLS[f];
         const at = (s) => wrist[1] + fingerTip(
-          rig, f, rest.map((v) => v * s), spread.abduction[f], roll)[1];
-        const restTip = fingerTip(rig, f, rest, spread.abduction[f], roll);
+          rig, f, rest.map((v) => v * s), spread.abduction[f], roll, palmRelax)[1];
+        const restTip = fingerTip(rig, f, rest, spread.abduction[f], roll, palmRelax);
         const under = keyTopAtX(wrist[0] + restTip[0], wrist[2] + restTip[2]);
         const want = under + IDLE_HOVER;
         if (at(0) <= want) {
@@ -865,7 +922,7 @@ export function solveContact(rig, notes) {
           items[i], spread.abduction[items[i].finger], roll, wrist[1], targets[i][1]);
       }
       offsets = items.map((it) =>
-        fingerTip(rig, it.finger, it.curls, spread.abduction[it.finger], roll));
+        fingerTip(rig, it.finger, it.curls, spread.abduction[it.finger], roll, palmRelax));
     }
 
     let error = 0;
@@ -909,7 +966,7 @@ export function solveContact(rig, notes) {
     }
   };
   const tipOf = (i) => fingerTip(
-    rig, items[i].finger, items[i].curls, spread.abduction[items[i].finger], roll);
+    rig, items[i].finger, items[i].curls, spread.abduction[items[i].finger], roll, palmRelax);
   const missOf = (i, off) => {
     const dx = wrist[0] + off[0] - targets[i][0];
     const dy = wrist[1] + off[1] - targets[i][1];
@@ -923,8 +980,8 @@ export function solveContact(rig, notes) {
       if (items.some((it) => it.finger === f)) continue;
       const rest = REST_CURLS[f];
       const at = (s) => wrist[1] + fingerTip(
-        rig, f, rest.map((v) => v * s), spread.abduction[f], roll)[1];
-      const straight = fingerTip(rig, f, rest.map(() => 0), spread.abduction[f], roll);
+        rig, f, rest.map((v) => v * s), spread.abduction[f], roll, palmRelax)[1];
+      const straight = fingerTip(rig, f, rest.map(() => 0), spread.abduction[f], roll, palmRelax);
       const under = keyTopAtX(wrist[0] + straight[0], wrist[2] + straight[2]);
       const want = under + IDLE_HOVER;
       deficit = Math.max(deficit, want - at(0));
@@ -969,6 +1026,7 @@ export function solveContact(rig, notes) {
     curls,
     idleCurls,
     roll,
+    palmRelax,
   };
 }
 
@@ -995,12 +1053,19 @@ export function strikeCurls(finger) {
  * @param {number[]} fingers one finger per note, in the same order
  */
 export function reachRange(rig, midis, fingers) {
+  let minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < midis.length; i++) {
+    const kx = keyContact(midis[i])[0];
+    if (kx < minX) minX = kx;
+    if (kx > maxX) maxX = kx;
+  }
+  const palmRelax = midis.length > 1 ? palmArchRelaxation((maxX - minX) + 1) : 0;
   let lo = -Infinity, hi = Infinity;
   for (let i = 0; i < midis.length; i++) {
     const f = fingers[i];
     const curls = strikeCurls(f);
-    const a = fingerTip(rig, f, curls, -MAX_ABDUCTION, 0)[0];
-    const b = fingerTip(rig, f, curls, MAX_ABDUCTION, 0)[0];
+    const a = fingerTip(rig, f, curls, -MAX_ABDUCTION, 0, palmRelax)[0];
+    const b = fingerTip(rig, f, curls, MAX_ABDUCTION, 0, palmRelax)[0];
     const kx = keyContact(midis[i])[0];
     lo = Math.max(lo, kx - Math.max(a, b));
     hi = Math.min(hi, kx - Math.min(a, b));
