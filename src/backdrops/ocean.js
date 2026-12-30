@@ -203,7 +203,24 @@ function evalOceanSkyLinear(dir, u, cloudTexNode = null, uCloudReady = null, mic
     skyLin.assign(mix(skyLin, volLin, volMask.mul(0.48)));
   }
 
-  return skyLin;
+  return skyLin.mul(OCEAN_RENDER_PARAMS.lightScale);
+}
+
+/** The policy fog colour, dimmed in linear space by `OCEAN_RENDER_PARAMS.lightScale`. */
+function oceanFogCol(u) {
+  return toSRGB(fromSRGB(u.uFogColor).mul(OCEAN_RENDER_PARAMS.lightScale));
+}
+
+/** `finish` from backdropcommon with the ocean's dimmed fog colour. */
+function finishOcean(linearColor, u) {
+  const fogDepth = negate(positionView.z);
+  const cBase = toSRGB(toneFit(linearColor, u.uExposure));
+  const fogEnd = min(u.uFogFar.mul(2.4), 650.0);
+  const f = smoothstep(u.uFogNear, fogEnd, fogDepth);
+  const fog = f.mul(float(2.0).sub(f));
+  const cFog = mix(cBase, oceanFogCol(u), fog);
+  const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
+  return vec4(cFog.add(dither), 1.0);
 }
 
 /** Build the crisp midday ocean sky dome seamlessly meeting horizon aerial haze. */
@@ -215,7 +232,8 @@ function buildOceanSky(_ctx, u, cloudTexNode = null, uCloudReady = null, microTe
   const skySrgb = toSRGB(toneFit(skyLin, u.uExposure));
   const horizonFog = exp(elev.mul(elev).negate().mul(34.0)).mul(0.76)
     .add(float(1.0).sub(smoothstep(0.0, 0.16, elev)).mul(0.14));
-  const col = mix(skySrgb, u.uFogColor, clamp(horizonFog, 0.0, 1.0));
+  const fogDim = oceanFogCol(u);
+  const col = mix(skySrgb, fogDim, clamp(horizonFog, 0.0, 1.0));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(col.add(dither), 1.0);
 }
@@ -234,8 +252,9 @@ function buildOceanSun(_ctx, u) {
   const halo = exp(r.mul(r).negate().mul(6.0)).mul(0.45);
   const rimFade = smoothstep(1.0, 0.42, r);
 
-  const sunCore = vec3(1.0, 0.98, 0.93).mul(limb).mul(discEdge.mul(3.0));
-  const sunGlow = vec3(...glowLin).mul(halo.mul(1.05));
+  const sunScale = OCEAN_RENDER_PARAMS.lightScale;
+  const sunCore = vec3(1.0, 0.98, 0.93).mul(limb).mul(discEdge.mul(3.0 * sunScale));
+  const sunGlow = vec3(...glowLin).mul(halo.mul(1.05 * sunScale));
   const cBase = toSRGB(toneFit(sunCore.add(sunGlow), u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   const alpha = clamp(discEdge.add(halo).mul(rimFade), 0.0, 1.0);
@@ -343,7 +362,7 @@ function buildOceanVertex(
   if (vJacobian) vJacobian.assign(J);
   if (vViewDepth) vViewDepth.assign(camDist);
 
-  return vec3(pos.x.add(dxOrb), pos.y.add(dyOrb), pos.z.add(h));
+  return vec3(pos.x.add(dxOrb), pos.y.add(dyOrb), pos.z.add(h).sub(OCEAN_RENDER_PARAMS.waterDrop));
 }
 
 /**
@@ -496,7 +515,7 @@ function buildOceanFragment(
   const V = viewRay.negate();                                   // surface -> camera
   const sunDir = normalize(u.uSunDir);
   // Bright crisp midday solar irradiance.
-  const sunE = vec3(1.0, 0.97, 0.90).mul(9.2);
+  const sunE = vec3(1.0, 0.97, 0.90).mul(9.2 * OCEAN_RENDER_PARAMS.lightScale);
 
   // ---- Hardware mip-mapped LEAN covariance + screen-space specular AA ----
   const dsx = dFdx(sl);
@@ -628,7 +647,8 @@ function buildOceanFragment(
   const foamLit = foamAlb.mul(sunE.mul(max(dot(N, sunDir), 0.0)).mul(0.14).add(foamAmbN.mul(1.32)));
 
   // Combine water body, Fresnel sky reflection, and midday Gaussian sun glitter.
-  const col = body.mul(float(1.0).sub(Fr)).add(refl.mul(Fr)).add(spec).toVar();
+  const reflScale = OCEAN_RENDER_PARAMS.reflectionScale;
+  const col = body.mul(float(1.0).sub(Fr)).add(refl.mul(Fr).mul(reflScale)).add(spec.mul(reflScale)).toVar();
 
   // Subtle MIDI aqua wake & key-responsive glitter shimmer beneath active keys.
   const wakeBand = exp(xz.y.add(6.0).div(22.0).mul(xz.y.add(6.0).div(22.0)).negate());
@@ -647,7 +667,7 @@ function buildOceanFragment(
   const fogCol = evalOceanSkyLinear(hzDir, u, null, null, null);
   col.assign(col.mul(T).add(fogCol.mul(vec3(1.0, 1.0, 1.0).sub(T))));
 
-  return ctx.finish(col);
+  return finishOcean(col, u);
 }
 
 /** Construct a water MeshBasicNodeMaterial with `waveCount` summed spectral cascades. */

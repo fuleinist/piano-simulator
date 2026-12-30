@@ -38,10 +38,10 @@ const OCEAN_CLOUD_TIERS = Object.freeze([
  * all five camera presets.
  */
 export const OCEAN_RENDER_PARAMS = Object.freeze({
-  /** Deep midday sapphire-cobalt upwelling water body (linear RGB). */
-  waterBody: Object.freeze([0.006, 0.038, 0.088]),
-  /** Sunlit translucent turquoise-emerald wave-crest SSS (linear RGB). */
-  sssColor: Object.freeze([0.018, 0.240, 0.255]),
+  /** Deep midday sapphire-cobalt upwelling water body (linear RGB, 40% darker). */
+  waterBody: Object.freeze([0.0036, 0.0228, 0.0528]),
+  /** Sunlit translucent turquoise-emerald wave-crest SSS (linear RGB, 40% darker). */
+  sssColor: Object.freeze([0.0108, 0.144, 0.153]),
   sssStrength: 2.35,
   /** Maximum encoded 2D wave slope magnitude in `buildOceanSpectralMaps`. */
   slopeMax: 0.85,
@@ -52,6 +52,12 @@ export const OCEAN_RENDER_PARAMS = Object.freeze({
   foamJacobianThreshold: 0.64,
   foamJacobianGain: 2.25,
   foamIntensity: 0.96,
+  /** Dims every ocean light term (sky radiance, sun disc, water, haze) and the stage key light. */
+  lightScale: 0.70,
+  /** Multiplier on the sun glitter and Fresnel sky reflection (0.5 = half brightness). */
+  reflectionScale: 0.50,
+  /** Vertical drop of the water surface in scene units (31 = 100% of PLATE_Y, -31). */
+  waterDrop: 31.0,
   /** Exponential midday marine aerial haze extinction per scene unit (linear RGB). */
   fogExtinction: Object.freeze([0.0016, 0.0021, 0.0029]),
   /** Wind direction unit vector in world XZ (x, z) for gusts & foam streaks. */
