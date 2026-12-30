@@ -356,7 +356,7 @@ export function nextBackdrop(id) {
  * between two backdrop draws (1 draws every frame).
  */
 export const TIERS = [
-  { octaves: 5, march: 8, scale: 0.75, cadence: 1 },
+  { octaves: 5, march: 8, scale: 1.0, cadence: 1 },
   { octaves: 4, march: 4, scale: 0.6, cadence: 2 },
   { octaves: 3, march: 0, scale: 0.5, cadence: 2 },
 ];
@@ -398,7 +398,7 @@ export function nextTier(tier, { meanMs, slowFor = 0, fastFor = 0 }, floor = 0) 
  * The pixel size of the offscreen target: the drawing buffer at the tier's
  * scale, never below one pixel, and never above `cap` on either side.
  */
-export function targetSize(width, height, scale, cap = 2048) {
+export function targetSize(width, height, scale, cap = 3072) {
   const w = Math.max(1, Math.min(cap, Math.round(width * scale)));
   const h = Math.max(1, Math.min(cap, Math.round(height * scale)));
   return [w, h];

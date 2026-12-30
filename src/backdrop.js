@@ -50,6 +50,7 @@ export class Backdrop {
     this.tier = this.floorTier;
 
     this._samples = []; this._slowFor = 0; this._fastFor = 0;
+    this._temporalFrames = 0;
     this._compiled = false; this._disposed = false;
     this._warmed = new Set();
     this._loggedErrors = new Set(); this._checkedBudgets = new Set(); this._budgetWarnings = [];
@@ -200,8 +201,10 @@ export class Backdrop {
       this._current = this._mountWorld('off'); this.id = this.prevId = 'off';
     }
     this.fade = 1;
+    this._temporalFrames = 0;
     quad.uCur.value = this.targets[this.cur].texture; quad.uPrev.value = this.targets[1 - this.cur].texture;
     quad.uThemeMix.value = 1;
+    quad.uTemporalMix.value = 0;
     this._apply(this.id);
     if (this.floor) this.floor.visible = this.id === 'off';
     this.quad.visible = this.shadow.visible = this.id !== 'off';
@@ -318,6 +321,10 @@ export class Backdrop {
   _resizeTargets() {
     const [w, h] = this._size();
     for (const t of this.targets) t.setSize(w, h);
+    this._temporalFrames = 0;
+    if (this.quad && this.quad.material && this.quad.material.userData.uniforms) {
+      this.quad.material.userData.uniforms.uTemporalMix.value = 0;
+    }
   }
 
   /** Fill a target with one colour, for the first fade out of "off". */
@@ -408,7 +415,9 @@ export class Backdrop {
     this.prevId = this.id;
     this.id = id;
     this.fade = 0;
+    this._temporalFrames = 0;
     quad.uThemeMix.value = 0;
+    quad.uTemporalMix.value = 0;
 
     this._apply(id);
     if (this.floor) this.floor.visible = false;
@@ -463,10 +472,33 @@ export class Backdrop {
     const prevAlpha = this.renderer.getClearAlpha();
     this.renderer.setClearAlpha(0);
     try {
-      if (this._outgoing && this.fade < 1) {
-        this._guardWorld(this._outgoing, (w) => this._renderWorld(w, this.targets[1 - this.cur]));
+      const quad = this.quad && this.quad.material && this.quad.material.userData.uniforms;
+      const useTemporal = Boolean(
+        this.fade >= 1 &&
+        !this._outgoing &&
+        this._current &&
+        this._current.constructor &&
+        this._current.constructor.temporalAccum === true,
+      );
+      if (useTemporal && quad) {
+        if (this._temporalFrames > 0) {
+          this.cur = 1 - this.cur;
+          quad.uCur.value = this.targets[this.cur].texture;
+          quad.uPrev.value = this.targets[1 - this.cur].texture;
+          quad.uTemporalMix.value = 0.42;
+        } else {
+          quad.uTemporalMix.value = 0;
+        }
+        this._guardWorld(this._current, (w) => this._renderWorld(w, this.targets[this.cur]));
+        this._temporalFrames++;
+      } else {
+        if (quad) quad.uTemporalMix.value = 0;
+        this._temporalFrames = 0;
+        if (this._outgoing && this.fade < 1) {
+          this._guardWorld(this._outgoing, (w) => this._renderWorld(w, this.targets[1 - this.cur]));
+        }
+        this._guardWorld(this._current, (w) => this._renderWorld(w, this.targets[this.cur]));
       }
-      this._guardWorld(this._current, (w) => this._renderWorld(w, this.targets[this.cur]));
     } finally {
       if (this._outgoing) this._outgoing.group.visible = true;
       if (this._current) this._current.group.visible = true;

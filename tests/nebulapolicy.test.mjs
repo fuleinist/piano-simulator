@@ -6,6 +6,7 @@ import {
   NEBULA_TIERS,
   nebulaBakeFrames,
   nebulaFlythroughPose,
+  nebulaNoiseShift,
   nebulaSimParams,
   nebulaTierConfig,
   nebulaVramBytes,
@@ -29,6 +30,9 @@ test('nebulaTierConfig and nebulaVramBytes step down cleanly and stay under 16 M
 
   assert.equal(NEBULA_TIERS.length, 3);
   assert.ok(t0.useVolume && t1.useVolume && !t2.useVolume);
+  assert.deepEqual(t0.grid, [192, 96, 96]);
+  assert.deepEqual(t1.grid, [128, 64, 64]);
+  assert.ok(t0.steps >= 96 && t0.steps <= 128, `Tier 0 steps (${t0.steps}) in 96..128`);
   assert.ok(t0.steps > t1.steps && t1.steps > t2.steps && t2.steps === 0);
   assert.ok(t0.starDensity > t1.starDensity && t1.starDensity > t2.starDensity);
 
@@ -37,14 +41,29 @@ test('nebulaTierConfig and nebulaVramBytes step down cleanly and stay under 16 M
   const v2 = nebulaVramBytes(2);
   assert.ok(v0 > v1 && v1 > 0 && v2 === 0);
   assert.ok(v0 <= 16 * 1024 * 1024, `Tier 0 VRAM (${v0} B) stays <= 16 MB`);
-  assert.equal(nebulaBakeFrames(0), 16, '128x64x64 with 8 slabs/frame finishes density+illum in 16 frames');
-  assert.equal(nebulaBakeFrames(1), 16, '96x48x48 with 6 slabs/frame finishes density+illum in 16 frames');
+  assert.equal(nebulaBakeFrames(0), 16, '192x96x96 with 12 slabs/frame finishes density+illum in 16 frames');
+  assert.equal(nebulaBakeFrames(1), 16, '128x64x64 with 8 slabs/frame finishes density+illum in 16 frames');
   assert.equal(nebulaBakeFrames(2), 0, 'Tier 2 analytical fallback requires 0 compute bake frames');
 
   // Out-of-range and non-finite tier clamping.
   assert.equal(nebulaTierConfig(-5).tier, 0);
   assert.equal(nebulaTierConfig(99).tier, 2);
   assert.equal(nebulaTierConfig(NaN).tier, 0);
+});
+
+test('nebulaNoiseShift produces decorrelated R2 temporal offsets in [0, 1) and reuses out', () => {
+  const out = {};
+  const s0 = nebulaNoiseShift(0, out);
+  assert.equal(s0, out);
+  assert.deepEqual(s0, { x: 0, y: 0 });
+  const s1 = nebulaNoiseShift(1, out);
+  const x1 = s1.x;
+  const y1 = s1.y;
+  const s2 = nebulaNoiseShift(2, out);
+  assert.ok(x1 > 0 && x1 < 1 && y1 > 0 && y1 < 1);
+  assert.ok(s2.x > 0 && s2.x < 1 && s2.y > 0 && s2.y < 1);
+  assert.notEqual(x1, s2.x);
+  assert.notEqual(y1, s2.y);
 });
 
 test('stageCameraToNebulaPose maps all 5 piano camera presets cleanly without NaN and reuses out', () => {
@@ -66,7 +85,7 @@ test('stageCameraToNebulaPose maps all 5 piano camera presets cleanly without Na
   }
   const fallback = stageCameraToNebulaPose(null, out);
   assert.equal(fallback, out);
-  assert.equal(fallback.fov, 48);
+  assert.equal(fallback.fov, 50);
 });
 
 test('nebulaFlythroughPose advances smoothly forward along -Z with bounded S-curve sway and reuses out', () => {
@@ -120,6 +139,9 @@ test('a second mount on the same renderer adopts the baked volume without re-run
     compute() { computeCalls++; },
   };
 
+  assert.equal(NebulaWorld.prewarm, false, 'NebulaWorld opts out of boot precompile');
+  assert.equal(NebulaWorld.temporalAccum, true, 'NebulaWorld opts into 2-frame temporal accumulation');
+
   const first = new NebulaWorld({ id: 'nebula', renderer, uniforms: u });
   first.build();
   first.warmUp();
@@ -152,7 +174,7 @@ test('NebulaWorld binds native Storage3DTextures on WebGPU, bakes incrementally,
   const world = new NebulaWorld({ id: 'nebula', renderer: mockWebGPURenderer, uniforms: u });
   world.build();
   assert.equal(world.nebulaState().stage, 'density');
-  assert.deepEqual(world.nebulaState().grid, [128, 64, 64]);
+  assert.deepEqual(world.nebulaState().grid, [192, 96, 96]);
   assert.equal(world._densityTexNode.value, world._densityTex, 'binds native Storage3DTexture directly at build()');
   assert.equal(world._illumTexNode.value, world._illumTex, 'binds native illum Storage3DTexture directly at build()');
 
@@ -164,12 +186,14 @@ test('NebulaWorld binds native Storage3DTextures on WebGPU, bakes incrementally,
   assert.equal(world.nebulaState().stage, 'ready');
   assert.equal(world.nebulaState().ready, true);
 
-  // Subsequent frames ramp uVolumeReady smoothly toward 1 and advance flythrough eyeZ without extra compute calls.
+  // Subsequent frames ramp uVolumeReady smoothly toward 1, advance flythrough eyeZ, and rotate noiseShift.
   const zBefore = world._uNeb.uEye.value.z;
+  const shiftBefore = world._uNeb.uNoiseShift.value.x;
   for (let i = 0; i < 30; i++) world.update(1 / 60, { reducedMotion: false });
   assert.equal(computeCalls, 16, 'no redundant compute dispatches after bake completes');
   assert.equal(world.nebulaState().volumeReady, 1);
   assert.ok(world._uNeb.uEye.value.z < zBefore, 'flythrough camera advances smoothly forward along -Z');
+  assert.notEqual(world._uNeb.uNoiseShift.value.x, shiftBefore, 'R2 temporal noiseShift advances per frame');
 
   // Switching to Tier 2 switches to zero-VRAM analytical flythrough mode.
   world.setTier(2);
