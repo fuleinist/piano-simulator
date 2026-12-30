@@ -15,7 +15,8 @@
 // depend on the frame rate, and a seek samples the same path a playthrough
 // would have travelled.
 
-import { FINGERS, REST_CURLS, MAX_ABDUCTION, fingerTip } from './handrig.js';
+import { FINGERS, REST_CURLS, MAX_ABDUCTION, fingerTip, fingerTipInto } from './handrig.js';
+export { fingerTouchProfile } from './handpolicy.js';
 
 /** Seconds a shift of one white key takes. */
 export const TRAVEL_BASE_S = 0.09;
@@ -304,6 +305,8 @@ export function transitionProgress(fromChord, toChord, lead, t) {
  * while the wrist travels or other fingers strike. Bounded to anatomical joint
  * limits so unreachable holds degrade smoothly without inverting joints.
  */
+const _anchorTipScratch = [0, 0, 0];
+
 export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTarget) {
   const curls = initCurls.slice();
   let abduction = Number.isFinite(initAbduction) ? initAbduction : 0;
@@ -314,7 +317,7 @@ export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTa
   const maxC = finger === 1 ? [1.2, 1.4] : [1.45, 1.75, 1.35];
 
   const errAt = (c, a) => {
-    const tip = fingerTip(rig, finger, c, a, 0);
+    const tip = fingerTipInto(rig, finger, c, a, 0, _anchorTipScratch);
     const dx = tip[0] - localTarget[0];
     const dy = tip[1] - localTarget[1];
     const dz = tip[2] - localTarget[2];
@@ -323,7 +326,8 @@ export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTa
 
   let bestErr = errAt(curls, abduction);
   const eps = 1e-3;
-  for (let iter = 0; iter < 8 && bestErr > 1e-5; iter++) {
+  for (let iter = 0; iter < 24 && bestErr > 1e-5; iter++) {
+    const iterStartErr = bestErr;
     const ePlusA = errAt(curls, Math.min(maxAbd, abduction + eps));
     const eMinusA = errAt(curls, Math.max(minAbd, abduction - eps));
     const gA = (ePlusA - eMinusA) / (2 * eps);
@@ -347,6 +351,7 @@ export function solveFingerAnchor(rig, finger, initCurls, initAbduction, localTa
       if (err < bestErr) bestErr = err;
       else curls[j] = orig;
     }
+    if (iterStartErr - bestErr < 1e-8) break;
   }
   return { curls, abduction, error: Math.sqrt(bestErr) };
 }
@@ -591,6 +596,7 @@ export function phalanxStrikeWeights(
   isSustainingPrev = false,
   outWeights = [0, 0, 0],
   outMeta = null,
+  touchProfile = null,
 ) {
   if (!Number.isFinite(noteTime) || !Number.isFinite(t)) {
     outWeights[0] = 0;
@@ -608,7 +614,14 @@ export function phalanxStrikeWeights(
     ? nextNoteTime - noteTime
     : Infinity;
   const attackS = Math.min(0.024, Math.max(0.010, nextGap * 0.25));
-  const releaseS = Math.min(0.042, Math.max(0.012, nextGap * 0.26));
+  const rawRelScale = touchProfile && Number.isFinite(touchProfile.releaseScale)
+    ? Math.max(0.65, Math.min(1.5, touchProfile.releaseScale))
+    : 1;
+  const baseReleaseS = Math.min(0.042, Math.max(0.012, nextGap * 0.26));
+  const releaseS = Math.min(
+    Math.min(0.055, nextGap * 0.32),
+    Math.max(0.010, baseReleaseS / rawRelScale),
+  );
   const minHold = Math.min(0.052, nextGap * 0.36);
 
   const rawEnd = Number.isFinite(noteEnd) ? noteEnd - 0.012 : noteTime + minHold;
@@ -626,7 +639,10 @@ export function phalanxStrikeWeights(
     const liftEnd = noteTime - attackS * 0.35;
     if (t > liftStart && t < liftEnd) {
       const u = (t - liftStart) / (liftEnd - liftStart);
-      preLift = Math.sin(Math.PI * u);
+      const liftScale = touchProfile && Number.isFinite(touchProfile.preLiftScale)
+        ? Math.max(0.25, Math.min(1.5, touchProfile.preLiftScale))
+        : 1;
+      preLift = Math.sin(Math.PI * u) * liftScale;
     }
   }
 

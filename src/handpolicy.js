@@ -675,3 +675,155 @@ export function detectScaleCrossing(prevChord, nextChord, side) {
   }
   return null;
 }
+
+// --- Phase 3: Articulation touch profiles & hold drop-roll breathing --------
+
+/** Minimum chord hold duration (seconds) required to engage wrist drop-and-float breathing. */
+export const HOLD_BREATH_MIN_DURATION_S = 0.25;
+
+/** Minimum chord hold duration (seconds) required for subtle idle-finger curl relaxation. */
+export const HOLD_IDLE_RELAX_MIN_DURATION_S = 0.35;
+
+/** Maximum deterministic idle-finger curl relaxation (radians) during sustained holds. */
+export const HOLD_IDLE_RELAX_MAX_RAD = 0.08;
+
+/** Peak vertical wrist follow-through dip (white-key units, ~3.3 mm) during long holds. */
+export const HOLD_BREATH_MAX_DY = 0.14;
+
+/** Peak wrist pitch settle offset (radians, ~3.1 deg) during long holds. */
+export const HOLD_BREATH_MAX_PITCH_RAD = 0.055;
+
+/** Maximum brief post-impact wrist-drop absorption (white-key units, ~2.3 mm) on forte strikes. */
+export const TOUCH_FORTE_DROP_MAX_Y = 0.10;
+
+/**
+ * Articulation-aware touch profile for a single note strike or chord.
+ *
+ * Differentiates soft/legato, crisp staccato, and heavy forte touches:
+ * - Soft / legato (`velocity < 0.45` and overlapping/long duration): reduced
+ *   `preLiftScale` (~0.45), slightly flatter pad (`archBias < 0`), gentler release.
+ * - Staccato (`duration < 0.08 s`): steeper arch (`archBias > 0`), snappier
+ *   release (`releaseScale ~1.25+`), brisker rebound.
+ * - Forte / heavy chords (`velocity > 0.78`): stronger MCP arch firmness
+ *   (`archBias > 0`) plus brief post-impact wrist-drop absorption (`wristDropDip`).
+ *
+ * Pass caller-owned `outProfile` for zero hot-path allocations.
+ *
+ * @param {number} velocity MIDI velocity in `[0, 1]`
+ * @param {number} duration note duration in seconds
+ * @param {number} [nextGap] gap in seconds until next onset (`Infinity` if none)
+ * @param {object} [outProfile] optional caller-owned object to mutate and return
+ * @returns {{preLiftScale:number, archBias:number, releaseScale:number, wristDropDip:number}}
+ */
+export function fingerTouchProfile(
+  velocity,
+  duration,
+  nextGap = Infinity,
+  outProfile = null,
+) {
+  const v = clamp(Number.isFinite(velocity) ? velocity : 0.7, 0, 1);
+  const dur = Number.isFinite(duration) && duration > 0 ? duration : 0.25;
+  const gap = Number.isFinite(nextGap) && nextGap > 0 ? nextGap : Infinity;
+
+  const softness = 1 - smoothstep(0.22, 0.48, v);
+  const longFactor = smoothstep(0.22, 0.55, dur);
+  const overlapFactor = Number.isFinite(gap) ? smoothstep(gap * 0.75, gap * 1.02, dur) : 0;
+  const legato = softness * Math.max(longFactor, overlapFactor);
+
+  const staccato = 1 - smoothstep(0.035, 0.085, dur);
+  const forte = smoothstep(0.74, 0.96, v);
+
+  const preLiftScale = clamp(1 - 0.55 * legato + 0.12 * staccato + 0.15 * forte, 0.35, 1.35);
+  const archBias = clamp(-0.08 * legato + 0.075 * staccato + 0.095 * forte, -0.10, 0.14);
+  const releaseScale = clamp(1 - 0.20 * legato + 0.28 * staccato, 0.72, 1.40);
+  const wristDropDip = clamp(TOUCH_FORTE_DROP_MAX_Y * forte, 0, TOUCH_FORTE_DROP_MAX_Y);
+
+  const target = outProfile || { preLiftScale: 1, archBias: 0, releaseScale: 1, wristDropDip: 0 };
+  target.preLiftScale = preLiftScale;
+  target.archBias = archBias;
+  target.releaseScale = releaseScale;
+  target.wristDropDip = wristDropDip;
+  return target;
+}
+
+/**
+ * Hold "drop-and-float" wrist breathing `[dy, pitchOffset]` for sustained notes
+ * and chords (`holdDuration > 0.25 s`).
+ *
+ * - Initial `~0.08–0.14 s` after impact: soft downward wrist dip (`dy <= 0`)
+ *   and subtle forward pitch settle (`pitchOffset >= 0`) absorbing key weight.
+ * - Remainder of hold: smooth C1 float/exhale back to `[0, 0]` before release
+ *   with zero overshoot.
+ *
+ * Pass caller-owned 2-element `out` for zero hot-path allocations.
+ *
+ * @param {number} holdElapsed seconds elapsed since chord onset
+ * @param {number} holdDuration total hold duration in seconds
+ * @param {number} [velocity] chord velocity in `[0, 1]`
+ * @param {number[]|Float32Array} [out] optional 2-element output buffer
+ * @returns {number[]|Float32Array} `[dy, pitchOffset]`
+ */
+export function wristHoldFollowThrough(
+  holdElapsed,
+  holdDuration,
+  velocity = 0.7,
+  out = null,
+) {
+  const target = out || [0, 0];
+  if (
+    !Number.isFinite(holdElapsed)
+    || !Number.isFinite(holdDuration)
+    || holdDuration <= HOLD_BREATH_MIN_DURATION_S
+    || holdElapsed <= 0
+    || holdElapsed >= holdDuration
+  ) {
+    target[0] = 0;
+    target[1] = 0;
+    return target;
+  }
+
+  const v = clamp(Number.isFinite(velocity) ? velocity : 0.7, 0, 1);
+  const durScale = smoothstep(HOLD_BREATH_MIN_DURATION_S, 0.55, holdDuration);
+  const amp = (0.45 + 0.55 * v) * durScale;
+
+  const dipTime = clamp(holdDuration * 0.24, 0.08, 0.14);
+  let env;
+  if (holdElapsed <= dipTime) {
+    const u = holdElapsed / dipTime;
+    env = 0.5 * (1 - Math.cos(Math.PI * u));
+  } else {
+    const rem = Math.max(1e-6, holdDuration - dipTime);
+    const u = (holdElapsed - dipTime) / rem;
+    env = 0.5 * (1 + Math.cos(Math.PI * u));
+  }
+
+  target[0] = -HOLD_BREATH_MAX_DY * amp * env || 0;
+  target[1] = HOLD_BREATH_MAX_PITCH_RAD * amp * env || 0;
+  return target;
+}
+
+/**
+ * Deterministic idle-finger curl relaxation (radians, `<= 0.08 rad`) during
+ * sustained holds (`holdDuration > 0.35 s`) so non-playing fingers soften
+ * instead of staying rigidly splayed. Smoothly ramps in after impact and back
+ * to `0` before the hold ends.
+ *
+ * @param {number} holdElapsed seconds elapsed since chord onset
+ * @param {number} holdDuration total hold duration in seconds
+ * @returns {number} relaxation curl offset in `[0, HOLD_IDLE_RELAX_MAX_RAD]`
+ */
+export function idleFingerHoldRelaxation(holdElapsed, holdDuration) {
+  if (
+    !Number.isFinite(holdElapsed)
+    || !Number.isFinite(holdDuration)
+    || holdDuration <= HOLD_IDLE_RELAX_MIN_DURATION_S
+    || holdElapsed <= 0
+    || holdElapsed >= holdDuration
+  ) {
+    return 0;
+  }
+  const durScale = smoothstep(HOLD_IDLE_RELAX_MIN_DURATION_S, 0.85, holdDuration);
+  const rampIn = smoothstep(0.08, Math.min(0.28, holdDuration * 0.45), holdElapsed);
+  const rampOut = 1 - smoothstep(Math.max(holdDuration - 0.12, holdDuration * 0.72), holdDuration, holdElapsed);
+  return clamp(HOLD_IDLE_RELAX_MAX_RAD * durScale * rampIn * rampOut, 0, HOLD_IDLE_RELAX_MAX_RAD);
+}
