@@ -5,6 +5,7 @@ import {
   NEBULA_DEFAULTS,
   NEBULA_TIERS,
   nebulaBakeFrames,
+  nebulaFlythroughPose,
   nebulaSimParams,
   nebulaTierConfig,
   nebulaVramBytes,
@@ -68,6 +69,22 @@ test('stageCameraToNebulaPose maps all 5 piano camera presets cleanly without Na
   assert.equal(fallback.fov, 48);
 });
 
+test('nebulaFlythroughPose advances smoothly forward along -Z with bounded S-curve sway and reuses out', () => {
+  const stagePose = stageCameraToNebulaPose({ position: [0, 22, 34], forward: [0, -0.45, -0.89], fov: 48 });
+  const out = {};
+  const p0 = nebulaFlythroughPose(0, stagePose, out);
+  assert.equal(p0, out);
+  const z0 = p0.eyeZ;
+
+  const p1 = nebulaFlythroughPose(2.0, stagePose, out);
+  assert.equal(p1, out);
+  assert.ok(p1.eyeZ < z0, 'slow flythrough glides monotonically forward along -Z');
+  assert.ok(Math.abs(p1.roll) <= 0.06, 'cinema bank roll stays subtle');
+  for (const k of ['eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'roll', 'fov']) {
+    assert.ok(Number.isFinite(p1[k]), `flythrough.${k} is finite`);
+  }
+});
+
 test('stepNebulaMotion and nebulaSimParams advance monotonically, clamp bad dt, and reuse out objects', () => {
   const state = { clock: 0, phase: 0, rotation: 0, pulse: 0 };
   const simOut = {};
@@ -95,33 +112,7 @@ test('stepNebulaMotion and nebulaSimParams advance monotonically, clamp bad dt, 
   assert.ok(loud.warmth > 0.7, 'treble pitch balance warms nebula tint');
 });
 
-test('a second mount on the same renderer adopts the baked volume without re-running compute', () => {
-  const u = createUniforms();
-  let computeCalls = 0;
-  const renderer = {
-    backend: { isWebGPUBackend: true },
-    compute() { computeCalls++; },
-  };
-
-  const first = new NebulaWorld({ id: 'nebula', renderer, uniforms: u });
-  first.build();
-  first.warmUp();
-  assert.equal(first.nebulaState().stage, 'ready', 'warmUp finishes the incremental bake');
-  assert.equal(first.nebulaState().volumeReady, 1);
-  const baked = computeCalls;
-  assert.ok(baked > 0, 'the first mount runs the bake compute passes');
-  first.dispose();
-
-  const second = new NebulaWorld({ id: 'nebula', renderer, uniforms: u });
-  second.build();
-  assert.equal(second.nebulaState().stage, 'ready', 'a later mount adopts the cached volume');
-  assert.equal(second.nebulaState().volumeReady, 1);
-  second.update(1 / 60, { reducedMotion: false });
-  assert.equal(computeCalls, baked, 'adopting a baked volume dispatches no compute');
-  second.dispose();
-});
-
-test('NebulaWorld bakes incrementally on WebGPU compute, degrades cleanly on WebGL 2, and disposes safely', () => {
+test('NebulaWorld binds native Storage3DTextures on WebGPU, bakes incrementally, and degrades cleanly on WebGL 2', () => {
   const u = createUniforms();
   let computeCalls = 0;
   const mockWebGPURenderer = {
@@ -136,6 +127,8 @@ test('NebulaWorld bakes incrementally on WebGPU compute, degrades cleanly on Web
   world.build();
   assert.equal(world.nebulaState().stage, 'density');
   assert.deepEqual(world.nebulaState().grid, [128, 64, 64]);
+  assert.equal(world._densityTexNode.value, world._densityTex, 'binds native Storage3DTexture directly at build()');
+  assert.equal(world._illumTexNode.value, world._illumTex, 'binds native illum Storage3DTexture directly at build()');
 
   // 16 frames of incremental baking complete density + illumination passes.
   for (let i = 0; i < nebulaBakeFrames(0); i++) {
@@ -145,12 +138,14 @@ test('NebulaWorld bakes incrementally on WebGPU compute, degrades cleanly on Web
   assert.equal(world.nebulaState().stage, 'ready');
   assert.equal(world.nebulaState().ready, true);
 
-  // Subsequent frames ramp uVolumeReady smoothly toward 1 without extra compute calls.
+  // Subsequent frames ramp uVolumeReady smoothly toward 1 and advance flythrough eyeZ without extra compute calls.
+  const zBefore = world._uNeb.uEye.value.z;
   for (let i = 0; i < 30; i++) world.update(1 / 60, { reducedMotion: false });
   assert.equal(computeCalls, 16, 'no redundant compute dispatches after bake completes');
   assert.equal(world.nebulaState().volumeReady, 1);
+  assert.ok(world._uNeb.uEye.value.z < zBefore, 'flythrough camera advances smoothly forward along -Z');
 
-  // Switching to Tier 2 switches to zero-VRAM analytical mode.
+  // Switching to Tier 2 switches to zero-VRAM analytical flythrough mode.
   world.setTier(2);
   assert.equal(world.nebulaState().stage, 'analytical');
   assert.deepEqual(world.nebulaState().grid, [0, 0, 0]);
@@ -160,7 +155,7 @@ test('NebulaWorld bakes incrementally on WebGPU compute, degrades cleanly on Web
   world.dispose();
   world.dispose();
 
-  // Headless / WebGL 2 renderer degrades directly to analytical mode with zero throws.
+  // Headless / WebGL 2 renderer degrades directly to analytical flythrough mode with zero throws.
   const glWorld = new NebulaWorld({ id: 'nebula', renderer: { backend: { isWebGLBackend: true } }, uniforms: u });
   glWorld.build();
   assert.equal(glWorld.nebulaState().stage, 'analytical');

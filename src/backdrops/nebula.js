@@ -4,6 +4,7 @@ import {
   LinearFilter,
   MeshBasicNodeMaterial,
   NoColorSpace,
+  RepeatWrapping,
   RGBAFormat,
   Storage3DTexture,
   UnsignedByteType,
@@ -13,7 +14,6 @@ import {
   If,
   Loop,
   abs,
-  atan,
   clamp,
   cos,
   dot,
@@ -27,6 +27,7 @@ import {
   max,
   min,
   mix,
+  mod,
   normalize,
   positionLocal,
   pow,
@@ -34,7 +35,6 @@ import {
   screenSize,
   sin,
   smoothstep,
-  sqrt,
   storageTexture3D,
   texture3D,
   uint,
@@ -49,25 +49,35 @@ import { createContext, hash12, toSRGB, toneFit } from '../backdropcommon.js';
 import { World, hexToSceneLinear, measureBuilders, setBloomEmissive } from './base.js';
 import {
   NEBULA_DEFAULTS,
+  nebulaFlythroughPose,
   nebulaSimParams,
   nebulaTierConfig,
   stageCameraToNebulaPose,
   stepNebulaMotion,
 } from '../nebulapolicy.js';
 
-// Clean-room volumetric Nebula backdrop (#191) in Three.js r187 TSL.
+// Clean-room volumetric Stellar Nursery Nebula backdrop (#191) in Three.js r187 TSL.
 //
 // Architecture:
-//   - On native WebGPU (Tier 0/1), incrementally bakes two compact RGBA8
-//     Storage3DTexture volumes directly on the shared renderer (~3.4-8.0 MB):
-//       1) densityTex: (gasDensity, dustAbsorption, filamentMask, shellMask)
-//       2) illumTex:   (directLightRGB, ambientScatter) via radial self-shadowing
-//     Incremental Z-slab baking prevents frame stalls during Backdrop's 0.6s
-//     uThemeMix cross-fade while smoothly ramping uVolumeReady from 0 -> 1.
-//   - On WebGL 2, Tier 2, headless Node tests, or while baking, renders a rich
-//     analytical TSL bipolar nebula + layered deep starfield with zero 3D VRAM.
-//   - Outputs selective MRT `bloomEmissive` so PostFx applies foreground depth
-//     occlusion (#177) around the piano and VRM silhouette.
+//   - Slow cinematic flythrough through a sculpted cosmic stellar nursery:
+//       * Towering dark molecular dust cliffs & pillars on the lower-right,
+//         backlit with incandescent golden-copper photo-ionization crests.
+//       * Luminous sapphire-indigo cavity on the upper-left lit by a 4-star
+//         O/B quartet with crisp 4-point diffraction spikes & scattering halos.
+//       * Sweeping rose-magenta (H-alpha) & ice-cyan (O-III) wispy gas sheets
+//         gliding past the viewer with true 3D depth parallax.
+//       * Embedded glowing ruby-orange protostar embers inside the dark dust.
+//   - On native WebGPU (Tier 0/1), incrementally bakes two seamless periodic
+//     RGBA8 Storage3DTexture volumes (~3.4-8.0 MB total VRAM):
+//       1) densityTex: (billow, ridgeFilament, fineWisp, cavityCarve)
+//       2) illumTex:   (directQuartetTrans, photoIonSkin, indirectAO, warmCore)
+//     Allocated before material creation so WGSL binds the Storage3DTexture
+//     natively from frame 0 with RepeatWrapping for infinite seamless flight.
+//   - On WebGL 2, Tier 2, headless Node, or during the 16-frame bake, renders
+//     a multi-layer depth-parallax analytical stellar-nursery flythrough with
+//     matching palette, dust cliffs, quartet stars, and zero 3D VRAM.
+//   - Outputs selective MRT `bloomEmissive` for PR #177 foreground depth
+//     occlusion around the piano and VRM silhouette.
 
 function createPlaceholderVolume() {
   const data = new Uint8Array([0, 0, 0, 0]);
@@ -75,6 +85,9 @@ function createPlaceholderVolume() {
   tex.format = RGBAFormat;
   tex.type = UnsignedByteType;
   tex.colorSpace = NoColorSpace;
+  tex.wrapS = RepeatWrapping;
+  tex.wrapT = RepeatWrapping;
+  tex.wrapR = RepeatWrapping;
   tex.minFilter = LinearFilter;
   tex.magFilter = LinearFilter;
   tex.generateMipmaps = false;
@@ -82,7 +95,7 @@ function createPlaceholderVolume() {
   return tex;
 }
 
-/** Smooth 3D value noise for compute volume baking (compiled in WGSL). */
+/** Seamless periodic 3D value noise so baked 3D volumes tile infinitely. */
 const hash31 = Fn(([p]) => {
   const q = fract(p.mul(0.1031));
   const d = dot(q, q.yzx.add(33.33));
@@ -90,19 +103,22 @@ const hash31 = Fn(([p]) => {
   return fract(r.x.add(r.y).mul(r.z));
 });
 
-const vnoise3 = Fn(([p]) => {
+const pnoise3 = Fn(([p, period]) => {
   const i = floor(p);
   const f = fract(p);
   const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
 
-  const n000 = hash31(i);
-  const n100 = hash31(i.add(vec3(1, 0, 0)));
-  const n010 = hash31(i.add(vec3(0, 1, 0)));
-  const n110 = hash31(i.add(vec3(1, 1, 0)));
-  const n001 = hash31(i.add(vec3(0, 0, 1)));
-  const n101 = hash31(i.add(vec3(1, 0, 1)));
-  const n011 = hash31(i.add(vec3(0, 1, 1)));
-  const n111 = hash31(i.add(vec3(1, 1, 1)));
+  const i0 = mod(i, period);
+  const i1 = mod(i.add(1.0), period);
+
+  const n000 = hash31(vec3(i0.x, i0.y, i0.z));
+  const n100 = hash31(vec3(i1.x, i0.y, i0.z));
+  const n010 = hash31(vec3(i0.x, i1.y, i0.z));
+  const n110 = hash31(vec3(i1.x, i1.y, i0.z));
+  const n001 = hash31(vec3(i0.x, i0.y, i1.z));
+  const n101 = hash31(vec3(i1.x, i0.y, i1.z));
+  const n011 = hash31(vec3(i0.x, i1.y, i1.z));
+  const n111 = hash31(vec3(i1.x, i1.y, i1.z));
 
   const nx00 = mix(n000, n100, u.x);
   const nx10 = mix(n010, n110, u.x);
@@ -113,142 +129,227 @@ const vnoise3 = Fn(([p]) => {
   return mix(nxy0, nxy1, u.z);
 });
 
-const fbm3 = Fn(([p]) => {
-  let sum = float(0.0).toVar();
-  let amp = float(0.52).toVar();
-  let q = p.toVar();
-  Loop(4, () => {
-    sum.addAssign(vnoise3(q).mul(amp));
-    q.assign(q.mul(2.03).add(vec3(13.7, 7.3, 19.1)));
-    amp.mulAssign(0.5);
-  });
-  return sum;
+const periodicFbm3 = Fn(([uvw, basePeriod]) => {
+  const p1 = basePeriod;
+  const p2 = basePeriod.mul(2.0);
+  const p3 = basePeriod.mul(4.0);
+  const p4 = basePeriod.mul(8.0);
+  const n1 = pnoise3(uvw.mul(p1), p1).mul(0.50);
+  const n2 = pnoise3(uvw.mul(p2).add(vec3(3.1, 1.7, 5.3)), p2).mul(0.27);
+  const n3 = pnoise3(uvw.mul(p3).add(vec3(7.4, 2.9, 1.2)), p3).mul(0.14);
+  const n4 = pnoise3(uvw.mul(p4).add(vec3(2.3, 6.1, 4.7)), p4).mul(0.09);
+  return n1.add(n2).add(n3).add(n4);
 });
 
 /**
- * Analytical 3D bipolar nebula density & morphology field evaluated at local
- * normalized coordinates `p` in `[-1, 1]^3` (X stretched along bipolar axis).
- * Returns vec4(gasDensity, dustAbsorption, filamentMask, shellMask).
+ * Seamless 3D stellar-nursery micro-structure field evaluated on `uvw in [0,1)^3`.
+ * Returns vec4(billow, ridgeFilament, fineWisp, cavityCarve).
  */
-const evaluateBipolarField = Fn(([p]) => {
-  // Subtle tilt of the bipolar outflow axis for organic composition.
-  const cT = float(0.94);
-  const sT = float(0.34);
-  const q = vec3(
-    p.x.mul(cT).sub(p.y.mul(sT)),
-    p.x.mul(sT).add(p.y.mul(cT)),
-    p.z,
-  );
+const evaluateNurseryTile = Fn(([uvw]) => {
+  const pBase = vec3(4.0, 4.0, 4.0);
+  // Domain warp for turbulent billowing dust folds & swept wind filaments.
+  const wx = periodicFbm3(uvw.add(vec3(0.13, 0.29, 0.07)), pBase).sub(0.5);
+  const wy = periodicFbm3(uvw.add(vec3(0.61, 0.11, 0.43)), pBase).sub(0.5);
+  const wz = periodicFbm3(uvw.add(vec3(0.37, 0.73, 0.19)), pBase).sub(0.5);
+  const warped = fract(uvw.add(vec3(wx, wy, wz).mul(0.16)));
 
-  // Domain warp for turbulent stellar-wind folds.
-  const warp = vec3(
-    fbm3(q.mul(2.1).add(vec3(1.4, 0.2, 3.1))).sub(0.5),
-    fbm3(q.mul(2.1).add(vec3(5.2, 2.7, 1.8))).sub(0.5),
-    fbm3(q.mul(2.1).add(vec3(2.9, 6.1, 4.4))).sub(0.5),
-  ).mul(0.28);
-  const wq = q.add(warp);
+  const billow = smoothstep(0.22, 0.84, periodicFbm3(warped, pBase));
 
-  // Twin hourglass lobes along +/-X with hollow inner cavity.
-  const ax = abs(wq.x);
-  const radYZ = length(wq.yz);
-  const lobeCenterX = float(0.46);
-  const lobeDist = length(vec3(ax.sub(lobeCenterX).mul(0.92), wq.y.mul(1.18), wq.z.mul(1.18)));
+  // Ridged multifractal filaments for luminous gossamer cyan/rose curtains.
+  const r1 = float(1.0).sub(abs(periodicFbm3(warped, vec3(6.0, 6.0, 6.0)).mul(2.0).sub(1.0)));
+  const r2 = float(1.0).sub(abs(periodicFbm3(fract(warped.mul(2.0).add(vec3(0.19, 0.41, 0.27))), vec3(8.0, 8.0, 8.0)).mul(2.0).sub(1.0)));
+  const ridge = pow(clamp(r1.mul(0.65).add(r2.mul(0.42)), 0.0, 1.0), 2.6);
 
-  // Hollow shell wall peaks near lobeDist ~ 0.42.
-  const shellBand = exp(pow(lobeDist.sub(0.42), 2.0).mul(-24.0));
-  const outerHalo = exp(lobeDist.mul(lobeDist).mul(-3.6)).mul(0.55);
+  // Fine lifted wisps stretched along diagonal outflow.
+  const wispUvw = fract(vec3(warped.x.add(warped.y.mul(0.5)), warped.y.sub(warped.z.mul(0.25)), warped.z));
+  const wispRaw = float(1.0).sub(abs(periodicFbm3(wispUvw, vec3(8.0, 8.0, 8.0)).mul(2.0).sub(1.0)));
+  const wisp = pow(clamp(wispRaw, 0.0, 1.0), 3.1);
 
-  // Central cavity cleared by stellar wind.
-  const coreDist = length(wq);
-  const cavityMask = smoothstep(0.14, 0.34, coreDist);
+  // Broad sculptural cavity & overhang modulator.
+  const carve = periodicFbm3(uvw.add(vec3(0.47, 0.08, 0.63)), vec3(3.0, 3.0, 3.0));
 
-  // Ridged filaments winding out from the central star along the wings.
-  const ang = atan(wq.z, wq.y);
-  const streamCoord = vec3(ax.mul(3.2), sin(ang.mul(4.0).add(ax.mul(5.0))), cos(ang.mul(4.0).sub(ax.mul(4.0))));
-  const fNoise = fbm3(streamCoord.mul(1.8).add(wq.mul(2.4)));
-  const filaments = pow(clamp(float(1.0).sub(abs(fNoise.mul(2.0).sub(1.0))), 0.0, 1.0), 3.0)
-    .mul(shellBand.mul(0.85).add(outerHalo.mul(0.45)))
-    .mul(cavityMask);
-
-  // Dense equatorial molecular dust belt pinching the waist (small |x|).
-  const waist = exp(wq.x.mul(wq.x).mul(-38.0));
-  const ringRad = exp(pow(radYZ.sub(0.28), 2.0).mul(-22.0));
-  const dustNoise = fbm3(wq.mul(4.2).add(vec3(7.1, 2.3, 4.9)));
-  const dust = clamp(waist.mul(ringRad).mul(dustNoise.mul(1.35)).mul(1.25), 0.0, 1.0);
-
-  // Soft outer bounding fade so volume edges never clip against the box.
-  const boxFade = smoothstep(1.0, 0.72, max(abs(p.x), max(abs(p.y), abs(p.z))));
-  const gas = clamp(shellBand.mul(0.72).add(outerHalo).add(filaments.mul(0.65)).mul(cavityMask).mul(boxFade), 0.0, 1.0);
-  const shell = clamp(shellBand.mul(cavityMask).mul(boxFade), 0.0, 1.0);
-
-  return vec4(gas, dust.mul(boxFade), clamp(filaments.mul(boxFade), 0.0, 1.0), shell);
+  return vec4(clamp(billow, 0.0, 1.0), clamp(ridge, 0.0, 1.0), clamp(wisp, 0.0, 1.0), clamp(carve, 0.0, 1.0));
 });
 
-/**
- * Lightweight analytical cosmic nebula + deep starfield (used immediately on
- * frame 0 while 3D compute bakes, and permanently on WebGL 2 / Tier 2).
- */
-function buildAnalyticalNebula(ctx, dir, uNeb, energy, balance) {
-  // Rotate ray slightly by slow nebula drift + camera yaw/pitch.
-  const yaw = uNeb.uYaw;
-  const pitch = uNeb.uPitch;
-  const cy = cos(yaw);
-  const sy = sin(yaw);
+/** Rotate a 3D ray by flythrough yaw, pitch, and subtle cinema roll. */
+const applyFlythroughRotation = Fn(([dir, yaw, pitch, roll]) => {
+  const cr = cos(roll);
+  const sr = sin(roll);
+  const d0 = vec3(dir.x.mul(cr).sub(dir.y.mul(sr)), dir.x.mul(sr).add(dir.y.mul(cr)), dir.z);
   const cp = cos(pitch);
   const sp = sin(pitch);
+  const d1 = vec3(d0.x, d0.y.mul(cp).sub(d0.z.mul(sp)), d0.y.mul(sp).add(d0.z.mul(cp)));
+  const cy = cos(yaw);
+  const sy = sin(yaw);
+  return vec3(d1.x.mul(cy).sub(d1.z.mul(sy)), d1.y, d1.x.mul(sy).add(d1.z.mul(cy)));
+});
 
-  const d1 = vec3(dir.x.mul(cy).sub(dir.z.mul(sy)), dir.y, dir.x.mul(sy).add(dir.z.mul(cy)));
-  const d2 = vec3(d1.x, d1.y.mul(cp).sub(d1.z.mul(sp)), d1.y.mul(sp).add(d1.z.mul(cp)));
+/**
+ * Evaluate the brilliant 4-star O/B quartet in the upper-left sapphire cavity
+ * with crisp 4-point + diagonal diffraction spikes and soft atmospheric halo.
+ */
+function buildQuartetStars(rd, uNeb, energy, balance) {
+  // Subtle drift of the quartet anchor as the camera weaves through the cavity.
+  const qx = float(-0.27).add(uNeb.uDrift.x.mul(0.55));
+  const qy = float(0.14).add(uNeb.uCoreOffsetY.mul(0.45)).add(uNeb.uDrift.y.mul(0.45));
+  const dx = rd.x.sub(qx);
+  const dy = rd.y.sub(qy);
+  const r0 = length(vec2(dx, dy));
 
-  // Project onto tilted bipolar sky coordinates centered slightly above horizon.
-  const px = d2.x.add(uNeb.uDrift.x);
-  const py = d2.y.sub(uNeb.uCoreOffsetY).add(uNeb.uDrift.y);
-  const tiltC = float(0.93);
-  const tiltS = float(0.36);
-  const bx = px.mul(tiltC).sub(py.mul(tiltS));
-  const by = px.mul(tiltS).add(py.mul(tiltC));
+  // Primary blue-white O-star with crisp diffraction spikes.
+  const core0 = exp(r0.mul(r0).mul(-2400.0)).mul(2.4);
+  const halo0 = exp(r0.mul(-16.0)).mul(0.62).add(exp(r0.mul(-4.2)).mul(0.24));
+  const spikeH = exp(abs(dy).mul(-190.0)).mul(exp(abs(dx).mul(-9.5)));
+  const spikeV = exp(abs(dx).mul(-190.0)).mul(exp(abs(dy).mul(-9.5)));
+  const dA = dx.add(dy).mul(0.7071);
+  const dB = dx.sub(dy).mul(0.7071);
+  const spikeD = exp(abs(dA).mul(-210.0)).mul(exp(abs(dB).mul(-18.0)))
+    .add(exp(abs(dB).mul(-210.0)).mul(exp(abs(dA).mul(-18.0)))).mul(0.32);
+  const star0 = vec3(0.92, 0.96, 1.0).mul(core0.add(spikeH.add(spikeV).mul(0.72)).add(spikeD))
+    .add(vec3(0.36, 0.62, 1.0).mul(halo0));
 
-  // Bipolar twin wings + hollow inner eye + dark equatorial pinch.
-  const rLeft = length(vec2(bx.add(0.28).mul(1.15), by.mul(1.75)));
-  const rRight = length(vec2(bx.sub(0.28).mul(1.15), by.mul(1.75)));
-  const rWing = min(rLeft, rRight);
-  const rCore = length(vec2(bx, by.mul(1.25)));
+  // Companion 1: vivid cyan-blue B-star slightly upper-left.
+  const r1 = length(vec2(dx.add(0.088), dy.sub(0.056)));
+  const star1 = vec3(0.54, 0.84, 1.0).mul(exp(r1.mul(r1).mul(-3200.0)).mul(1.85).add(exp(r1.mul(-24.0)).mul(0.36)));
 
-  const wingShell = exp(pow(rWing.sub(0.24), 2.0).mul(-26.0));
-  const wingHalo = exp(rWing.mul(rWing).mul(-5.2)).mul(0.68);
-  const cavity = smoothstep(0.06, 0.22, rCore);
+  // Companion 2: warm gold-white young giant upper-right of primary.
+  const r2 = length(vec2(dx.sub(0.068), dy.sub(0.072)));
+  const star2 = mix(vec3(1.0, 0.84, 0.58), vec3(1.0, 0.72, 0.44), balance)
+    .mul(exp(r2.mul(r2).mul(-4200.0)).mul(1.45).add(exp(r2.mul(-28.0)).mul(0.24)));
 
-  // Organic FBM filament turbulence coupled with radial outflow streams.
-  const turb = ctx.fbm(vec2(bx.mul(2.8).add(uNeb.uPhase.mul(0.6)), by.mul(3.4).sub(uNeb.uPhase.mul(0.4))));
-  const swirlB = sin(rWing.mul(20.0).sub(atan(by, bx).mul(4.0)).add(uNeb.uPhase).add(turb.mul(2.4)));
-  const ridge = pow(clamp(turb.mul(0.75).add(swirlB.mul(0.22)).add(0.22), 0.0, 1.0), 2.1);
+  // Companion 3: delicate sapphire-violet spark lower-right.
+  const r3 = length(vec2(dx.sub(0.078), dy.add(0.018)));
+  const star3 = vec3(0.68, 0.74, 1.0).mul(exp(r3.mul(r3).mul(-6500.0)).mul(1.05).add(exp(r3.mul(-36.0)).mul(0.16)));
 
-  const dustBelt = exp(bx.mul(bx).mul(-42.0)).mul(exp(by.mul(by).mul(-10.0))).mul(0.76);
-  const starGlow = exp(rCore.mul(rCore).mul(-95.0)).mul(float(1.15).add(energy.mul(0.55)));
+  const boost = float(1.0).add(energy.mul(0.45));
+  const total = star0.add(star1).add(star2).add(star3).mul(boost);
+  const bloom = star0.mul(0.95).add(star1.mul(0.75)).add(star2.mul(0.7)).mul(boost);
+  return { color: total, bloom };
+}
 
-  // Webb-inspired near-infrared palette: copper-gold ionization rim + teal-cyan wings + violet outer halo.
-  const copper = vec3(0.98, 0.56, 0.28);
-  const teal = vec3(0.22, 0.72, 0.84);
-  const violet = vec3(0.34, 0.22, 0.62);
-  const starCol = mix(vec3(0.88, 0.94, 1.0), vec3(1.0, 0.88, 0.72), balance);
+/**
+ * Multi-layer 3D parallax starfield drifting smoothly forward during the
+ * slow flythrough (3 depth layers, zero texture reads).
+ */
+function buildParallaxStars(rd, u, uNeb) {
+  const starsAccum = vec3(0.0).toVar();
+  const baseUv = rd.xy.div(max(rd.z.negate(), float(0.25)));
 
-  const wingColor = mix(teal, copper, smoothstep(0.36, 0.14, rCore).mul(0.75).add(uNeb.uWarmth.mul(0.22)));
-  const outerColor = mix(violet, teal, clamp(ridge, 0.0, 1.0));
+  // Layer 0 (deep background): fine pinpoint stars.
+  const g0 = baseUv.mul(155.0).add(vec2(uNeb.uPhase.mul(0.35), uNeb.uPhase.mul(-0.18)));
+  const h0 = hash12(floor(g0));
+  const d0 = smoothstep(0.21, 0.02, length(fract(g0).sub(0.5))).mul(smoothstep(0.985, 0.999, h0));
+  const t0 = sin(u.uTime.mul(1.7).add(h0.mul(62.8))).mul(0.22).add(0.78);
+  const c0 = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.84, 0.66), fract(h0.mul(41.7)));
+  starsAccum.addAssign(c0.mul(d0).mul(t0).mul(0.85));
 
-  const gasLight = wingColor.mul(wingShell.mul(0.95).add(wingHalo.mul(0.45))).mul(ridge.mul(0.65).add(0.45)).mul(cavity)
-    .add(outerColor.mul(wingHalo).mul(0.32));
+  // Layer 1 (mid-depth flythrough): subtly zooming radial parallax stars.
+  const z1 = fract(uNeb.uPhase.mul(0.14));
+  const scale1 = mix(float(125.0), float(72.0), z1);
+  const fade1 = sin(z1.mul(3.14159));
+  const g1 = baseUv.mul(scale1).add(vec2(17.3, 9.1));
+  const h1 = hash12(floor(g1));
+  const d1 = smoothstep(0.19, 0.015, length(fract(g1).sub(0.5))).mul(smoothstep(0.988, 0.9995, h1));
+  const c1 = mix(vec3(0.68, 0.88, 1.0), vec3(1.0, 0.78, 0.56), fract(h1.mul(29.3)));
+  starsAccum.addAssign(c1.mul(d1).mul(fade1).mul(0.95));
 
-  const absorbed = gasLight.mul(float(1.0).sub(dustBelt.mul(uNeb.uDustContrast.mul(0.72))));
-  const total = absorbed.mul(uNeb.uWingGlow).add(starCol.mul(starGlow));
-  const bloomMask = starCol.mul(starGlow.mul(0.85)).add(copper.mul(wingShell.mul(ridge).mul(0.28).mul(uNeb.uExcitation)));
+  // Layer 2 (offset phase mid-depth): seamless cross-faded twin of Layer 1.
+  const z2 = fract(uNeb.uPhase.mul(0.14).add(0.5));
+  const scale2 = mix(float(125.0), float(72.0), z2);
+  const fade2 = sin(z2.mul(3.14159));
+  const g2 = baseUv.mul(scale2).add(vec2(43.7, 27.9));
+  const h2 = hash12(floor(g2));
+  const d2 = smoothstep(0.19, 0.015, length(fract(g2).sub(0.5))).mul(smoothstep(0.988, 0.9995, h2));
+  const c2 = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.86, 0.68), fract(h2.mul(53.1)));
+  starsAccum.addAssign(c2.mul(d2).mul(fade2).mul(0.95));
 
-  return { color: total, bloom: bloomMask };
+  return starsAccum.mul(uNeb.uStarDensity);
+}
+
+/**
+ * Multi-layer depth-parallax analytical stellar-nursery flythrough.
+ * Used on WebGL 2, Tier 2, headless Node tests, and seamlessly while the
+ * 16-frame WebGPU 3D volume compute bake finishes.
+ */
+function buildAnalyticalNursery(ctx, rd, uNeb, energy, balance) {
+  const baseUv = rd.xy.div(max(rd.z.negate(), float(0.28)));
+  const px = baseUv.x;
+  const py = baseUv.y.sub(uNeb.uCoreOffsetY.mul(0.45));
+
+  // Smoothly cycling depth-slice coordinates for continuous slow flythrough feel.
+  const fA = fract(uNeb.uPhase.mul(0.11));
+  const fB = fract(uNeb.uPhase.mul(0.11).add(0.5));
+  const zoomA = mix(float(1.22), float(0.74), fA);
+  const zoomB = mix(float(1.22), float(0.74), fB);
+  const weightA = sin(fA.mul(3.14159));
+  const weightB = sin(fB.mul(3.14159));
+
+  // Three organic FBM fields (stays well under the <= 6 fbm budget).
+  const nBroad = ctx.fbm(vec2(px.mul(1.75).mul(zoomA).add(uNeb.uPhase.mul(0.18)), py.mul(1.85).mul(zoomA).sub(uNeb.uPhase.mul(0.09))));
+  const nWisp = ctx.fbm(vec2(px.mul(3.3).mul(zoomB).sub(uNeb.uPhase.mul(0.22)).add(nBroad.mul(0.65)), py.mul(3.6).mul(zoomB).add(nBroad.mul(0.55))));
+  const nRidge = ctx.fbm(vec2(px.mul(2.4).add(nWisp.mul(0.85)).add(uNeb.uDrift.x.mul(1.8)), py.mul(2.7).sub(nBroad.mul(0.75))));
+
+  // Sculpted diagonal dust cliff rising on lower-right with protruding pillars.
+  const pillarWave = sin(px.mul(4.8).add(uNeb.uPhase.mul(0.75)).add(nBroad.mul(2.2))).mul(0.11)
+    .add(cos(px.mul(8.5).sub(uNeb.uPhase.mul(0.55))).mul(0.055));
+  const ridgeLine = float(-0.08).add(px.mul(0.36)).add(pillarWave).add(nBroad.sub(0.5).mul(0.32));
+  const belowRidge = py.sub(ridgeLine);
+
+  // Dark molecular dust mass (lower-right), glowing golden ionization rim (crest),
+  // and open sapphire-indigo cavity (upper-left).
+  const dustMask = smoothstep(0.14, -0.18, belowRidge).mul(smoothstep(0.22, 0.78, nBroad.mul(0.65).add(nRidge.mul(0.35))));
+  const crestMask = exp(pow(belowRidge.add(0.02), 2.0).mul(-72.0)).mul(smoothstep(0.26, 0.80, nRidge));
+
+  // Gossamer filaments: rose-magenta H-alpha curtains (upper-left) + ice-cyan O-III lifting sheets (mid/right).
+  const filSharp = pow(clamp(float(1.0).sub(abs(nWisp.mul(2.0).sub(1.0))), 0.0, 1.0), 2.2);
+  const filLayer = filSharp.mul(weightA.mul(0.55).add(weightB.mul(0.55)).add(0.25));
+  const cavityMask = smoothstep(-0.14, 0.28, belowRidge);
+
+  const roseRegion = smoothstep(0.32, -0.48, px).mul(smoothstep(-0.05, 0.58, py));
+  const cyanRegion = smoothstep(-0.35, 0.48, px).mul(smoothstep(-0.15, 0.48, py)).add(smoothstep(0.15, -0.58, px).mul(smoothstep(0.18, -0.42, py)).mul(0.85));
+
+  // Vesper stellar-nursery palette.
+  const sapphire = vec3(0.14, 0.34, 0.74);
+  const iceCyan = vec3(0.34, 0.80, 0.94);
+  const roseMag = vec3(0.86, 0.28, 0.54);
+  const goldRim = mix(vec3(1.0, 0.68, 0.30), vec3(1.0, 0.84, 0.52), uNeb.uWarmth.mul(0.45));
+  const copperEdge = vec3(0.76, 0.36, 0.14);
+  const deepUmber = vec3(0.10, 0.045, 0.024);
+
+  // Embedded ruby-orange protostar embers inside the dark dust canyon.
+  const e1 = length(vec2(px.sub(0.18).sub(uNeb.uDrift.x.mul(0.6)), py.add(0.21)));
+  const e2 = length(vec2(px.sub(0.48).sub(uNeb.uDrift.x.mul(0.8)), py.add(0.34)));
+  const e3 = length(vec2(px.sub(0.55).sub(uNeb.uDrift.x.mul(0.7)), py.add(0.08)));
+  const emberGlow = exp(e1.mul(e1).mul(-120.0)).mul(1.15)
+    .add(exp(e2.mul(e2).mul(-160.0)).mul(0.95))
+    .add(exp(e3.mul(e3).mul(-210.0)).mul(0.72));
+  const emberCol = vec3(1.0, 0.24, 0.05).mul(emberGlow).mul(dustMask.mul(0.75).add(0.25)).mul(float(1.0).add(energy.mul(0.65)));
+
+  // Compose ionized cavity gas + filaments + dust absorption + backlit gold crest.
+  const cavityGas = sapphire.mul(smoothstep(0.18, 0.88, nBroad)).mul(0.46)
+    .add(iceCyan.mul(filLayer).mul(cyanRegion).mul(0.78))
+    .add(roseMag.mul(filLayer.mul(0.75).add(nRidge.mul(0.25))).mul(roseRegion).mul(0.72));
+
+  const dustTrans = exp(dustMask.mul(-2.35).mul(uNeb.uDustContrast));
+  const dustBody = mix(deepUmber, copperEdge, smoothstep(0.35, 0.86, nRidge).mul(0.68)).mul(dustMask);
+  const rimLight = goldRim.mul(crestMask).mul(float(1.25).add(energy.mul(0.45)));
+
+  const color = cavityGas.mul(cavityMask.mul(0.85).add(0.15)).mul(dustTrans)
+    .add(dustBody)
+    .add(rimLight)
+    .add(emberCol)
+    .mul(uNeb.uExcitation);
+
+  const bloom = rimLight.mul(0.42).add(emberCol.mul(0.65)).add(iceCyan.mul(filLayer).mul(0.10));
+  return { color, bloom, trans: clamp(dustTrans, 0.06, 1.0) };
 }
 
 /**
  * Fullscreen TSL fragment builder for NebulaWorld.
- * Blends the pre-baked 3D ray-marched WebGPU volume (when ready) over the
- * analytical bipolar nebula + starfield, plus subtle MIDI-reactive key glow.
+ * Executes a continuous slow flythrough through the pre-baked seamless 3D
+ * stellar-nursery volume on WebGPU (Tier 0/1) with adaptive step spacing and
+ * early-out transmittance, smoothly blended over the multi-layer analytical
+ * nursery fallback, plus 4-star quartet and 3-layer parallax starfield.
  */
 function buildNebulaFragment(ctx, u, uNeb, densityTexNode, illumTexNode, vUvNode) {
   const bg = BACKDROPS.nebula.background;
@@ -258,113 +359,154 @@ function buildNebulaFragment(ctx, u, uNeb, densityTexNode, illumTexNode, vUvNode
 
   const uvCoord = clamp(vUvNode, 0.0, 1.0);
   const y = uvCoord.y;
-  const lo = mix(botLin, midLin, smoothstep(0.05, 0.50, y));
-  const skyBase = mix(lo, topLin, smoothstep(0.44, 0.96, y));
+  const lo = mix(botLin, midLin, smoothstep(0.04, 0.48, y));
+  const skyBase = mix(lo, topLin, smoothstep(0.42, 0.96, y));
 
-  // Build perspective ray from fullscreen UV.
+  // Build perspective ray and apply slow-flythrough camera rotation (yaw, pitch, roll).
   const ndc = uvCoord.mul(2.0).sub(1.0);
   const aspect = screenSize.x.div(max(screenSize.y, 1.0));
-  const rayDir = normalize(vec3(ndc.x.mul(aspect).mul(uNeb.uTanHalfFov), ndc.y.mul(uNeb.uTanHalfFov), float(-1.0)));
-
-  // Sparse multi-scale background starfield (zero extra texture reads).
-  const starCell = floor(uvCoord.mul(vec2(aspect.mul(170.0), 170.0)));
-  const starHash = hash12(starCell);
-  const starCellUv = fract(uvCoord.mul(vec2(aspect.mul(170.0), 170.0))).sub(0.5);
-  const starDot = smoothstep(0.22, 0.02, length(starCellUv)).mul(smoothstep(0.986, 0.999, starHash));
-  const twinkle = sin(u.uTime.mul(1.8).add(starHash.mul(62.8))).mul(0.22).add(0.78);
-  const starTint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.84, 0.68), fract(starHash.mul(37.0)));
-  const stars = starTint.mul(starDot).mul(twinkle).mul(uNeb.uStarDensity).mul(0.95);
+  const rawRay = normalize(vec3(ndc.x.mul(aspect).mul(uNeb.uTanHalfFov), ndc.y.mul(uNeb.uTanHalfFov), float(-1.0)));
+  const rd = applyFlythroughRotation(rawRay, uNeb.uYaw, uNeb.uPitch, uNeb.uRoll);
 
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
   const keyV = clamp(ctx.sampleKey(vec2(uvCoord.x, 0.5)).r, 0.0, 1.0);
 
-  const analytical = buildAnalyticalNebula(ctx, rayDir, uNeb, energy, balance);
-  let nebulaLin = analytical.color.toVar();
+  const stars = buildParallaxStars(rd, u, uNeb);
+  const quartet = buildQuartetStars(rd, uNeb, energy, balance);
+  const analytical = buildAnalyticalNursery(ctx, rd, uNeb, energy, balance);
 
-  // Volumetric ray march through pre-baked RGBA8 Storage3DTexture pair when ready.
+  const nebulaLin = analytical.color.toVar();
+  const cloudTrans = analytical.trans.toVar();
+
+  // Volumetric slow-flythrough raymarch through seamless periodic Storage3DTextures.
   if (densityTexNode && illumTexNode) {
     const volReady = clamp(uNeb.uVolumeReady, 0.0, 1.0);
     If(volReady.greaterThan(0.001).and(uNeb.uSteps.greaterThan(0.5)), () => {
-      // Orbit eye gently around the nebula box [-1.6, 1.6] x [-1, 1] x [-1, 1].
-      const yaw = uNeb.uYaw.add(uNeb.uRotation);
-      const pitch = uNeb.uPitch;
-      const cy = cos(yaw);
-      const sy = sin(yaw);
-      const cp = cos(pitch);
-      const sp = sin(pitch);
+      const ro = uNeb.uEye;
+      const stepCount = max(uNeb.uSteps, float(1.0));
+      const maxSteps = int(uNeb.uSteps);
+      const jitter = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(13.7)));
 
-      const rd1 = vec3(rayDir.x, rayDir.y.mul(cp).sub(rayDir.z.mul(sp)), rayDir.y.mul(sp).add(rayDir.z.mul(cp)));
-      const rd = vec3(rd1.x.mul(cy).sub(rd1.z.mul(sy)), rd1.y, rd1.x.mul(sy).add(rd1.z.mul(cy)));
+      // Forward-scattering phase boost toward the upper-left stellar quartet.
+      const quartetDir = normalize(vec3(-0.34, 0.22, -0.91));
+      const cosTheta = dot(rd, quartetDir);
+      const hgPhase = float(0.82).add(pow(clamp(cosTheta.mul(0.5).add(0.5), 0.0, 1.0), 3.0).mul(0.68));
 
-      const eyeDist = float(2.55);
-      const roBase = vec3(uNeb.uParallax.x, uNeb.uParallax.y.sub(uNeb.uCoreOffsetY), eyeDist);
-      const ro1 = vec3(roBase.x, roBase.y.mul(cp).sub(roBase.z.mul(sp)), roBase.y.mul(sp).add(roBase.z.mul(cp)));
-      const ro = vec3(ro1.x.mul(cy).sub(ro1.z.mul(sy)), ro1.y, ro1.x.mul(sy).add(ro1.z.mul(cy)));
+      const trans = float(1.0).toVar();
+      const accum = vec3(0.0).toVar();
 
-      // Ray-AABB intersection against stretched bipolar box [-1.6, 1.6] x [-1, 1] x [-1, 1].
-      const boxMin = vec3(-1.6, -1.0, -1.0);
-      const boxMax = vec3(1.6, 1.0, 1.0);
-      const invRd = vec3(1.0).div(rd.add(vec3(1e-6)));
-      const t0 = boxMin.sub(ro).mul(invRd);
-      const t1 = boxMax.sub(ro).mul(invRd);
-      const tSmall = min(t0, t1);
-      const tBig = max(t0, t1);
-      const tNear = max(max(tSmall.x, max(tSmall.y, tSmall.z)), float(0.0));
-      const tFar = min(tBig.x, min(tBig.y, tBig.z));
+      // Palette constants (Vesper stellar nursery).
+      const sapphire = vec3(0.14, 0.36, 0.80);
+      const iceCyan = vec3(0.36, 0.84, 0.98);
+      const roseMag = vec3(0.88, 0.28, 0.56);
+      const violet = vec3(0.42, 0.20, 0.68);
+      const goldFront = mix(vec3(1.0, 0.66, 0.28), vec3(1.0, 0.84, 0.50), uNeb.uWarmth.mul(0.45));
+      const copperBounce = vec3(0.66, 0.29, 0.11);
+      const deepUmber = vec3(0.09, 0.04, 0.022);
+      const emberRed = vec3(1.0, 0.22, 0.04);
 
-      If(tFar.greaterThan(tNear), () => {
-        const span = tFar.sub(tNear);
-        const stepCount = max(uNeb.uSteps, float(1.0));
-        const dt = span.div(stepCount);
-        const jitter = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(11.3)));
-        const tCur = tNear.add(dt.mul(jitter)).toVar();
-        const trans = float(1.0).toVar();
-        const accum = vec3(0.0).toVar();
-        const maxSteps = int(uNeb.uSteps);
+      Loop(maxSteps, ({ i }) => {
+        If(trans.lessThan(0.03), () => {
+          // Early-out skip when ray is optically saturated in dense dust cliffs.
+        }).Else(() => {
+          // Quadratic step progression: fine detail near the camera (lush foreground
+          // wisps drifting past) and deep reach into the cosmic canyon in <= 40 steps.
+          const u0 = float(i).add(jitter).div(stepCount);
+          const u1 = float(i).add(1.0).add(jitter).div(stepCount);
+          const t0 = float(0.12).add(u0.mul(u0).mul(4.8));
+          const t1 = float(0.12).add(u1.mul(u1).mul(4.8));
+          const dt = t1.sub(t0);
+          const tMid = t0.add(t1).mul(0.5);
+          const pos = ro.add(rd.mul(tMid));
 
-        Loop(maxSteps, () => {
-          If(trans.lessThan(0.025), () => {
-            // Early-out skip when ray is optically saturated.
-          }).Else(() => {
-            const pos = ro.add(rd.mul(tCur));
-            const uvw = pos.div(vec3(3.2, 2.0, 2.0)).add(0.5);
-            const sampleD = densityTexNode.sample(uvw).level(0);
-            const gas = sampleD.x;
-            const dust = sampleD.y;
-            const fil = sampleD.z;
-            const shell = sampleD.w;
+          // Tileable 3D UVW (RepeatWrapping) for seamless infinite slow flythrough.
+          const uvw = fract(pos.mul(vec3(0.26, 0.32, 0.24)).add(vec3(0.5, 0.5, 0.5)));
+          const sD = densityTexNode.sample(uvw).level(0);
+          const billow = sD.x;
+          const ridge = sD.y;
+          const wisp = sD.z;
+          const carve = sD.w;
 
-            const ext = gas.mul(1.15).add(dust.mul(3.4).mul(uNeb.uDustContrast));
-            If(ext.greaterThan(0.008), () => {
-              const sampleL = illumTexNode.sample(uvw).level(0);
-              const copper = vec3(1.0, 0.54, 0.25);
-              const teal = vec3(0.20, 0.74, 0.88);
-              const tint = mix(teal, copper, clamp(shell.mul(0.75).add(uNeb.uWarmth.mul(0.25)), 0.0, 1.0));
-              const emission = sampleL.rgb.mul(tint).mul(gas.mul(1.35).add(fil.mul(1.65)))
-                .add(vec3(0.26, 0.18, 0.48).mul(sampleL.a).mul(gas).mul(0.45));
-              const stepAlpha = float(1.0).sub(exp(ext.negate().mul(dt).mul(2.1)));
-              accum.addAssign(emission.mul(trans).mul(stepAlpha).mul(uNeb.uExcitation));
-              trans.mulAssign(float(1.0).sub(stepAlpha));
-            });
-            tCur.addAssign(dt);
+          // Macro stellar-nursery canyon: sculpted diagonal dust cliff on lower-right,
+          // dramatic protruding pillars along Z, and open sapphire cavity upper-left.
+          const pillarMod = sin(pos.z.mul(1.15).add(pos.x.mul(0.85))).mul(0.24)
+            .add(cos(pos.z.mul(2.1).sub(pos.x.mul(1.4))).mul(0.12));
+          const cliffHeight = float(-0.14).add(pos.x.mul(0.38)).add(pillarMod).add(carve.sub(0.5).mul(0.52));
+          const relY = pos.y.sub(cliffHeight);
+
+          // Near-camera soft fade so clouds dissolve gracefully as you fly through them.
+          const nearFade = smoothstep(0.12, 0.55, tMid);
+          const farFade = smoothstep(5.0, 3.4, tMid);
+          const envFade = nearFade.mul(farFade);
+
+          // Dense molecular dust cliff below cliffHeight, wispy ionized gas above.
+          const dustBody = smoothstep(0.24, -0.32, relY).mul(billow).mul(envFade);
+          const frontBand = exp(relY.mul(relY).mul(-18.0)).mul(billow.mul(0.7).add(ridge.mul(0.45))).mul(envFade);
+          const gasVeil = smoothstep(-0.28, 0.45, relY).mul(ridge.mul(0.72).add(wisp.mul(0.55))).mul(envFade);
+
+          const ext = dustBody.mul(2.95).mul(uNeb.uDustContrast)
+            .add(frontBand.mul(1.45))
+            .add(gasVeil.mul(0.78));
+
+          If(ext.greaterThan(0.012), () => {
+            const sL = illumTexNode.sample(uvw).level(0);
+            const directL = sL.x;
+            const skinL = sL.y;
+            const bounceAO = sL.z;
+            const warmCore = sL.w;
+
+            // Spatial color zoning across the nursery:
+            // upper-left rose/violet H-alpha curtains, mid/right ice-cyan O-III sheets,
+            // deep sapphire cavity glow.
+            const roseZone = smoothstep(0.45, -0.75, pos.x).mul(smoothstep(-0.1, 0.75, pos.y));
+            const cyanZone = smoothstep(-0.55, 0.75, pos.x).mul(smoothstep(-0.25, 0.65, pos.y))
+              .add(smoothstep(0.15, -0.85, pos.x).mul(smoothstep(0.25, -0.55, pos.y)).mul(0.8));
+
+            const gasCol = mix(sapphire, iceCyan, clamp(cyanZone.mul(0.75).add(wisp.mul(0.35)), 0.0, 1.0));
+            const gasCol2 = mix(gasCol, mix(violet, roseMag, ridge), clamp(roseZone.mul(0.82), 0.0, 1.0));
+            const gasEmit = gasCol2.mul(gasVeil).mul(directL.mul(0.95).add(bounceAO.mul(0.55))).mul(hgPhase);
+
+            // Backlit golden-copper photo-ionization skin hugging the dust cliff crests.
+            const rimEmit = goldFront.mul(frontBand).mul(directL.mul(1.55).add(skinL.mul(1.35)));
+
+            // Sculpted dark dust cliff interior with warm copper indirect bounce.
+            const dustEmit = mix(deepUmber, copperBounce, clamp(bounceAO.mul(0.75).add(directL.mul(0.55)), 0.0, 1.0))
+              .mul(dustBody).mul(0.72);
+
+            // Embedded crimson-orange protostar embers deep inside periodic dust pockets.
+            const emberCell = fract(pos.mul(vec3(0.58, 0.65, 0.52))).sub(0.5);
+            const emberPocket = exp(dot(emberCell, emberCell).mul(-46.0))
+              .mul(smoothstep(0.52, 0.86, warmCore))
+              .mul(smoothstep(0.12, 0.55, dustBody));
+            const emberEmit = emberRed.mul(emberPocket).mul(float(3.4).add(energy.mul(2.0)));
+
+            const stepLight = gasEmit.add(rimEmit).add(dustEmit).add(emberEmit);
+            const stepAlpha = float(1.0).sub(exp(ext.negate().mul(dt).mul(1.65)));
+            accum.addAssign(stepLight.mul(trans).mul(stepAlpha).mul(uNeb.uExcitation));
+            trans.mulAssign(float(1.0).sub(stepAlpha));
           });
         });
-
-        // Blend pre-baked 3D volumetric trace seamlessly over analytical fallback.
-        const volColor = accum.mul(uNeb.uWingGlow).add(analytical.color.mul(0.22));
-        nebulaLin.assign(mix(nebulaLin, volColor, volReady));
       });
+
+      const volColor = accum.mul(uNeb.uWingGlow);
+      nebulaLin.assign(mix(nebulaLin, volColor, volReady));
+      cloudTrans.assign(mix(cloudTrans, clamp(trans, 0.04, 1.0), volReady));
     });
   }
 
-  // Subtle MIDI-reactive ionized aurora band above sounding keys.
-  const horizonDist = y.sub(0.32);
-  const horizonBand = exp(horizonDist.mul(horizonDist).mul(-20.0));
-  const midiTint = mix(vec3(0.28, 0.74, 0.92), vec3(1.0, 0.62, 0.34), balance);
-  const midiGlow = midiTint.mul(horizonBand).mul(keyV.mul(0.68).add(0.32)).mul(energy).mul(0.18);
+  // Subtle MIDI-reactive ionized aurora shimmer along the lower horizon behind active keys.
+  const horizonDist = y.sub(0.28);
+  const horizonBand = exp(horizonDist.mul(horizonDist).mul(-22.0));
+  const midiTint = mix(vec3(0.26, 0.72, 0.94), vec3(1.0, 0.60, 0.30), balance);
+  const midiGlow = midiTint.mul(horizonBand).mul(keyV.mul(0.68).add(0.32)).mul(energy).mul(0.16);
 
-  const sceneLin = skyBase.add(stars).add(nebulaLin).add(midiGlow);
+  // Attenuate background stars & quartet naturally by foreground dust optical depth
+  // so dense dust cliffs silhouette cleanly while cavity stars blaze through.
+  const starsLit = stars.mul(cloudTrans.mul(0.88).add(0.12));
+  const quartetLit = quartet.color.mul(cloudTrans.mul(0.72).add(0.28));
+
+  const sceneLin = skyBase.add(starsLit).add(nebulaLin).add(quartetLit).add(midiGlow);
   const srgb = toSRGB(toneFit(sceneLin, u.uExposure));
   const dither = hash12(screenCoordinate.xy.add(fract(u.uTime).mul(17.0))).sub(0.5).div(255.0);
   return vec4(clamp(srgb.add(dither), 0.0, 1.0), 1.0);
@@ -372,104 +514,22 @@ function buildNebulaFragment(ctx, u, uNeb, densityTexNode, illumTexNode, vUvNode
 
 /**
  * Selective MRT bloom emissive node for NebulaWorld.
- * Emits only the hot central star, ionized cavity rims, and high-energy MIDI
- * pulses so PostFx foreground depth occlusion (#177) keeps the piano crisp.
+ * Emits only the 4-star quartet cores/spikes, incandescent golden ridge crests,
+ * and embedded protostar embers so PostFx foreground depth occlusion (#177)
+ * keeps the piano and VRM silhouette crisp.
  */
 function buildNebulaBloomEmissive(ctx, u, uNeb, vUvNode) {
   const uvCoord = clamp(vUvNode, 0.0, 1.0);
   const ndc = uvCoord.mul(2.0).sub(1.0);
   const aspect = screenSize.x.div(max(screenSize.y, 1.0));
-  const rayDir = normalize(vec3(ndc.x.mul(aspect).mul(uNeb.uTanHalfFov), ndc.y.mul(uNeb.uTanHalfFov), float(-1.0)));
+  const rawRay = normalize(vec3(ndc.x.mul(aspect).mul(uNeb.uTanHalfFov), ndc.y.mul(uNeb.uTanHalfFov), float(-1.0)));
+  const rd = applyFlythroughRotation(rawRay, uNeb.uYaw, uNeb.uPitch, uNeb.uRoll);
 
   const energy = clamp(ctx.midi('uEnergy'), 0.0, 1.0);
   const balance = clamp(ctx.midi('uPitchBalance'), 0.0, 1.0);
-  const analytical = buildAnalyticalNebula(ctx, rayDir, uNeb, energy, balance);
-  return vec4(analytical.bloom.mul(0.65), 1.0);
-}
-
-/**
- * One baked volume per renderer, reused across mounts. The density and
- * illumination fields are static, so a world that mounts again (switching back
- * to Nebula from another world) adopts the textures, the z-offset uniform and
- * the two compute kernels instead of allocating 8 MB, rebuilding both kernels
- * and re-running the 16-frame bake. The bundle is owned by this cache, not by a
- * world, and dies with the renderer.
- */
-const VOLUME_CACHE = new WeakMap(); // renderer -> Map<tier, volume>
-
-function volumeFor(renderer, tier, create) {
-  let byTier = VOLUME_CACHE.get(renderer);
-  if (!byTier) { byTier = new Map(); VOLUME_CACHE.set(renderer, byTier); }
-  let volume = byTier.get(tier);
-  if (!volume) { volume = create(); byTier.set(tier, volume); }
-  return volume;
-}
-
-/** Create the RGBA8 texture pair, shared z-offset uniform and both compute kernels. */
-function createVolume(cfg) {
-  const [w, h, d] = cfg.grid;
-
-  const densityTex = new Storage3DTexture(w, h, d);
-  densityTex.format = RGBAFormat;
-  densityTex.type = UnsignedByteType;
-  densityTex.colorSpace = NoColorSpace;
-  densityTex.minFilter = LinearFilter;
-  densityTex.magFilter = LinearFilter;
-  densityTex.generateMipmaps = false;
-
-  const illumTex = new Storage3DTexture(w, h, d);
-  illumTex.format = RGBAFormat;
-  illumTex.type = UnsignedByteType;
-  illumTex.colorSpace = NoColorSpace;
-  illumTex.minFilter = LinearFilter;
-  illumTex.magFilter = LinearFilter;
-  illumTex.generateMipmaps = false;
-
-  const zOffset = uniform(0, 'uint').setName('uNebulaBakeZOffset');
-  const invDims = vec3(1.0 / w, 1.0 / h, 1.0 / d);
-
-  // Compute Pass 1: 3D bipolar density, equatorial dust belt, filaments & shells.
-  const densityCompute = Fn(() => {
-    const id = globalId.toVar();
-    id.z.addAssign(zOffset);
-    If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
-      const uvw = vec3(id).add(0.5).mul(invDims);
-      const p = uvw.mul(2.0).sub(1.0);
-      const val = evaluateBipolarField(p);
-      storageTexture3D(densityTex).store(id, val).toWriteOnly();
-    });
-  })().computeKernel([4, 4, 4]);
-
-  // Compute Pass 2: radial self-shadowing & multiscale ionization scatter.
-  const lightSteps = cfg.lightSteps;
-  const illumCompute = Fn(() => {
-    const id = globalId.toVar();
-    id.z.addAssign(zOffset);
-    If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
-      const uvw = vec3(id).add(0.5).mul(invDims);
-      const p = uvw.mul(2.0).sub(1.0);
-      const toStar = p.negate();
-      const dist = max(length(toStar), float(0.05));
-      const optical = float(0.0).toVar();
-
-      Loop(lightSteps, ({ i }) => {
-        const frac = float(i).add(0.5).div(float(lightSteps));
-        const samplePos = p.add(toStar.mul(frac));
-        const sampleUvw = samplePos.mul(0.5).add(0.5);
-        const s = texture3D(densityTex, sampleUvw).level(0);
-        optical.addAssign(s.x.mul(0.75).add(s.y.mul(2.8)));
-      });
-
-      const tau = optical.mul(dist.div(float(lightSteps))).mul(2.2);
-      const direct = exp(tau.negate()).div(dist.mul(dist).mul(1.8).add(0.32));
-      const warmCore = mix(vec3(0.45, 0.78, 0.96), vec3(1.0, 0.64, 0.34), exp(dist.mul(-2.4)));
-      const directRgb = clamp(warmCore.mul(direct), 0.0, 1.0);
-      const ambient = clamp(exp(tau.negate().mul(0.35)).mul(0.65).add(0.18), 0.0, 1.0);
-      storageTexture3D(illumTex).store(id, vec4(directRgb, ambient)).toWriteOnly();
-    });
-  })().computeKernel([4, 4, 4]);
-
-  return { grid: [w, h, d], densityTex, illumTex, zOffset, densityCompute, illumCompute, baked: false };
+  const quartet = buildQuartetStars(rd, uNeb, energy, balance);
+  const analytical = buildAnalyticalNursery(ctx, rd, uNeb, energy, balance);
+  return vec4(quartet.bloom.mul(0.58).add(analytical.bloom.mul(0.52)), 1.0);
 }
 
 export class NebulaWorld extends World {
@@ -477,13 +537,6 @@ export class NebulaWorld extends World {
   static label = BACKDROPS.nebula.label;
   static budget = budgetFor('nebula');
   static midiUniforms = Object.freeze(['uEnergy', 'uPitchBalance', 'uKeyTexture']);
-  /**
-   * Nebula's shader and the two volume-bake kernels are the heaviest GPU
-   * set-up in the app. Compiled at page load they lengthen the boot stall, so
-   * Backdrop warms this world from an idle callback instead and the first real
-   * mount adopts the baked volume from the cache.
-   */
-  static prewarm = false;
 
   constructor(options = {}) {
     super(options);
@@ -491,14 +544,14 @@ export class NebulaWorld extends World {
 
     // Per-world TSL uniforms (updated in place with zero allocations).
     this._uNeb = {
+      uEye: uniform(new THREE.Vector3(0, 0.06, 0), 'vec3').setName('uNebulaEye'),
       uYaw: uniform(0, 'float').setName('uNebulaYaw'),
-      uPitch: uniform(0.08, 'float').setName('uNebulaPitch'),
+      uPitch: uniform(0.06, 'float').setName('uNebulaPitch'),
+      uRoll: uniform(0, 'float').setName('uNebulaRoll'),
       uTanHalfFov: uniform(Math.tan(THREE.MathUtils.degToRad(48) * 0.5), 'float').setName('uNebulaTanHalfFov'),
-      uParallax: uniform(new THREE.Vector2(0, 0), 'vec2').setName('uNebulaParallax'),
-      uCoreOffsetY: uniform(0.14, 'float').setName('uNebulaCoreOffsetY'),
+      uCoreOffsetY: uniform(0.12, 'float').setName('uNebulaCoreOffsetY'),
       uDrift: uniform(new THREE.Vector2(0, 0), 'vec2').setName('uNebulaDrift'),
       uPhase: uniform(0, 'float').setName('uNebulaPhase'),
-      uRotation: uniform(0, 'float').setName('uNebulaRotation'),
       uExcitation: uniform(NEBULA_DEFAULTS.excitation, 'float').setName('uNebulaExcitation'),
       uDustContrast: uniform(NEBULA_DEFAULTS.dustContrast, 'float').setName('uNebulaDustContrast'),
       uWingGlow: uniform(1.0, 'float').setName('uNebulaWingGlow'),
@@ -508,12 +561,15 @@ export class NebulaWorld extends World {
       uVolumeReady: uniform(0, 'float').setName('uNebulaVolumeReady'),
     };
 
-    // 3D texture & incremental compute bake state. The volume itself lives in
-    // the per-renderer cache (VOLUME_CACHE); the world only holds a reference.
+    // 3D texture & incremental compute bake state.
     this._placeholderVol = null;
+    this._densityTex = null;
+    this._illumTex = null;
     this._densityTexNode = null;
     this._illumTexNode = null;
-    this._volume = null;
+    this._densityCompute = null;
+    this._illumCompute = null;
+    this._uBakeZOffset = uniform(0, 'uint').setName('uNebulaBakeZOffset');
     this._bakeStage = 'idle'; // 'idle' | 'density' | 'illum' | 'ready' | 'analytical'
     this._bakeZ = 0;
     this._bakeGrid = [0, 0, 0];
@@ -522,10 +578,11 @@ export class NebulaWorld extends World {
     // Pre-allocated scratch buffers for zero hot-path allocations in update().
     this._camDir = new THREE.Vector3(0, 0, -1);
     this._stageCam = { position: [0, 18, 28], forward: [0, 0, -1], fov: 48 };
-    this._pose = { yaw: 0, pitch: 0.08, fov: 48, parallaxX: 0, parallaxY: 0, coreOffsetY: 0.14 };
+    this._pose = { yaw: 0, pitch: 0.06, fov: 48, parallaxX: 0, parallaxY: 0, coreOffsetY: 0.12 };
+    this._flyPose = { eyeX: 0, eyeY: 0.06, eyeZ: 0, yaw: 0, pitch: 0.06, roll: 0, fov: 48 };
     this._motion = { clock: 0, phase: 0, rotation: 0, pulse: 0 };
     this._motionInput = {
-      driftSpeed: NEBULA_DEFAULTS.driftSpeed,
+      flySpeed: NEBULA_DEFAULTS.flySpeed,
       spinSpeed: NEBULA_DEFAULTS.spinSpeed,
       energy: 0,
       reducedMotion: false,
@@ -559,8 +616,14 @@ export class NebulaWorld extends World {
   _build() {
     this._placeholderVol = createPlaceholderVolume();
     this._ownedTextures.add(this._placeholderVol);
-    this._densityTexNode = texture3D(this._placeholderVol).setName('uNebulaDensityTex');
-    this._illumTexNode = texture3D(this._placeholderVol).setName('uNebulaIllumTex');
+
+    // Allocate native Storage3DTextures BEFORE building the material on WebGPU
+    // so the fragment bind group binds the Storage3DTextures directly from
+    // frame 0 (avoiding a Data3DTexture -> Storage3DTexture hot-swap).
+    this._initBakeForTier();
+
+    this._densityTexNode = texture3D(this._densityTex || this._placeholderVol).setName('uNebulaDensityTex');
+    this._illumTexNode = texture3D(this._illumTex || this._placeholderVol).setName('uNebulaIllumTex');
 
     const vUv = varying(positionLocal.xy.mul(0.5).add(0.5), 'vNebulaUv');
     const mat = new MeshBasicNodeMaterial({
@@ -590,22 +653,41 @@ export class NebulaWorld extends World {
     mesh.name = 'nebula:volume';
     mesh.frustumCulled = false;
     this._group.add(mesh);
-
-    this._initBakeForTier();
   }
 
-  /** Drop this world's references to the shared volume; the cache owns the GPU objects. */
-  _releaseVolume() {
-    this._volume = null;
-    if (this._densityTexNode && this._placeholderVol) this._densityTexNode.value = this._placeholderVol;
-    if (this._illumTexNode && this._placeholderVol) this._illumTexNode.value = this._placeholderVol;
+  _disposeVolumes() {
+    if (this._densityCompute && typeof this._densityCompute.dispose === 'function') {
+      this._densityCompute.dispose();
+    }
+    if (this._illumCompute && typeof this._illumCompute.dispose === 'function') {
+      this._illumCompute.dispose();
+    }
+    this._densityCompute = null;
+    this._illumCompute = null;
+
+    if (this._densityTex) {
+      this._ownedTextures.delete(this._densityTex);
+      this._densityTex.dispose();
+      this._densityTex = null;
+    }
+    if (this._illumTex) {
+      this._ownedTextures.delete(this._illumTex);
+      this._illumTex.dispose();
+      this._illumTex = null;
+    }
+
+    if (this._densityTexNode && this._placeholderVol) {
+      this._densityTexNode.value = this._placeholderVol;
+    }
+    if (this._illumTexNode && this._placeholderVol) {
+      this._illumTexNode.value = this._placeholderVol;
+    }
     this._readyBlend = 0;
     this._uNeb.uVolumeReady.value = 0;
   }
 
-  /** Adopt the tier's cached volume; a volume that another mount already baked is ready at once. */
   _initBakeForTier() {
-    this._releaseVolume();
+    this._disposeVolumes();
     const cfg = nebulaTierConfig(this._tier);
     this._tierCfg = cfg;
     this._uNeb.uStarDensity.value = cfg.starDensity;
@@ -618,46 +700,112 @@ export class NebulaWorld extends World {
       return;
     }
 
-    const volume = volumeFor(this.renderer, cfg.tier, () => createVolume(cfg));
-    this._volume = volume;
-    this._bakeGrid = [...volume.grid];
+    const [w, h, d] = cfg.grid;
+    this._bakeGrid = [w, h, d];
 
-    if (volume.baked) {
-      // A previous mount baked this volume: adopt it, no compute needed.
-      if (this._densityTexNode) this._densityTexNode.value = volume.densityTex;
-      if (this._illumTexNode) this._illumTexNode.value = volume.illumTex;
-      this._bakeStage = 'ready';
-      this._bakeZ = volume.grid[2];
-      this._readyBlend = 1;
-      this._uNeb.uVolumeReady.value = 1;
-      return;
-    }
+    const densityTex = new Storage3DTexture(w, h, d);
+    densityTex.format = RGBAFormat;
+    densityTex.type = UnsignedByteType;
+    densityTex.colorSpace = NoColorSpace;
+    densityTex.wrapS = RepeatWrapping;
+    densityTex.wrapT = RepeatWrapping;
+    densityTex.wrapR = RepeatWrapping;
+    densityTex.minFilter = LinearFilter;
+    densityTex.magFilter = LinearFilter;
+    densityTex.generateMipmaps = false;
+
+    const illumTex = new Storage3DTexture(w, h, d);
+    illumTex.format = RGBAFormat;
+    illumTex.type = UnsignedByteType;
+    illumTex.colorSpace = NoColorSpace;
+    illumTex.wrapS = RepeatWrapping;
+    illumTex.wrapT = RepeatWrapping;
+    illumTex.wrapR = RepeatWrapping;
+    illumTex.minFilter = LinearFilter;
+    illumTex.magFilter = LinearFilter;
+    illumTex.generateMipmaps = false;
+
+    this._densityTex = densityTex;
+    this._illumTex = illumTex;
+    this._ownedTextures.add(densityTex);
+    this._ownedTextures.add(illumTex);
+
+    if (this._densityTexNode) this._densityTexNode.value = densityTex;
+    if (this._illumTexNode) this._illumTexNode.value = illumTex;
+
+    const zOffset = this._uBakeZOffset;
+    const invDims = vec3(1.0 / w, 1.0 / h, 1.0 / d);
+
+    // Compute Pass 1: seamless periodic 3D billowing dust, ridged filaments,
+    // lifted wisps, and cavern sculpture.
+    const densityOut = storageTexture3D(densityTex).toWriteOnly();
+    this._densityCompute = Fn(() => {
+      const id = globalId.toVar();
+      id.z.addAssign(zOffset);
+      If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
+        const uvw = vec3(id).add(0.5).mul(invDims);
+        const val = evaluateNurseryTile(uvw);
+        densityOut.store(id, val);
+      });
+    })().computeKernel([4, 4, 4]);
+
+    // Compute Pass 2: directional self-shadowing toward the upper-left stellar
+    // quartet, thin photo-ionization skin, indirect bounce AO, and warm dust core.
+    const lightSteps = cfg.lightSteps;
+    const illumOut = storageTexture3D(illumTex).toWriteOnly();
+    this._illumCompute = Fn(() => {
+      const id = globalId.toVar();
+      id.z.addAssign(zOffset);
+      If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
+        const uvw = vec3(id).add(0.5).mul(invDims);
+        const lightDir = normalize(vec3(-0.56, 0.54, -0.42));
+        const optical = float(0.0).toVar();
+        const broadOcc = float(0.0).toVar();
+
+        Loop(lightSteps, ({ i }) => {
+          const frac = float(i).add(0.5).div(float(lightSteps));
+          const sampleUvw = fract(uvw.add(lightDir.mul(frac.mul(0.42))));
+          const s = texture3D(densityTex, sampleUvw).level(0);
+          optical.addAssign(s.x.mul(1.15).add(s.y.mul(0.35)));
+          broadOcc.addAssign(s.x.mul(0.65).add(s.w.mul(0.35)));
+        });
+
+        const tau = optical.div(float(lightSteps)).mul(4.2);
+        const directTrans = clamp(exp(tau.negate()), 0.0, 1.0);
+        // Thin photo-dissociation skin peaks right behind the sunlit cliff edge.
+        const skinGlow = clamp(exp(tau.negate().mul(1.25)).mul(float(1.0).sub(exp(tau.negate().mul(5.5)))).mul(2.4), 0.0, 1.0);
+        const indirectAO = clamp(exp(broadOcc.div(float(lightSteps)).mul(-1.55)).mul(0.78).add(0.18), 0.0, 1.0);
+        const localSample = texture3D(densityTex, uvw).level(0);
+        const warmCore = clamp(localSample.x.mul(0.65).add(localSample.w.mul(0.35)), 0.0, 1.0);
+
+        illumOut.store(id, vec4(directTrans, skinGlow, indirectAO, warmCore));
+      });
+    })().computeKernel([4, 4, 4]);
 
     this._bakeStage = 'density';
     this._bakeZ = 0;
   }
 
   _stepIncrementalBake() {
-    const volume = this._volume;
-    if (!volume || (this._bakeStage !== 'density' && this._bakeStage !== 'illum')) return;
-    const [w, h, d] = volume.grid;
+    if (this._bakeStage !== 'density' && this._bakeStage !== 'illum') return;
+    const [w, h, d] = this._bakeGrid;
     const slabs = this._tierCfg.bakeSlabsPerFrame;
     if (slabs <= 0 || d <= 0) return;
 
     const remaining = d - this._bakeZ;
     const count = Math.min(slabs, remaining);
-    volume.zOffset.value = this._bakeZ;
+    this._uBakeZOffset.value = this._bakeZ;
 
     const groupsX = Math.ceil(w / 4);
     const groupsY = Math.ceil(h / 4);
     const groupsZ = Math.ceil(count / 4);
 
     try {
-      const kernel = this._bakeStage === 'density' ? volume.densityCompute : volume.illumCompute;
+      const kernel = this._bakeStage === 'density' ? this._densityCompute : this._illumCompute;
       this.renderer.compute(kernel, [groupsX, groupsY, groupsZ]);
     } catch {
-      // Gracefully fall back to analytical mode if compute dispatch fails.
-      this._releaseVolume();
+      // Gracefully fall back to analytical flythrough if compute dispatch fails.
+      this._disposeVolumes();
       this._bakeStage = 'analytical';
       return;
     }
@@ -669,27 +817,7 @@ export class NebulaWorld extends World {
         this._bakeZ = 0;
       } else {
         this._bakeStage = 'ready';
-        volume.baked = true;
-        if (this._densityTexNode) this._densityTexNode.value = volume.densityTex;
-        if (this._illumTexNode) this._illumTexNode.value = volume.illumTex;
       }
-    }
-  }
-
-  /**
-   * Finish the one-off GPU set-up (the volume bake) outside of a frame. Backdrop
-   * calls this from its idle prewarm, so the first real mount finds a baked
-   * volume instead of stalling a frame with 16 compute dispatches.
-   */
-  warmUp(maxFrames = 64) {
-    if (this._disposed) return;
-    for (let i = 0; i < maxFrames; i++) {
-      if (this._bakeStage !== 'density' && this._bakeStage !== 'illum') break;
-      this._stepIncrementalBake();
-    }
-    if (this._bakeStage === 'ready') {
-      this._readyBlend = 1;
-      this._uNeb.uVolumeReady.value = 1;
     }
   }
 
@@ -752,19 +880,21 @@ export class NebulaWorld extends World {
     this._motionInput.reducedMotion = Boolean(ctx && ctx.reducedMotion);
     stepNebulaMotion(this._motion, dt, this._motionInput);
 
+    nebulaFlythroughPose(this._motion.phase, this._pose, this._flyPose);
+
     this._simInput.phase = this._motion.phase;
     this._simInput.pulse = this._motion.pulse;
     this._simInput.pitchBalance = pitchBalance;
     nebulaSimParams(this._simInput, this._simOut);
 
-    this._uNeb.uYaw.value = this._pose.yaw;
-    this._uNeb.uPitch.value = this._pose.pitch;
-    this._uNeb.uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(this._pose.fov) * 0.5);
-    this._uNeb.uParallax.value.set(this._pose.parallaxX, this._pose.parallaxY);
+    this._uNeb.uEye.value.set(this._flyPose.eyeX, this._flyPose.eyeY, this._flyPose.eyeZ);
+    this._uNeb.uYaw.value = this._flyPose.yaw;
+    this._uNeb.uPitch.value = this._flyPose.pitch;
+    this._uNeb.uRoll.value = this._flyPose.roll;
+    this._uNeb.uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(this._flyPose.fov) * 0.5);
     this._uNeb.uCoreOffsetY.value = this._pose.coreOffsetY;
     this._uNeb.uDrift.value.set(this._simOut.driftX, this._simOut.driftY);
     this._uNeb.uPhase.value = this._motion.phase;
-    this._uNeb.uRotation.value = this._motion.rotation;
     this._uNeb.uExcitation.value = this._simOut.excitation;
     this._uNeb.uDustContrast.value = this._simOut.dustContrast;
     this._uNeb.uWingGlow.value = this._simOut.wingGlow;
@@ -783,7 +913,7 @@ export class NebulaWorld extends World {
 
   dispose() {
     if (this._disposed) return;
-    this._releaseVolume();
+    this._disposeVolumes();
     this._placeholderVol = null;
     this._densityTexNode = null;
     this._illumTexNode = null;
