@@ -173,6 +173,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('impasto'), { fbm: 3, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('blackhole'), { fbm: 3, vnoise: 3, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('nebula'), { fbm: 1, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('stage'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
 
   // Calling twice on the same world instance must not accumulate counts.
@@ -459,6 +460,7 @@ test('each world declares and reads the exact MIDI uniforms and only samples uKe
     dunes: ['uEnergy', 'uKeyTexture'],
     impasto: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     blackhole: [],
+    nebula: ['uEnergy', 'uPitchBalance', 'uKeyTexture'],
     stage: ['uEnergy', 'uKeyTexture'],
   };
 

@@ -1,0 +1,143 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  NEBULA_DEFAULTS,
+  NEBULA_TIERS,
+  nebulaBakeFrames,
+  nebulaSimParams,
+  nebulaTierConfig,
+  nebulaVramBytes,
+  stageCameraToNebulaPose,
+  stepNebulaMotion,
+} from '../src/nebulapolicy.js';
+import { createUniforms } from '../src/backdropcommon.js';
+import { NebulaWorld } from '../src/backdrops/nebula.js';
+
+test('src/nebulapolicy.js is pure (no Three.js, Tone.js, or DOM imports)', () => {
+  const src = fs.readFileSync(new URL('../src/nebulapolicy.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /from\s+['"]three/);
+  assert.doesNotMatch(src, /from\s+['"]tone/);
+  assert.doesNotMatch(src, /\b(window|document)\b/);
+});
+
+test('nebulaTierConfig and nebulaVramBytes step down cleanly and stay under 16 MB on all tiers', () => {
+  const t0 = nebulaTierConfig(0);
+  const t1 = nebulaTierConfig(1);
+  const t2 = nebulaTierConfig(2);
+
+  assert.equal(NEBULA_TIERS.length, 3);
+  assert.ok(t0.useVolume && t1.useVolume && !t2.useVolume);
+  assert.ok(t0.steps > t1.steps && t1.steps > t2.steps && t2.steps === 0);
+  assert.ok(t0.starDensity > t1.starDensity && t1.starDensity > t2.starDensity);
+
+  const v0 = nebulaVramBytes(0);
+  const v1 = nebulaVramBytes(1);
+  const v2 = nebulaVramBytes(2);
+  assert.ok(v0 > v1 && v1 > 0 && v2 === 0);
+  assert.ok(v0 <= 16 * 1024 * 1024, `Tier 0 VRAM (${v0} B) stays <= 16 MB`);
+  assert.equal(nebulaBakeFrames(0), 16, '128x64x64 with 8 slabs/frame finishes density+illum in 16 frames');
+  assert.equal(nebulaBakeFrames(1), 16, '96x48x48 with 6 slabs/frame finishes density+illum in 16 frames');
+  assert.equal(nebulaBakeFrames(2), 0, 'Tier 2 analytical fallback requires 0 compute bake frames');
+
+  // Out-of-range and non-finite tier clamping.
+  assert.equal(nebulaTierConfig(-5).tier, 0);
+  assert.equal(nebulaTierConfig(99).tier, 2);
+  assert.equal(nebulaTierConfig(NaN).tier, 0);
+});
+
+test('stageCameraToNebulaPose maps all 5 piano camera presets cleanly without NaN and reuses out', () => {
+  const presets = [
+    { name: 'top', position: [0, 44, 0.2], forward: [0, -1, -0.005], fov: 46 },
+    { name: 'perform', position: [0, 22, 34], forward: [0, -0.45, -0.89], fov: 48 },
+    { name: 'front', position: [0, 14, -36], forward: [0, -0.22, 0.97], fov: 48 },
+    { name: 'side', position: [38, 16, 12], forward: [-0.88, -0.26, -0.39], fov: 48 },
+    { name: 'close', position: [0, 12, 16], forward: [0, -0.55, -0.83], fov: 44 },
+  ];
+  const out = {};
+  for (const cam of presets) {
+    const res = stageCameraToNebulaPose(cam, out);
+    assert.equal(res, out, `${cam.name} reuses out object`);
+    for (const k of ['yaw', 'pitch', 'fov', 'parallaxX', 'parallaxY', 'coreOffsetY']) {
+      assert.ok(Number.isFinite(res[k]), `${cam.name}.${k} is finite`);
+    }
+    assert.ok(res.coreOffsetY >= 0.06 && res.coreOffsetY <= 0.22);
+  }
+  const fallback = stageCameraToNebulaPose(null, out);
+  assert.equal(fallback, out);
+  assert.equal(fallback.fov, 48);
+});
+
+test('stepNebulaMotion and nebulaSimParams advance monotonically, clamp bad dt, and reuse out objects', () => {
+  const state = { clock: 0, phase: 0, rotation: 0, pulse: 0 };
+  const simOut = {};
+
+  stepNebulaMotion(state, 1 / 60, { energy: 0.8 });
+  assert.ok(state.phase > 0 && state.rotation > 0 && state.pulse > 0);
+  const p1 = state.phase;
+
+  // Huge dt and NaN energy stay bounded and monotonic.
+  stepNebulaMotion(state, 10, { energy: NaN });
+  assert.ok(state.phase > p1 && Number.isFinite(state.phase));
+  assert.ok(state.clock <= 0.1 + 1 / 60 + 1e-9, 'oversized dt is clamped to 0.1s');
+
+  // Reduced motion slows phase progression without going backward.
+  const prevPhase = state.phase;
+  stepNebulaMotion(state, 0.05, { energy: 0.5, reducedMotion: true });
+  assert.ok(state.phase >= prevPhase && state.phase - prevPhase < 0.005);
+
+  const quiet = nebulaSimParams({ base: NEBULA_DEFAULTS, phase: state.phase, pulse: 0, pitchBalance: 0.2 }, simOut);
+  assert.equal(quiet, simOut);
+  const quietExcitation = quiet.excitation;
+  const loud = nebulaSimParams({ base: NEBULA_DEFAULTS, phase: state.phase, pulse: 1.0, pitchBalance: 0.9 }, simOut);
+  assert.equal(loud, simOut);
+  assert.ok(loud.excitation > quietExcitation, 'MIDI pulse boosts nebula excitation');
+  assert.ok(loud.warmth > 0.7, 'treble pitch balance warms nebula tint');
+});
+
+test('NebulaWorld bakes incrementally on WebGPU compute, degrades cleanly on WebGL 2, and disposes safely', () => {
+  const u = createUniforms();
+  let computeCalls = 0;
+  const mockWebGPURenderer = {
+    backend: { isWebGPUBackend: true },
+    compute(_kernel, groups) {
+      assert.equal(groups.length, 3);
+      computeCalls++;
+    },
+  };
+
+  const world = new NebulaWorld({ id: 'nebula', renderer: mockWebGPURenderer, uniforms: u });
+  world.build();
+  assert.equal(world.nebulaState().stage, 'density');
+  assert.deepEqual(world.nebulaState().grid, [128, 64, 64]);
+
+  // 16 frames of incremental baking complete density + illumination passes.
+  for (let i = 0; i < nebulaBakeFrames(0); i++) {
+    world.update(1 / 60, { reducedMotion: false });
+  }
+  assert.equal(computeCalls, 16);
+  assert.equal(world.nebulaState().stage, 'ready');
+  assert.equal(world.nebulaState().ready, true);
+
+  // Subsequent frames ramp uVolumeReady smoothly toward 1 without extra compute calls.
+  for (let i = 0; i < 30; i++) world.update(1 / 60, { reducedMotion: false });
+  assert.equal(computeCalls, 16, 'no redundant compute dispatches after bake completes');
+  assert.equal(world.nebulaState().volumeReady, 1);
+
+  // Switching to Tier 2 switches to zero-VRAM analytical mode.
+  world.setTier(2);
+  assert.equal(world.nebulaState().stage, 'analytical');
+  assert.deepEqual(world.nebulaState().grid, [0, 0, 0]);
+  assert.equal(world.nebulaState().steps, 0);
+
+  // Safe double dispose.
+  world.dispose();
+  world.dispose();
+
+  // Headless / WebGL 2 renderer degrades directly to analytical mode with zero throws.
+  const glWorld = new NebulaWorld({ id: 'nebula', renderer: { backend: { isWebGLBackend: true } }, uniforms: u });
+  glWorld.build();
+  assert.equal(glWorld.nebulaState().stage, 'analytical');
+  glWorld.update(1 / 60, {});
+  glWorld.dispose();
+});
