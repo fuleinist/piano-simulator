@@ -36,6 +36,12 @@ import {
   fingerAnticipationWeight,
   crossingPrepEnvelope,
   detectScaleCrossing,
+  HOLD_BREATH_MIN_DURATION_S,
+  HOLD_IDLE_RELAX_MIN_DURATION_S,
+  HOLD_IDLE_RELAX_MAX_RAD,
+  fingerTouchProfile,
+  wristHoldFollowThrough,
+  idleFingerHoldRelaxation,
 } from '../src/handpolicy.js';
 import { keyStrikeRange } from '../src/layout.js';
 
@@ -368,4 +374,74 @@ test('Phase 2: detectScaleCrossing identifies RH/LH thumb-under and finger-over 
     { time: 1.2, fingers: { 1: { midi: 65 } } },
     'R',
   ), null);
+});
+
+test('Phase 3: fingerTouchProfile separates soft legato, crisp staccato, and heavy forte touches and reuses outProfile', () => {
+  const scratch = { preLiftScale: 0, archBias: 0, releaseScale: 0, wristDropDip: 0 };
+
+  // Soft / legato (velocity < 0.45, long/overlapping duration)
+  const legato = fingerTouchProfile(0.28, 0.65, 0.55, scratch);
+  assert.strictEqual(legato, scratch, 'reuses caller-owned scratch object');
+  assert.ok(legato.preLiftScale < 0.60, `soft legato reduces preLiftScale (${legato.preLiftScale.toFixed(3)})`);
+  assert.ok(legato.archBias < -0.04, `soft legato flattens pad archBias (${legato.archBias.toFixed(4)})`);
+  assert.ok(legato.releaseScale < 0.90, `soft legato softens releaseScale (${legato.releaseScale.toFixed(3)})`);
+  assert.equal(legato.wristDropDip, 0, 'soft legato has zero forte wristDropDip');
+
+  // Crisp staccato (duration < 0.08 s)
+  const staccato = fingerTouchProfile(0.62, 0.045, 0.24);
+  assert.ok(staccato.archBias > 0.04, `staccato steepens archBias (${staccato.archBias.toFixed(4)})`);
+  assert.ok(staccato.releaseScale >= 1.20, `staccato speeds releaseScale (${staccato.releaseScale.toFixed(3)})`);
+  assert.equal(staccato.wristDropDip, 0, 'mezzo staccato has zero forte wristDropDip');
+
+  // Heavy forte chord (velocity > 0.78)
+  const forte = fingerTouchProfile(0.94, 0.42, 0.50);
+  assert.ok(forte.archBias > 0.06, `forte firms MCP archBias (${forte.archBias.toFixed(4)})`);
+  assert.ok(forte.wristDropDip > 0.06, `forte adds post-impact wristDropDip (${forte.wristDropDip.toFixed(4)})`);
+  assert.ok(forte.preLiftScale > legato.preLiftScale, 'forte preLiftScale exceeds soft legato');
+});
+
+test('Phase 3: wristHoldFollowThrough starts at 0, dips smoothly, and returns cleanly without overshoot', () => {
+  const out = [99, 99];
+  // Short holds (<= 0.25 s) stay exactly 0.
+  assert.deepEqual(wristHoldFollowThrough(0.10, HOLD_BREATH_MIN_DURATION_S, 0.8), [0, 0]);
+  assert.deepEqual(wristHoldFollowThrough(0.10, 0.18, 0.8), [0, 0]);
+
+  // Endpoints at t=0 and t=holdDuration are exactly 0.
+  const start = wristHoldFollowThrough(0, 1.2, 0.75, out);
+  assert.strictEqual(start, out, 'reuses caller-owned 2-element scratch array');
+  assert.deepEqual(start, [0, 0]);
+  assert.deepEqual(wristHoldFollowThrough(1.2, 1.2, 0.75, out), [0, 0]);
+
+  // Sample across full 1.2 s hold: dips down smoothly in initial 0.08–0.14 s, then floats up without overshoot.
+  let minDy = 0;
+  let maxPitch = 0;
+  let peakT = 0;
+  for (let i = 0; i <= 120; i++) {
+    const elapsed = (1.2 * i) / 120;
+    const [dy, pitch] = wristHoldFollowThrough(elapsed, 1.2, 0.8, out);
+    assert.ok(dy <= 1e-12, `dy never overshoots above 0 at t=${elapsed.toFixed(3)} (got ${dy})`);
+    assert.ok(pitch >= -1e-12, `pitch never overshoots below 0 at t=${elapsed.toFixed(3)} (got ${pitch})`);
+    if (dy < minDy) {
+      minDy = dy;
+      peakT = elapsed;
+    }
+    if (pitch > maxPitch) maxPitch = pitch;
+  }
+  assert.ok(minDy < -0.06, `visible downward wrist settle dip (minDy=${minDy.toFixed(4)})`);
+  assert.ok(maxPitch > 0.025, `visible wrist pitch settle (maxPitch=${maxPitch.toFixed(4)})`);
+  assert.ok(peakT >= 0.07 && peakT <= 0.16, `peak dip occurs in initial ~0.08–0.14 s settle window (peakT=${peakT.toFixed(3)} s)`);
+});
+
+test('Phase 3: idleFingerHoldRelaxation activates only on holds > 0.35 s and stays within <= 0.08 rad', () => {
+  assert.equal(idleFingerHoldRelaxation(0.18, HOLD_IDLE_RELAX_MIN_DURATION_S), 0);
+  assert.equal(idleFingerHoldRelaxation(0, 1.0), 0);
+  assert.equal(idleFingerHoldRelaxation(1.0, 1.0), 0);
+
+  let peak = 0;
+  for (let i = 0; i <= 100; i++) {
+    const r = idleFingerHoldRelaxation(i / 100, 1.0);
+    assert.ok(r >= 0 && r <= HOLD_IDLE_RELAX_MAX_RAD + 1e-9, `bounded relaxation (${r})`);
+    if (r > peak) peak = r;
+  }
+  assert.ok(peak > 0.02 && peak <= HOLD_IDLE_RELAX_MAX_RAD + 1e-9, `noticeable bounded idle relaxation (peak=${peak.toFixed(4)})`);
 });
