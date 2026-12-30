@@ -219,11 +219,15 @@ export class Backdrop {
       this._idleTimer = null;
       this._warmWorlds(ids).catch(() => {});
     };
-    if (typeof requestIdleCallback === 'function') {
-      this._idleHandle = requestIdleCallback(run, { timeout: 4000 });
-    } else {
-      this._idleTimer = setTimeout(run, 1200);
-    }
+    // compile() runs while the app is still building its piano, hands and
+    // score; give it a moment so the warm lands after the first frames instead
+    // of stretching the boot, then take an idle slice for the shader build.
+    this._idleTimer = setTimeout(() => {
+      this._idleTimer = null;
+      if (this._disposed) return;
+      if (typeof requestIdleCallback === 'function') this._idleHandle = requestIdleCallback(run, { timeout: 4000 });
+      else this._idleTimer = setTimeout(run, 0);
+    }, 1500);
   }
 
   async _warmWorlds(ids) {
@@ -244,6 +248,11 @@ export class Backdrop {
           temp.group.visible = true;
           await this.renderer.compileAsync(this.planeScene, this.camera);
           if (typeof temp.warmUp === 'function') temp.warmUp();
+          // Draw one frame of the world while nothing is on screen yet, after
+          // warmUp() so the final (volume-ready) variant is what gets compiled:
+          // the render pass is what actually creates the GPU pipeline, so the
+          // first real switch finds it built instead of stalling a frame.
+          if (this.id === 'off' && typeof this.renderer.render === 'function') this.renderer.render(this.planeScene, this.camera);
         } catch (err) { this._reportWorldError(id, err); }
         finally { if (temp) this._unmountWorld(temp); }
       }

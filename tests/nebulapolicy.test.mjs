@@ -112,6 +112,32 @@ test('stepNebulaMotion and nebulaSimParams advance monotonically, clamp bad dt, 
   assert.ok(loud.warmth > 0.7, 'treble pitch balance warms nebula tint');
 });
 
+test('a second mount on the same renderer adopts the baked volume without re-running compute', () => {
+  const u = createUniforms();
+  let computeCalls = 0;
+  const renderer = {
+    backend: { isWebGPUBackend: true },
+    compute() { computeCalls++; },
+  };
+
+  const first = new NebulaWorld({ id: 'nebula', renderer, uniforms: u });
+  first.build();
+  first.warmUp();
+  assert.equal(first.nebulaState().stage, 'ready', 'warmUp finishes the incremental bake');
+  assert.equal(first.nebulaState().volumeReady, 1);
+  const baked = computeCalls;
+  assert.ok(baked > 0, 'the first mount runs the bake compute passes');
+  first.dispose();
+
+  const second = new NebulaWorld({ id: 'nebula', renderer, uniforms: u });
+  second.build();
+  assert.equal(second.nebulaState().stage, 'ready', 'a later mount adopts the cached volume');
+  assert.equal(second.nebulaState().volumeReady, 1);
+  second.update(1 / 60, { reducedMotion: false });
+  assert.equal(computeCalls, baked, 'adopting a baked volume dispatches no compute');
+  second.dispose();
+});
+
 test('NebulaWorld binds native Storage3DTextures on WebGPU, bakes incrementally, and degrades cleanly on WebGL 2', () => {
   const u = createUniforms();
   let computeCalls = 0;
