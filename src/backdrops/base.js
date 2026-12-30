@@ -230,6 +230,14 @@ export function createPlateMesh(material, policy = null) {
 }
 
 export class World {
+  /**
+   * Whether Backdrop.compile() precompiles this world at page load. A world
+   * whose shader or GPU set-up is heavy enough to stall the boot sets this to
+   * false; the orchestrator then warms it from an idle callback after the
+   * first frame, so the page is interactive before its pipeline is built.
+   */
+  static prewarm = true;
+
   constructor({ id, scene = null, camera = null, renderer = null, uniforms = null, policy = null } = {}) {
     this._id = id;
     this.scene = scene;

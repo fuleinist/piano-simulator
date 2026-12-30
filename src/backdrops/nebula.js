@@ -387,11 +387,103 @@ function buildNebulaBloomEmissive(ctx, u, uNeb, vUvNode) {
   return vec4(analytical.bloom.mul(0.65), 1.0);
 }
 
+/**
+ * One baked volume per renderer, reused across mounts. The density and
+ * illumination fields are static, so a world that mounts again (switching back
+ * to Nebula from another world) adopts the textures, the z-offset uniform and
+ * the two compute kernels instead of allocating 8 MB, rebuilding both kernels
+ * and re-running the 16-frame bake. The bundle is owned by this cache, not by a
+ * world, and dies with the renderer.
+ */
+const VOLUME_CACHE = new WeakMap(); // renderer -> Map<tier, volume>
+
+function volumeFor(renderer, tier, create) {
+  let byTier = VOLUME_CACHE.get(renderer);
+  if (!byTier) { byTier = new Map(); VOLUME_CACHE.set(renderer, byTier); }
+  let volume = byTier.get(tier);
+  if (!volume) { volume = create(); byTier.set(tier, volume); }
+  return volume;
+}
+
+/** Create the RGBA8 texture pair, shared z-offset uniform and both compute kernels. */
+function createVolume(cfg) {
+  const [w, h, d] = cfg.grid;
+
+  const densityTex = new Storage3DTexture(w, h, d);
+  densityTex.format = RGBAFormat;
+  densityTex.type = UnsignedByteType;
+  densityTex.colorSpace = NoColorSpace;
+  densityTex.minFilter = LinearFilter;
+  densityTex.magFilter = LinearFilter;
+  densityTex.generateMipmaps = false;
+
+  const illumTex = new Storage3DTexture(w, h, d);
+  illumTex.format = RGBAFormat;
+  illumTex.type = UnsignedByteType;
+  illumTex.colorSpace = NoColorSpace;
+  illumTex.minFilter = LinearFilter;
+  illumTex.magFilter = LinearFilter;
+  illumTex.generateMipmaps = false;
+
+  const zOffset = uniform(0, 'uint').setName('uNebulaBakeZOffset');
+  const invDims = vec3(1.0 / w, 1.0 / h, 1.0 / d);
+
+  // Compute Pass 1: 3D bipolar density, equatorial dust belt, filaments & shells.
+  const densityCompute = Fn(() => {
+    const id = globalId.toVar();
+    id.z.addAssign(zOffset);
+    If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
+      const uvw = vec3(id).add(0.5).mul(invDims);
+      const p = uvw.mul(2.0).sub(1.0);
+      const val = evaluateBipolarField(p);
+      storageTexture3D(densityTex).store(id, val).toWriteOnly();
+    });
+  })().computeKernel([4, 4, 4]);
+
+  // Compute Pass 2: radial self-shadowing & multiscale ionization scatter.
+  const lightSteps = cfg.lightSteps;
+  const illumCompute = Fn(() => {
+    const id = globalId.toVar();
+    id.z.addAssign(zOffset);
+    If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
+      const uvw = vec3(id).add(0.5).mul(invDims);
+      const p = uvw.mul(2.0).sub(1.0);
+      const toStar = p.negate();
+      const dist = max(length(toStar), float(0.05));
+      const optical = float(0.0).toVar();
+
+      Loop(lightSteps, ({ i }) => {
+        const frac = float(i).add(0.5).div(float(lightSteps));
+        const samplePos = p.add(toStar.mul(frac));
+        const sampleUvw = samplePos.mul(0.5).add(0.5);
+        const s = texture3D(densityTex, sampleUvw).level(0);
+        optical.addAssign(s.x.mul(0.75).add(s.y.mul(2.8)));
+      });
+
+      const tau = optical.mul(dist.div(float(lightSteps))).mul(2.2);
+      const direct = exp(tau.negate()).div(dist.mul(dist).mul(1.8).add(0.32));
+      const warmCore = mix(vec3(0.45, 0.78, 0.96), vec3(1.0, 0.64, 0.34), exp(dist.mul(-2.4)));
+      const directRgb = clamp(warmCore.mul(direct), 0.0, 1.0);
+      const ambient = clamp(exp(tau.negate().mul(0.35)).mul(0.65).add(0.18), 0.0, 1.0);
+      storageTexture3D(illumTex).store(id, vec4(directRgb, ambient)).toWriteOnly();
+    });
+  })().computeKernel([4, 4, 4]);
+
+  return { grid: [w, h, d], densityTex, illumTex, zOffset, densityCompute, illumCompute, baked: false };
+}
+
 export class NebulaWorld extends World {
   static id = 'nebula';
   static label = BACKDROPS.nebula.label;
   static budget = budgetFor('nebula');
   static midiUniforms = Object.freeze(['uEnergy', 'uPitchBalance', 'uKeyTexture']);
+  /**
+   * Nebula's shader and the two volume-bake kernels are the heaviest GPU
+   * set-up in the app. Compiled at page load they lengthen the boot stall, so
+   * Backdrop warms this world from an idle callback instead and the first real
+   * mount adopts the baked volume from the cache.
+   */
+  static prewarm = false;
 
   constructor(options = {}) {
     super(options);
@@ -416,15 +508,12 @@ export class NebulaWorld extends World {
       uVolumeReady: uniform(0, 'float').setName('uNebulaVolumeReady'),
     };
 
-    // 3D texture & incremental compute bake state.
+    // 3D texture & incremental compute bake state. The volume itself lives in
+    // the per-renderer cache (VOLUME_CACHE); the world only holds a reference.
     this._placeholderVol = null;
-    this._densityTex = null;
-    this._illumTex = null;
     this._densityTexNode = null;
     this._illumTexNode = null;
-    this._densityCompute = null;
-    this._illumCompute = null;
-    this._uBakeZOffset = uniform(0, 'uint').setName('uNebulaBakeZOffset');
+    this._volume = null;
     this._bakeStage = 'idle'; // 'idle' | 'density' | 'illum' | 'ready' | 'analytical'
     this._bakeZ = 0;
     this._bakeGrid = [0, 0, 0];
@@ -505,39 +594,18 @@ export class NebulaWorld extends World {
     this._initBakeForTier();
   }
 
-  _disposeVolumes() {
-    if (this._densityCompute && typeof this._densityCompute.dispose === 'function') {
-      this._densityCompute.dispose();
-    }
-    if (this._illumCompute && typeof this._illumCompute.dispose === 'function') {
-      this._illumCompute.dispose();
-    }
-    this._densityCompute = null;
-    this._illumCompute = null;
-
-    if (this._densityTex) {
-      this._ownedTextures.delete(this._densityTex);
-      this._densityTex.dispose();
-      this._densityTex = null;
-    }
-    if (this._illumTex) {
-      this._ownedTextures.delete(this._illumTex);
-      this._illumTex.dispose();
-      this._illumTex = null;
-    }
-
-    if (this._densityTexNode && this._placeholderVol) {
-      this._densityTexNode.value = this._placeholderVol;
-    }
-    if (this._illumTexNode && this._placeholderVol) {
-      this._illumTexNode.value = this._placeholderVol;
-    }
+  /** Drop this world's references to the shared volume; the cache owns the GPU objects. */
+  _releaseVolume() {
+    this._volume = null;
+    if (this._densityTexNode && this._placeholderVol) this._densityTexNode.value = this._placeholderVol;
+    if (this._illumTexNode && this._placeholderVol) this._illumTexNode.value = this._placeholderVol;
     this._readyBlend = 0;
     this._uNeb.uVolumeReady.value = 0;
   }
 
+  /** Adopt the tier's cached volume; a volume that another mount already baked is ready at once. */
   _initBakeForTier() {
-    this._disposeVolumes();
+    this._releaseVolume();
     const cfg = nebulaTierConfig(this._tier);
     this._tierCfg = cfg;
     this._uNeb.uStarDensity.value = cfg.starDensity;
@@ -550,98 +618,46 @@ export class NebulaWorld extends World {
       return;
     }
 
-    const [w, h, d] = cfg.grid;
-    this._bakeGrid = [w, h, d];
+    const volume = volumeFor(this.renderer, cfg.tier, () => createVolume(cfg));
+    this._volume = volume;
+    this._bakeGrid = [...volume.grid];
 
-    const densityTex = new Storage3DTexture(w, h, d);
-    densityTex.format = RGBAFormat;
-    densityTex.type = UnsignedByteType;
-    densityTex.colorSpace = NoColorSpace;
-    densityTex.minFilter = LinearFilter;
-    densityTex.magFilter = LinearFilter;
-    densityTex.generateMipmaps = false;
-
-    const illumTex = new Storage3DTexture(w, h, d);
-    illumTex.format = RGBAFormat;
-    illumTex.type = UnsignedByteType;
-    illumTex.colorSpace = NoColorSpace;
-    illumTex.minFilter = LinearFilter;
-    illumTex.magFilter = LinearFilter;
-    illumTex.generateMipmaps = false;
-
-    this._densityTex = densityTex;
-    this._illumTex = illumTex;
-    this._ownedTextures.add(densityTex);
-    this._ownedTextures.add(illumTex);
-
-    const zOffset = this._uBakeZOffset;
-    const invDims = vec3(1.0 / w, 1.0 / h, 1.0 / d);
-
-    // Compute Pass 1: 3D bipolar density, equatorial dust belt, filaments & shells.
-    this._densityCompute = Fn(() => {
-      const id = globalId.toVar();
-      id.z.addAssign(zOffset);
-      If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
-        const uvw = vec3(id).add(0.5).mul(invDims);
-        const p = uvw.mul(2.0).sub(1.0);
-        const val = evaluateBipolarField(p);
-        storageTexture3D(densityTex).store(id, val).toWriteOnly();
-      });
-    })().computeKernel([4, 4, 4]);
-
-    // Compute Pass 2: radial self-shadowing & multiscale ionization scatter.
-    const lightSteps = cfg.lightSteps;
-    this._illumCompute = Fn(() => {
-      const id = globalId.toVar();
-      id.z.addAssign(zOffset);
-      If(id.x.lessThan(uint(w)).and(id.y.lessThan(uint(h))).and(id.z.lessThan(uint(d))), () => {
-        const uvw = vec3(id).add(0.5).mul(invDims);
-        const p = uvw.mul(2.0).sub(1.0);
-        const toStar = p.negate();
-        const dist = max(length(toStar), float(0.05));
-        const optical = float(0.0).toVar();
-
-        Loop(lightSteps, ({ i }) => {
-          const frac = float(i).add(0.5).div(float(lightSteps));
-          const samplePos = p.add(toStar.mul(frac));
-          const sampleUvw = samplePos.mul(0.5).add(0.5);
-          const s = texture3D(densityTex, sampleUvw).level(0);
-          optical.addAssign(s.x.mul(0.75).add(s.y.mul(2.8)));
-        });
-
-        const tau = optical.mul(dist.div(float(lightSteps))).mul(2.2);
-        const direct = exp(tau.negate()).div(dist.mul(dist).mul(1.8).add(0.32));
-        const warmCore = mix(vec3(0.45, 0.78, 0.96), vec3(1.0, 0.64, 0.34), exp(dist.mul(-2.4)));
-        const directRgb = clamp(warmCore.mul(direct), 0.0, 1.0);
-        const ambient = clamp(exp(tau.negate().mul(0.35)).mul(0.65).add(0.18), 0.0, 1.0);
-        storageTexture3D(illumTex).store(id, vec4(directRgb, ambient)).toWriteOnly();
-      });
-    })().computeKernel([4, 4, 4]);
+    if (volume.baked) {
+      // A previous mount baked this volume: adopt it, no compute needed.
+      if (this._densityTexNode) this._densityTexNode.value = volume.densityTex;
+      if (this._illumTexNode) this._illumTexNode.value = volume.illumTex;
+      this._bakeStage = 'ready';
+      this._bakeZ = volume.grid[2];
+      this._readyBlend = 1;
+      this._uNeb.uVolumeReady.value = 1;
+      return;
+    }
 
     this._bakeStage = 'density';
     this._bakeZ = 0;
   }
 
   _stepIncrementalBake() {
-    if (this._bakeStage !== 'density' && this._bakeStage !== 'illum') return;
-    const [w, h, d] = this._bakeGrid;
+    const volume = this._volume;
+    if (!volume || (this._bakeStage !== 'density' && this._bakeStage !== 'illum')) return;
+    const [w, h, d] = volume.grid;
     const slabs = this._tierCfg.bakeSlabsPerFrame;
     if (slabs <= 0 || d <= 0) return;
 
     const remaining = d - this._bakeZ;
     const count = Math.min(slabs, remaining);
-    this._uBakeZOffset.value = this._bakeZ;
+    volume.zOffset.value = this._bakeZ;
 
     const groupsX = Math.ceil(w / 4);
     const groupsY = Math.ceil(h / 4);
     const groupsZ = Math.ceil(count / 4);
 
     try {
-      const kernel = this._bakeStage === 'density' ? this._densityCompute : this._illumCompute;
+      const kernel = this._bakeStage === 'density' ? volume.densityCompute : volume.illumCompute;
       this.renderer.compute(kernel, [groupsX, groupsY, groupsZ]);
     } catch {
       // Gracefully fall back to analytical mode if compute dispatch fails.
-      this._disposeVolumes();
+      this._releaseVolume();
       this._bakeStage = 'analytical';
       return;
     }
@@ -653,9 +669,27 @@ export class NebulaWorld extends World {
         this._bakeZ = 0;
       } else {
         this._bakeStage = 'ready';
-        if (this._densityTexNode && this._densityTex) this._densityTexNode.value = this._densityTex;
-        if (this._illumTexNode && this._illumTex) this._illumTexNode.value = this._illumTex;
+        volume.baked = true;
+        if (this._densityTexNode) this._densityTexNode.value = volume.densityTex;
+        if (this._illumTexNode) this._illumTexNode.value = volume.illumTex;
       }
+    }
+  }
+
+  /**
+   * Finish the one-off GPU set-up (the volume bake) outside of a frame. Backdrop
+   * calls this from its idle prewarm, so the first real mount finds a baked
+   * volume instead of stalling a frame with 16 compute dispatches.
+   */
+  warmUp(maxFrames = 64) {
+    if (this._disposed) return;
+    for (let i = 0; i < maxFrames; i++) {
+      if (this._bakeStage !== 'density' && this._bakeStage !== 'illum') break;
+      this._stepIncrementalBake();
+    }
+    if (this._bakeStage === 'ready') {
+      this._readyBlend = 1;
+      this._uNeb.uVolumeReady.value = 1;
     }
   }
 
@@ -749,7 +783,7 @@ export class NebulaWorld extends World {
 
   dispose() {
     if (this._disposed) return;
-    this._disposeVolumes();
+    this._releaseVolume();
     this._placeholderVol = null;
     this._densityTexNode = null;
     this._illumTexNode = null;

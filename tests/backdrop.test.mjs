@@ -380,6 +380,38 @@ test('3D world budgets sit under MAX_BUDGET and reject over-budget or unknown wo
   assert.equal(Object.keys(WORLD_BUDGETS).length, BACKDROP_ORDER.length);
 });
 
+test('a world that opts out of boot precompile is warmed from an idle callback instead', async () => {
+  assert.equal(worldFor('nebula').prewarm, false, 'nebula defers its boot compile');
+  assert.equal(worldFor('stage').prewarm, true, 'other worlds still precompile at boot');
+
+  const renderer = {
+    toneMappingExposure: 1,
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    compileAsync: async () => {},
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+  };
+  const backdrop = new Backdrop(null, new ThreeScene(), null, null, { visible: true }, null);
+  backdrop.renderer = renderer;
+  const mounted = [];
+  const mount = backdrop._mountWorld.bind(backdrop);
+  backdrop._mountWorld = (id) => { mounted.push(id); return mount(id); };
+
+  await backdrop.compile();
+  assert.equal(backdrop.programs().compiled, true);
+  assert.ok(mounted.length > 0, 'compile() still mounts the other worlds');
+  assert.ok(!mounted.includes('nebula'), 'compile() skips the deferred world');
+
+  mounted.length = 0;
+  await backdrop._warmWorlds(['nebula']);
+  assert.deepEqual(mounted, ['nebula'], 'the idle warm mounts the deferred world once');
+  assert.ok(!backdrop.live().includes('nebula'), 'the warmed instance is unmounted again');
+  backdrop.dispose();
+});
+
 test('backdrop.js is a world orchestrator using node materials, uThemeMix, async compile(), and renderer-agnostic programs()', () => {
   const source = readFileSync(new URL('../src/backdrop.js', import.meta.url), 'utf8');
   assert.ok(source.includes('uThemeMix'), 'backdrop.js drives uThemeMix');

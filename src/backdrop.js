@@ -51,6 +51,7 @@ export class Backdrop {
 
     this._samples = []; this._slowFor = 0; this._fastFor = 0;
     this._compiled = false; this._disposed = false;
+    this._idleHandle = null; this._idleTimer = null;
     this._loggedErrors = new Set(); this._checkedBudgets = new Set(); this._budgetWarnings = [];
     this._bufSize = new THREE.Vector2(); this._clearColor = new THREE.Color();
 
@@ -205,6 +206,63 @@ export class Backdrop {
     this.quad.visible = this.shadow.visible = this.id !== 'off';
   }
 
+  /**
+   * Warm worlds that opted out of boot precompilation (`World.prewarm = false`)
+   * from an idle callback, once the page is interactive. Each world is mounted,
+   * compiled, given the chance to finish one-off GPU set-up through `warmUp()`,
+   * and unmounted again; `set()` then finds the world already prepared.
+   */
+  _scheduleDeferredWarm(ids) {
+    if (!ids.length || this._disposed || !this.renderer) return;
+    const run = () => {
+      this._idleHandle = null;
+      this._idleTimer = null;
+      this._warmWorlds(ids).catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') {
+      this._idleHandle = requestIdleCallback(run, { timeout: 4000 });
+    } else {
+      this._idleTimer = setTimeout(run, 1200);
+    }
+  }
+
+  async _warmWorlds(ids) {
+    if (!this.renderer || this._disposed) return;
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevCurVis = this._current ? this._current.group.visible : true;
+    const prevOutVis = this._outgoing ? this._outgoing.group.visible : false;
+    try {
+      this.renderer.setRenderTarget(this.targets[0]);
+      for (const id of ids) {
+        if (this._disposed) return;
+        if (this._current && this._current.id === id) continue;
+        let temp = null;
+        try {
+          temp = this._mountWorld(id);
+          if (this._current) this._current.group.visible = false;
+          if (this._outgoing) this._outgoing.group.visible = false;
+          temp.group.visible = true;
+          await this.renderer.compileAsync(this.planeScene, this.camera);
+          if (typeof temp.warmUp === 'function') temp.warmUp();
+        } catch (err) { this._reportWorldError(id, err); }
+        finally { if (temp) this._unmountWorld(temp); }
+      }
+    } finally {
+      if (!this._disposed) {
+        this.renderer.setRenderTarget(prevTarget);
+        if (this._current) this._current.group.visible = prevCurVis;
+        if (this._outgoing) this._outgoing.group.visible = prevOutVis;
+      }
+    }
+  }
+
+  _cancelDeferredWarm() {
+    if (this._idleHandle !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(this._idleHandle);
+    if (this._idleTimer !== null) clearTimeout(this._idleTimer);
+    this._idleHandle = null;
+    this._idleTimer = null;
+  }
+
   /** Compile every registered world once at startup so set() never stalls. */
   async compile() {
     if (this._disposed || !this.renderer) return;
@@ -212,10 +270,15 @@ export class Backdrop {
     const prevQuad = this.quad.visible; const prevShadow = this.shadow.visible;
     const prevCurVis = this._current ? this._current.group.visible : true;
     const prevOutVis = this._outgoing ? this._outgoing.group.visible : false;
+    const deferred = [];
     try {
       this.renderer.setRenderTarget(this.targets[0]);
       for (const id of this._registry.ids) {
         if (this._disposed) return;
+        const WorldClass = this._registry.get(id);
+        // A world that opts out of boot precompilation is warmed from an idle
+        // callback instead, so its shader build never blocks page load.
+        if (WorldClass && WorldClass.prewarm === false) { deferred.push(id); continue; }
         const isCurrent = this._current && this._current.id === id;
         let temp = null;
         try {
@@ -234,7 +297,7 @@ export class Backdrop {
       this.quad.visible = true; await this.renderer.compileAsync(this.quad, this.camera, this.scene);
       if (this._disposed) return;
       this.shadow.visible = true; await this.renderer.compileAsync(this.shadow, this.camera, this.scene);
-      if (!this._disposed) this._compiled = true;
+      if (!this._disposed) { this._compiled = true; this._scheduleDeferredWarm(deferred); }
     } finally {
       if (!this._disposed) {
         this.renderer.setRenderTarget(prevTarget);
@@ -478,6 +541,7 @@ export class Backdrop {
     if (this._disposed) return;
     if (this.id === 'video') this.set('off');
     this._disposed = true;
+    this._cancelDeferredWarm();
     this.video.dispose();
     this._compiled = false;
     if (this._outgoing) { this._unmountWorld(this._outgoing); this._outgoing = null; }
