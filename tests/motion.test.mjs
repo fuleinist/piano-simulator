@@ -24,6 +24,7 @@ import {
 import { assignFingering } from '../src/fingering.js';
 import {
   CHAINS, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, solveContact, fingerTip,
+  SCALE,
 } from '../src/handrig.js';
 import { keyX, keyTopY, isBlack, keyStrikeRange } from '../src/layout.js';
 // The ramp export only exists after the issue #109 fix, so importing it here
@@ -991,4 +992,77 @@ test('RiggedHand keeps rendered fingertips aligned with target keys across full 
       assert.ok(dx < 0.15, `${side} midi=${n.midi} tip aligns with key (|dx|=${dx.toFixed(3)} keys)`);
     }
   }
+});
+
+test('Phase 3: sustained chord (mond_1.mid pattern) breathes wrist while pinned fingertips drift < 0.5 mm', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const bonesByName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    bonesByName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = bonesByName.get(j.name);
+    if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+    else root.add(b);
+  }
+
+  // Sustained C#m triad (Moonlight Sonata 1st mvt pattern: soft-expressive 1.2 s hold on fingers 1, 3, 5).
+  const sustainedChord = [
+    { midi: 61, time: 0.5, duration: 1.2, end: 1.7, velocity: 0.55, hand: 'R', finger: 1 },
+    { midi: 64, time: 0.5, duration: 1.2, end: 1.7, velocity: 0.55, hand: 'R', finger: 3 },
+    { midi: 68, time: 0.5, duration: 1.2, end: 1.7, velocity: 0.55, hand: 'R', finger: 5 },
+  ];
+
+  const hand = new RiggedHand('R', { scene: root });
+  hand.load(sustainedChord, 'R');
+  hand.seek(0.5);
+  hand.update(0.5, 0);
+  hand.root.updateMatrixWorld(true);
+
+  const tipWorld = new THREE.Vector3();
+  const impactTips = {};
+  for (const f of [1, 3, 5]) {
+    const tipName = CHAINS[f][CHAINS[f].length - 1];
+    hand.bones[tipName].getWorldPosition(tipWorld);
+    impactTips[f] = tipWorld.clone();
+  }
+  const impactWristY = hand.pos.y;
+  const impactWristPitch = hand.wristPitch;
+
+  const dt = 1 / 60;
+  const maxAllowedDriftUnits = 0.0005 * SCALE; // 0.5 mm in scene units (~0.0213 u)
+  let maxWristDrop = 0;
+  let maxPitchDelta = 0;
+  let maxIdleRelax = 0;
+  let maxTipDrift = 0;
+
+  for (let t = 0.5 + dt; t <= 1.65; t += dt) {
+    hand.update(t, dt);
+    hand.root.updateMatrixWorld(true);
+    const drop = impactWristY - hand.pos.y;
+    const pitchDelta = hand.wristPitch - impactWristPitch;
+    if (drop > maxWristDrop) maxWristDrop = drop;
+    if (pitchDelta > maxPitchDelta) maxPitchDelta = pitchDelta;
+    if (hand._holdIdleRelax > maxIdleRelax) maxIdleRelax = hand._holdIdleRelax;
+
+    for (const f of [1, 3, 5]) {
+      const tipName = CHAINS[f][CHAINS[f].length - 1];
+      hand.bones[tipName].getWorldPosition(tipWorld);
+      const drift = tipWorld.distanceTo(impactTips[f]);
+      if (drift > maxTipDrift) maxTipDrift = drift;
+    }
+  }
+
+  assert.ok(maxWristDrop > 0.04, `expected visible wrist drop-roll breathing > 0.04 u, got ${maxWristDrop.toFixed(4)} u`);
+  assert.ok(maxPitchDelta > 0.015, `expected visible wrist pitch breathing > 0.015 rad, got ${maxPitchDelta.toFixed(4)} rad`);
+  assert.ok(maxIdleRelax > 0.02, `expected idle-finger relaxation during >0.35 s hold, got ${maxIdleRelax.toFixed(4)} rad`);
+  assert.ok(
+    maxTipDrift < maxAllowedDriftUnits,
+    `pinned fingertip drift must stay < 0.5 mm (${maxAllowedDriftUnits.toFixed(4)} u), measured ${(maxTipDrift / SCALE * 1000).toFixed(3)} mm (${maxTipDrift.toFixed(4)} u)`,
+  );
 });
