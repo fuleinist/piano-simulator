@@ -739,6 +739,7 @@ setInterval(() => player.pump(), 250);
 
 // Pre-allocated pedal input scratch so the frame loop allocates nothing.
 const pedalInput = { unaCorda: false, sostenuto: false, damper: false };
+const tipPositions = new Float32Array(30);
 const characterFrameState = {
   hands,
   pedals: pedalInput,
@@ -763,6 +764,8 @@ function frame() {
   pedalInput.sostenuto = down.includes('sostenuto');
   pedalInput.damper = down.includes('damper');
   piano.setPedals(pedalInput);
+  const tipCount = hands.fillTipPositions(tipPositions);
+  piano.setFingertipPositions(tipPositions, tipCount, hands.getOpacity());
   piano.update(dt);
   characterFrameState.energy = Math.min(1, player.active.size / 6);
   characterFrameState.preset = activeViewPreset;

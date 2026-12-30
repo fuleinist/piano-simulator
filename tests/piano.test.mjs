@@ -1077,3 +1077,39 @@ test('Grand interior cavity shade stays off the Upright exterior panels', () => 
   }
   upright.dispose();
 });
+
+test('Phase 4: Piano.setFingertipPositions darkens hovered white keys by clearance and clears when hidden', () => {
+  const piano = new Piano(null, { model: 'keys' });
+  const c4 = piano.keys.get(60);
+  const a0 = piano.keys.get(21);
+  const tips = new Float32Array(30);
+
+  // Baseline unshaded white key colour.
+  piano.setFingertipPositions(tips, 0, 1);
+  piano.update(0.016);
+  const baseR = c4.mat.color.r;
+
+  // Fingertip at 2 mm hover above C4 darkens C4 while leaving A0 untouched.
+  tips[0] = keyX(60);
+  tips[1] = 0.06 + 2 / 23.5;
+  tips[2] = 1.55;
+  piano.setFingertipPositions(tips, 1, 1);
+  piano.update(0.016);
+  const closeR = c4.mat.color.r;
+  assert.ok(closeR < baseR - 0.05, `2 mm hover should darken C4 (base=${baseR.toFixed(3)}, close=${closeR.toFixed(3)})`);
+  assert.ok(Math.abs(a0.mat.color.r - baseR) < 1e-4, 'distant A0 stays at base brightness');
+
+  // Raising fingertip to 10 mm lightens the shadow relative to 2 mm.
+  tips[1] = 0.06 + 10 / 23.5;
+  piano.setFingertipPositions(tips, 1, 1);
+  piano.update(0.016);
+  const midR = c4.mat.color.r;
+  assert.ok(midR > closeR && midR < baseR, `10 mm hover (${midR.toFixed(3)}) sits between 2 mm (${closeR.toFixed(3)}) and base (${baseR.toFixed(3)})`);
+
+  // Zero opacity or count === 0 restores full base brightness.
+  piano.setFingertipPositions(tips, 1, 0);
+  piano.update(0.016);
+  assert.ok(Math.abs(c4.mat.color.r - baseR) < 1e-4, 'hidden hands clear fingertip contact shading');
+
+  piano.dispose();
+});

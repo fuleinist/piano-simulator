@@ -229,6 +229,9 @@ class ProceduralHand {
     this.pos = new THREE.Vector3(0, 3, 9);
     this.vel = new THREE.Vector3();
     this.spread = 1;
+    this.tipPositions = new Float32Array(15);
+    this.tipPositions.fill(Number.NaN);
+    this._procTipVec = new THREE.Vector3();
     this.bob = Math.random() * 6;
     this.idx = 0;
     this.visible = true;
@@ -332,6 +335,21 @@ class ProceduralHand {
         const fan = THREE.MathUtils.clamp(
           (baseX - 0.5) * (this.spread - 1) * FAN_PER_UNIT, -MAX_FAN, MAX_FAN);
         finger.mcp.rotation.y = -fan * this.side;
+      }
+    }
+    this.root.updateMatrixWorld(true);
+    for (let i = 0; i < 5; i++) {
+      const finger = this.fingers[i + 1];
+      const leaf = finger?.joints?.[finger.joints.length - 1];
+      if (leaf) {
+        leaf.getWorldPosition(this._procTipVec);
+        this.tipPositions[i * 3] = this._procTipVec.x;
+        this.tipPositions[i * 3 + 1] = this._procTipVec.y;
+        this.tipPositions[i * 3 + 2] = this._procTipVec.z;
+      } else {
+        this.tipPositions[i * 3] = Number.NaN;
+        this.tipPositions[i * 3 + 1] = Number.NaN;
+        this.tipPositions[i * 3 + 2] = Number.NaN;
       }
     }
   }
@@ -526,6 +544,12 @@ export class RiggedHand {
     this._rollVel = 0;
     this.wristYaw = 0;
     this.wristPitch = 0;
+    this.palmRelax = 0;
+    // Phase 4: preallocated world-space fingertip positions (5 fingers x [x, y, z]).
+    this.tipPositions = new Float32Array(15);
+    this.tipPositions.fill(Number.NaN);
+    this._tipWorldBuf = new Float32Array(3);
+    this._tipWorldVec = new THREE.Vector3();
 
     if (forearm) {
       this.forearm = buildForearmMesh(this.rig, forearm, button);
@@ -1296,7 +1320,7 @@ export class RiggedHand {
   }
 
   _worldTip(finger, curls, abduction, outVec) {
-    const tip = fingerTipInto(this.rig, finger, curls, abduction, 0, this._sympTipBuf);
+    const tip = fingerTipInto(this.rig, finger, curls, abduction, 0, this._sympTipBuf, this.palmRelax);
     return outVec.set(tip[0], tip[1], tip[2]).applyQuaternion(this._extraQuat).add(this.pos);
   }
 
@@ -1355,6 +1379,10 @@ export class RiggedHand {
     const pitchTo = tr.to.wristPitch || 0;
     const baseWristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
     this.wristPitch = baseWristPitch + this._holdBreathPitch;
+
+    const relaxFrom = tr.from.solve?.palmRelax || 0;
+    const relaxTo = tr.to.solve?.palmRelax || 0;
+    this.palmRelax = relaxFrom + (relaxTo - relaxFrom) * eased;
 
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, ((this.roll || 0) + this._crossingPronation) * this.rig.rollSign);
     this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
@@ -1494,12 +1522,22 @@ export class RiggedHand {
       }
 
       this.abduction[finger] = abduction;
-      for (const bone of poseChain(this.rig, finger, curls, abduction).bones) {
+      for (const bone of poseChain(this.rig, finger, curls, abduction, this.palmRelax).bones) {
         const target = this.bones[bone.name];
         if (!target) continue;
         target.position.fromArray(bone.localPosition);
         target.quaternion.fromArray(bone.localQuaternion);
       }
+      const tipOff = fingerTipInto(
+        this.rig, finger, curls, abduction, 0, this._tipWorldBuf, this.palmRelax,
+      );
+      this._tipWorldVec.set(tipOff[0], tipOff[1], tipOff[2])
+        .applyQuaternion(this._extraQuat)
+        .add(this.pos);
+      const tIdx = (finger - 1) * 3;
+      this.tipPositions[tIdx] = this._tipWorldVec.x;
+      this.tipPositions[tIdx + 1] = this._tipWorldVec.y;
+      this.tipPositions[tIdx + 2] = this._tipWorldVec.z;
     }
   }
 
@@ -1689,6 +1727,33 @@ export class Hands {
   }
 
   seek(t) { this.L.seek(t); this.R.seek(t); }
+
+  /**
+   * Copy active world-space fingertip coordinates (`[x, y, z, ...]`) for both
+   * hands into caller-owned `out` (`Float32Array` of length >= 30) and return
+   * the number of tips written (`0..10`). Zero hot-path allocations.
+   */
+  fillTipPositions(out) {
+    if (!out || !this.visible || this._opacity <= 0.001) return 0;
+    let count = 0;
+    for (let h = 0; h < 2; h++) {
+      const hand = h === 0 ? this.L : this.R;
+      if (!hand || !hand.root?.visible || !hand.chords?.length || !hand.tipPositions) continue;
+      const src = hand.tipPositions;
+      for (let f = 0; f < 5; f++) {
+        const sIdx = f * 3;
+        const x = src[sIdx];
+        if (!Number.isFinite(x)) continue;
+        const dIdx = count * 3;
+        if (dIdx + 2 >= out.length) return count;
+        out[dIdx] = x;
+        out[dIdx + 1] = src[sIdx + 1];
+        out[dIdx + 2] = src[sIdx + 2];
+        count++;
+      }
+    }
+    return count;
+  }
 
   // Centre of the playing hands, for a camera that follows the player.
   centerX() {
