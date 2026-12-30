@@ -51,7 +51,7 @@ export class Backdrop {
 
     this._samples = []; this._slowFor = 0; this._fastFor = 0;
     this._compiled = false; this._disposed = false;
-    this._idleHandle = null; this._idleTimer = null;
+    this._warmed = new Set();
     this._loggedErrors = new Set(); this._checkedBudgets = new Set(); this._budgetWarnings = [];
     this._bufSize = new THREE.Vector2(); this._clearColor = new THREE.Color();
 
@@ -124,6 +124,7 @@ export class Backdrop {
   }
 
   _mountWorld(id) {
+    if (this._warmed) this._warmed.add(id);
     const world = this._registry.create(id, {
       scene: this.planeScene, camera: this.camera, renderer: this.renderer,
       uniforms: this.uniforms, policy: this._worldPolicy(id),
@@ -207,27 +208,23 @@ export class Backdrop {
   }
 
   /**
-   * Warm worlds that opted out of boot precompilation (`World.prewarm = false`)
-   * from an idle callback, once the page is interactive. Each world is mounted,
-   * compiled, given the chance to finish one-off GPU set-up through `warmUp()`,
-   * and unmounted again; `set()` then finds the world already prepared.
+   * Warm one world that opted out of boot precompilation (`World.prewarm =
+   * false`), on demand: the UI calls this when the pointer or keyboard focus
+   * reaches the world's button. Heavy worlds are never built at page load or in
+   * the background — compiling Nebula's shader blocks the main thread for
+   * 0.5-2.3 s here, and a warm that fired right after load read as a random
+   * freeze. Each world is mounted, compiled, given the chance to finish one-off
+   * GPU set-up through `warmUp()`, and unmounted again; the later `set()` then
+   * finds it prepared.
    */
-  _scheduleDeferredWarm(ids) {
-    if (!ids.length || this._disposed || !this.renderer) return;
-    const run = () => {
-      this._idleHandle = null;
-      this._idleTimer = null;
-      this._warmWorlds(ids).catch(() => {});
-    };
-    // compile() runs while the app is still building its piano, hands and
-    // score; give it a moment so the warm lands after the first frames instead
-    // of stretching the boot, then take an idle slice for the shader build.
-    this._idleTimer = setTimeout(() => {
-      this._idleTimer = null;
-      if (this._disposed) return;
-      if (typeof requestIdleCallback === 'function') this._idleHandle = requestIdleCallback(run, { timeout: 4000 });
-      else this._idleTimer = setTimeout(run, 0);
-    }, 1500);
+  prewarm(id) {
+    if (this._disposed || !this.renderer) return Promise.resolve();
+    const WorldClass = this._registry.get(id);
+    if (!WorldClass || WorldClass.prewarm !== false) return Promise.resolve();
+    if (this._warmed.has(id)) return Promise.resolve();
+    if (this._current && this._current.id === id) return Promise.resolve();
+    this._warmed.add(id);
+    return this._warmWorlds([id]).catch(() => {});
   }
 
   async _warmWorlds(ids) {
@@ -265,13 +262,6 @@ export class Backdrop {
     }
   }
 
-  _cancelDeferredWarm() {
-    if (this._idleHandle !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(this._idleHandle);
-    if (this._idleTimer !== null) clearTimeout(this._idleTimer);
-    this._idleHandle = null;
-    this._idleTimer = null;
-  }
-
   /** Compile every registered world once at startup so set() never stalls. */
   async compile() {
     if (this._disposed || !this.renderer) return;
@@ -279,7 +269,6 @@ export class Backdrop {
     const prevQuad = this.quad.visible; const prevShadow = this.shadow.visible;
     const prevCurVis = this._current ? this._current.group.visible : true;
     const prevOutVis = this._outgoing ? this._outgoing.group.visible : false;
-    const deferred = [];
     try {
       this.renderer.setRenderTarget(this.targets[0]);
       for (const id of this._registry.ids) {
@@ -287,7 +276,7 @@ export class Backdrop {
         const WorldClass = this._registry.get(id);
         // A world that opts out of boot precompilation is warmed from an idle
         // callback instead, so its shader build never blocks page load.
-        if (WorldClass && WorldClass.prewarm === false) { deferred.push(id); continue; }
+        if (WorldClass && WorldClass.prewarm === false) continue;
         const isCurrent = this._current && this._current.id === id;
         let temp = null;
         try {
@@ -306,7 +295,7 @@ export class Backdrop {
       this.quad.visible = true; await this.renderer.compileAsync(this.quad, this.camera, this.scene);
       if (this._disposed) return;
       this.shadow.visible = true; await this.renderer.compileAsync(this.shadow, this.camera, this.scene);
-      if (!this._disposed) { this._compiled = true; this._scheduleDeferredWarm(deferred); }
+      if (!this._disposed) this._compiled = true;
     } finally {
       if (!this._disposed) {
         this.renderer.setRenderTarget(prevTarget);
@@ -550,7 +539,6 @@ export class Backdrop {
     if (this._disposed) return;
     if (this.id === 'video') this.set('off');
     this._disposed = true;
-    this._cancelDeferredWarm();
     this.video.dispose();
     this._compiled = false;
     if (this._outgoing) { this._unmountWorld(this._outgoing); this._outgoing = null; }

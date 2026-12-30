@@ -380,7 +380,7 @@ test('3D world budgets sit under MAX_BUDGET and reject over-budget or unknown wo
   assert.equal(Object.keys(WORLD_BUDGETS).length, BACKDROP_ORDER.length);
 });
 
-test('a world that opts out of boot precompile is warmed from an idle callback instead', async () => {
+test('a world that opts out of boot precompile is only warmed on demand, never at load', async () => {
   assert.equal(worldFor('nebula').prewarm, false, 'nebula defers its boot compile');
   assert.equal(worldFor('stage').prewarm, true, 'other worlds still precompile at boot');
 
@@ -405,10 +405,18 @@ test('a world that opts out of boot precompile is warmed from an idle callback i
   assert.ok(mounted.length > 0, 'compile() still mounts the other worlds');
   assert.ok(!mounted.includes('nebula'), 'compile() skips the deferred world');
 
+  // Nothing warms in the background: wait past any old idle/timer window.
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.ok(!mounted.includes('nebula'), 'no deferred warm fires after load');
+
   mounted.length = 0;
-  await backdrop._warmWorlds(['nebula']);
-  assert.deepEqual(mounted, ['nebula'], 'the idle warm mounts the deferred world once');
+  await backdrop.prewarm('nebula');
+  assert.deepEqual(mounted, ['nebula'], 'prewarm() mounts the deferred world once');
   assert.ok(!backdrop.live().includes('nebula'), 'the warmed instance is unmounted again');
+
+  mounted.length = 0;
+  await backdrop.prewarm('nebula');
+  assert.deepEqual(mounted, [], 'prewarm() is a no-op once the world is warmed');
   backdrop.dispose();
 });
 
