@@ -6,7 +6,8 @@ import path from 'node:path';
 
 import {
   JOINT_NAMES, CHAINS, REST_CURLS, SCALE, SPREAD_UNIT, MAX_ABDUCTION,
-  buildRig, applyCalibration, fingerTip, solveContact, poseChain,
+  WIDE_SPAN_KEYS, MAX_PALM_RELAX, palmArchRelaxation,
+  buildRig, applyCalibration, fingerTip, fingerTipInto, solveContact, poseChain,
   segmentLengths, metacarpalSpacing, flexionAxis, keyContact,
   qMul, qFromAxisAngle,
 } from '../src/handrig.js';
@@ -278,4 +279,75 @@ test('a pose built from the solve lands on the solved tips', () => {
     const gapMm = Math.hypot(actual[0] - expected[0], actual[1] - expected[1], actual[2] - expected[2]) * 23.5;
     assert.ok(gapMm < 0.05, `finger ${note.finger} pose matches the solve (${gapMm.toFixed(3)} mm)`);
   });
+});
+
+test('Phase 4: palmArchRelaxation stays 0 on <= octave spans and ramps smoothly up to 0.14 rad', () => {
+  assert.equal(WIDE_SPAN_KEYS, 8);
+  assert.equal(MAX_PALM_RELAX, 0.14);
+  for (const span of [-1, 0, 1, 5, 8, Number.NaN]) {
+    assert.equal(palmArchRelaxation(span), 0, `span ${span} must not relax palm`);
+  }
+  const r9 = palmArchRelaxation(9);
+  const r10 = palmArchRelaxation(10);
+  const r12 = palmArchRelaxation(12);
+  assert.ok(r9 > 0 && r9 < MAX_PALM_RELAX, `9th relaxation ${r9.toFixed(4)} rad sits strictly inside (0, 0.14)`);
+  assert.equal(r10, MAX_PALM_RELAX, '10th reaches bounded MAX_PALM_RELAX');
+  assert.equal(r12, MAX_PALM_RELAX, 'spans past 10th stay clamped at MAX_PALM_RELAX');
+});
+
+test('Phase 4: wide-span 9th/10th chords reduce residual while <= octave chords keep zero palm-width change', () => {
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const basePalmWidth = dist(
+    poseChain(right, 2, REST_CURLS[2], 0, 0).bones[1].position,
+    poseChain(right, 5, REST_CURLS[5], 0, 0).bones[1].position,
+  );
+
+  // Octave (8 white keys inclusive): zero palm relaxation, zero palm-width distortion.
+  const octave = solveContact(right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 72 }]);
+  assert.equal(octave.palmRelax, 0, 'octave must not trigger wide-span palm relaxation');
+  const octavePalmWidth = dist(
+    poseChain(right, 2, REST_CURLS[2], octave.spread[2], octave.palmRelax).bones[1].position,
+    poseChain(right, 5, octave.curls[5], octave.spread[5], octave.palmRelax).bones[1].position,
+  );
+  near(octavePalmWidth, basePalmWidth, 1e-12, 'octave palm width is unchanged');
+
+  // 9th and 10th across both hands: bounded palm relaxation reduces residual vs unrelaxed tips.
+  const wideCases = [
+    ['RH 9th', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 74 }]],
+    ['RH 10th', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 76 }]],
+    ['LH 9th', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 62 }]],
+    ['LH 10th', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 64 }]],
+  ];
+  const tipBuf = new Float32Array(3);
+  for (const [label, rig, chord] of wideCases) {
+    const solved = solveContact(rig, chord);
+    assert.ok(solved.palmRelax > 0 && solved.palmRelax <= MAX_PALM_RELAX,
+      `${label}: palmRelax ${solved.palmRelax} must stay in (0, ${MAX_PALM_RELAX}]`);
+
+    // Compare against unrelaxed span at full +/-MAX_ABDUCTION.
+    const unrelaxedSpan = Math.abs(
+      fingerTip(rig, 5, solved.curls[5], -rig.thumbSign * MAX_ABDUCTION, solved.roll, 0)[0]
+      - fingerTip(rig, 1, solved.curls[1], rig.thumbSign * MAX_ABDUCTION, solved.roll, 0)[0],
+    );
+    const relaxedSpan = Math.abs(
+      fingerTip(rig, 5, solved.curls[5], -rig.thumbSign * MAX_ABDUCTION, solved.roll, solved.palmRelax)[0]
+      - fingerTip(rig, 1, solved.curls[1], rig.thumbSign * MAX_ABDUCTION, solved.roll, solved.palmRelax)[0],
+    );
+    assert.ok(relaxedSpan > unrelaxedSpan + 0.25,
+      `${label}: relaxed span (${relaxedSpan.toFixed(2)} u) gains reach over unrelaxed (${unrelaxedSpan.toFixed(2)} u)`);
+
+    // Verify poseChain and fingerTipInto match solveContact tips with palmRelax.
+    const wristModel = rig.worldPos.get('wrist');
+    chord.forEach((note, i) => {
+      const { tip } = poseChain(rig, note.finger, solved.curls[note.finger], solved.abductions[i], solved.palmRelax);
+      const cal = applyCalibration(rig, [
+        tip[0] - wristModel[0], tip[1] - wristModel[1], tip[2] - wristModel[2],
+      ]).map((v) => v * SCALE);
+      const direct = fingerTipInto(
+        rig, note.finger, solved.curls[note.finger], solved.abductions[i], 0, tipBuf, solved.palmRelax,
+      );
+      const errMm = Math.hypot(direct[0] - cal[0], direct[1] - cal[1], direct[2] - cal[2]) * 23.5;
+      assert.ok(errMm < 0.05, `${label} finger ${note.finger} poseChain/fingerTipInto parity (${errMm.toFixed(4)} mm)`);
+    });
+  }
 });

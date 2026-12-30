@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import {
   keyHighlight, WHITE_TINT, WHITE_EMISSIVE, BLACK_EMISSIVE,
   KEY_CONTACT_CONFIG, keyContactResponse,
+  FINGER_SHADOW_CONFIG, fingertipShadowWeight, accumulateFingertipShadows,
 } from '../src/keylight.js';
+import { MIDI_MIN, keyX, keyTopY, STRIKE_Z, BLACK_STRIKE_Z, KEY_FRONT_Z } from '../src/layout.js';
 
 test('a held white key shifts its body colour, not just its emissive', () => {
   const held = keyHighlight(1, false);
@@ -94,4 +96,64 @@ test('src/piano.js wires keyContactResponse into the live key update loop', asyn
   const pianoSrc = fs.readFileSync(new URL('../src/piano.js', import.meta.url), 'utf8');
   assert.match(pianoSrc, /keyContactResponse\s*\(/, 'Piano.update must invoke keyContactResponse');
   assert.match(pianoSrc, /KEY_CONTACT_CONFIG/, 'Piano.update must apply KEY_CONTACT_CONFIG multipliers');
+});
+
+test('Phase 4: fingertipShadowWeight decays monotonically across 0-15 mm hover and lateral offset', () => {
+  const maxU = FINGER_SHADOW_CONFIG.maxClearanceU;
+  const atContact = fingertipShadowWeight(0, 0, false);
+  const at5mm = fingertipShadowWeight(5 / 23.5, 0, false);
+  const at10mm = fingertipShadowWeight(10 / 23.5, 0, false);
+  const at15mm = fingertipShadowWeight(maxU, 0, false);
+  const at20mm = fingertipShadowWeight(20 / 23.5, 0, false);
+
+  assert.equal(atContact, 1);
+  assert.ok(at5mm > at10mm && at10mm > 0, `expected smooth decay: 5mm=${at5mm}, 10mm=${at10mm}`);
+  assert.equal(at15mm, 0);
+  assert.equal(at20mm, 0);
+
+  const offCenter = fingertipShadowWeight(0, 0.25, false);
+  const farSide = fingertipShadowWeight(0, FINGER_SHADOW_CONFIG.lateralRadiusWhite, false);
+  assert.ok(offCenter > 0 && offCenter < atContact, 'lateral offset softens shadow');
+  assert.equal(farSide, 0, 'shadow vanishes past lateral radius');
+  assert.equal(fingertipShadowWeight(Number.NaN, 0, false), 0);
+});
+
+test('Phase 4: accumulateFingertipShadows writes height-modulated per-key shadows without allocating', () => {
+  const out = new Float32Array(88);
+  const tips = new Float32Array(30);
+  const c4 = 60;
+  const cs4 = 61;
+  const c4Idx = c4 - MIDI_MIN;
+  const cs4Idx = cs4 - MIDI_MIN;
+
+  // Hovering 3 mm above C4 (white key) near front apron: shadows C4, not distant keys or C#4.
+  tips[0] = keyX(c4);
+  tips[1] = keyTopY(c4) + FINGER_SHADOW_CONFIG.tipPadU + 3 / 23.5;
+  tips[2] = KEY_FRONT_Z - 0.5;
+  const ret = accumulateFingertipShadows(tips, 1, out);
+  assert.equal(ret, out, 'must reuse caller-owned Float32Array');
+  assert.ok(out[c4Idx] > 0.5 && out[c4Idx] < 1, `expected moderate shadow on C4, got ${out[c4Idx]}`);
+  assert.equal(out[cs4Idx], 0, 'fingertip over front white apron must not shadow black key behind it');
+  assert.equal(out[0], 0, 'distant A0 stays unshaded');
+
+  // Hovering directly over C#4 black key at BLACK_STRIKE_Z shadows C#4.
+  tips[0] = keyX(cs4);
+  tips[1] = keyTopY(cs4) + FINGER_SHADOW_CONFIG.tipPadU + 2 / 23.5;
+  tips[2] = BLACK_STRIKE_Z;
+  accumulateFingertipShadows(tips, 1, out);
+  assert.ok(out[cs4Idx] > 0.5, `expected shadow on C#4 black key, got ${out[cs4Idx]}`);
+
+  // Zero tips clears previous frame shadows cleanly.
+  accumulateFingertipShadows(tips, 0, out);
+  assert.equal(out[cs4Idx], 0);
+});
+
+test('Phase 4: src/piano.js and src/main.js wire overhead fingertip contact shading', async () => {
+  const fs = await import('node:fs');
+  const pianoSrc = fs.readFileSync(new URL('../src/piano.js', import.meta.url), 'utf8');
+  const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.match(pianoSrc, /setFingertipPositions\s*\(/, 'Piano must expose setFingertipPositions');
+  assert.match(pianoSrc, /accumulateFingertipShadows\s*\(/, 'Piano must call accumulateFingertipShadows');
+  assert.match(mainSrc, /fillTipPositions\s*\(/, 'main.js must read fingertip positions each frame');
+  assert.match(mainSrc, /setFingertipPositions\s*\(/, 'main.js must feed fingertip positions into piano');
 });
