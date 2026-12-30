@@ -197,14 +197,14 @@ test('video bypasses all ground, restores Off lighting and safely recovers from 
   backdrop.dispose();
 });
 
-const SCENES = ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+const SCENES = ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'nebula', 'stage'];
 
-test('the backdrop cycle runs off, clouds, ocean, beach, lake, forest, stars, dunes, impasto, blackhole, stage and back to off', () => {
-  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage']);
+test('the backdrop cycle runs off, clouds, ocean, beach, lake, forest, stars, dunes, impasto, blackhole, nebula, stage and back to off', () => {
+  assert.deepEqual(BACKDROP_ORDER, ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'nebula', 'stage']);
   let id = 'off';
   const walk = [];
   for (let i = 0; i < BACKDROP_ORDER.length; i++) { id = nextBackdrop(id); walk.push(id); }
-  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage', 'off']);
+  assert.deepEqual(walk, ['clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'nebula', 'stage', 'off']);
 });
 
 test('every scene carries the colours the stage takes on', () => {
@@ -378,6 +378,46 @@ test('3D world budgets sit under MAX_BUDGET and reject over-budget or unknown wo
   assert.equal(fitsBudget('unknown', { objects: 1, triangles: 2, particles: 0 }), false);
   assert.equal(fitsBudget('clouds', { objects: -1, triangles: 0, particles: 0 }), false);
   assert.equal(Object.keys(WORLD_BUDGETS).length, BACKDROP_ORDER.length);
+});
+
+test('a world that opts out of boot precompile is only warmed on demand, never at load', async () => {
+  assert.equal(worldFor('nebula').prewarm, false, 'nebula defers its boot compile');
+  assert.equal(worldFor('stage').prewarm, true, 'other worlds still precompile at boot');
+
+  const renderer = {
+    toneMappingExposure: 1,
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    compileAsync: async () => {},
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+  };
+  const backdrop = new Backdrop(null, new ThreeScene(), null, null, { visible: true }, null);
+  backdrop.renderer = renderer;
+  const mounted = [];
+  const mount = backdrop._mountWorld.bind(backdrop);
+  backdrop._mountWorld = (id) => { mounted.push(id); return mount(id); };
+
+  await backdrop.compile();
+  assert.equal(backdrop.programs().compiled, true);
+  assert.ok(mounted.length > 0, 'compile() still mounts the other worlds');
+  assert.ok(!mounted.includes('nebula'), 'compile() skips the deferred world');
+
+  // Nothing warms in the background: wait past any old idle/timer window.
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.ok(!mounted.includes('nebula'), 'no deferred warm fires after load');
+
+  mounted.length = 0;
+  await backdrop.prewarm('nebula');
+  assert.deepEqual(mounted, ['nebula'], 'prewarm() mounts the deferred world once');
+  assert.ok(!backdrop.live().includes('nebula'), 'the warmed instance is unmounted again');
+
+  mounted.length = 0;
+  await backdrop.prewarm('nebula');
+  assert.deepEqual(mounted, [], 'prewarm() is a no-op once the world is warmed');
+  backdrop.dispose();
 });
 
 test('backdrop.js is a world orchestrator using node materials, uThemeMix, async compile(), and renderer-agnostic programs()', () => {

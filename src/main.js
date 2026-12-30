@@ -524,6 +524,11 @@ function syncBackdropUI() {
 }
 document.querySelectorAll('[data-backdrop]').forEach((b) => {
   b.addEventListener('click', () => setBackdrop(b.dataset.backdrop));
+  // Hover or keyboard focus warms a deferred world (Nebula) so the click is
+  // instant; the world is never compiled at page load.
+  const warm = () => scene.backdrop.prewarm(b.dataset.backdrop);
+  b.addEventListener('pointerenter', warm);
+  b.addEventListener('focus', warm);
 });
 function syncVideoUI() {
   const video = scene.backdrop.video;

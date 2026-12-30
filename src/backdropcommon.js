@@ -399,6 +399,7 @@ export function createCompositeMaterial(uniforms = null, { current = null, previ
   const uThemeMix = uniforms && uniforms.uThemeMix && uniforms.uThemeMix.isNode
     ? uniforms.uThemeMix
     : uniform(1, 'float').setName('uThemeMix');
+  const uTemporalMix = uniform(0, 'float').setName('uTemporalMix');
   const uExposure = uniforms && uniforms.uExposure && uniforms.uExposure.isNode
     ? uniforms.uExposure
     : uniform(1.06, 'float').setName('uExposure');
@@ -430,11 +431,12 @@ export function createCompositeMaterial(uniforms = null, { current = null, previ
     // pass runs ACESFilmicToneMapping + sRGB over the whole frameBufferTarget
     // (ignoring material.toneMapped = false), so pre-invert that transfer here
     // so the final canvas matches the plate target's display colour 1:1.
-    const displayRgb = mix(prevRgb, curRgb, uThemeMix);
+    const effectiveMix = uThemeMix.sub(uTemporalMix.mul(smoothstep(0.99, 1.0, uThemeMix)));
+    const displayRgb = mix(prevRgb, curRgb, effectiveMix);
     const linearRgb = invToneFit(fromSRGB(displayRgb), uExposure);
     return vec4(linearRgb, mix(prev.a, cur.a, uThemeMix));
   })();
-  material.userData.uniforms = { uCur, uPrev, uThemeMix };
+  material.userData.uniforms = { uCur, uPrev, uThemeMix, uTemporalMix };
   return material;
 }
 

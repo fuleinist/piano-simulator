@@ -300,6 +300,28 @@ export const BACKDROPS = {
     shadow: 0,
     sun: [14, 20, -42],
   },
+  nebula: {
+    label: 'Nebula',
+    // Bipolar cosmic nebula: deep cosmic obsidian keeps falling note bars
+    // legible while warm copper ionization light and cool teal-violet rim light
+    // sculpt the ebony grand lacquer.
+    fog: 0x050712,
+    key: { color: 0xffc896, intensity: 2.35, pos: [16, 22, -40] },
+    hemi: { sky: 0x4c6e99, ground: 0x090814, intensity: 0.64 },
+    rim: { color: 0x7c8eff, intensity: 1.32, pos: [-22, 18, 26] },
+    warm: { color: 0xffb478, intensity: 60 },
+    treble: { color: 0xffbe88, intensity: 32, pos: [22, 28, 4] },
+    environmentIntensity: 0.54,
+    background: {
+      top: 0x02040a,
+      mid: 0x070c1b,
+      bottom: 0x050712,
+      stars: true,
+      glow: { x: 0.50, y: 0.74, rx: 0.38, ry: 0.18, color: 0xe88a56, strength: 0.34, disc: 0 },
+    },
+    shadow: 0,
+    sun: [16, 22, -40],
+  },
   stage: {
     label: 'Stage',
     // Concert void: near-black reflective stage floor rising into a mid-grey
@@ -324,7 +346,7 @@ export const BACKDROPS = {
   },
 };
 
-export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'stage'];
+export const BACKDROP_ORDER = ['off', 'clouds', 'ocean', 'beach', 'lake', 'forest', 'stars', 'dunes', 'impasto', 'blackhole', 'nebula', 'stage'];
 
 /** The next backdrop in the cycle, so one key or button walks through them. */
 export function nextBackdrop(id) {
@@ -339,7 +361,7 @@ export function nextBackdrop(id) {
  * between two backdrop draws (1 draws every frame).
  */
 export const TIERS = [
-  { octaves: 5, march: 8, scale: 0.75, cadence: 1 },
+  { octaves: 5, march: 8, scale: 1.0, cadence: 1 },
   { octaves: 4, march: 4, scale: 0.6, cadence: 2 },
   { octaves: 3, march: 0, scale: 0.5, cadence: 2 },
 ];
@@ -381,7 +403,7 @@ export function nextTier(tier, { meanMs, slowFor = 0, fastFor = 0 }, floor = 0) 
  * The pixel size of the offscreen target: the drawing buffer at the tier's
  * scale, never below one pixel, and never above `cap` on either side.
  */
-export function targetSize(width, height, scale, cap = 2048) {
+export function targetSize(width, height, scale, cap = 3072) {
   const w = Math.max(1, Math.min(cap, Math.round(width * scale)));
   const h = Math.max(1, Math.min(cap, Math.round(height * scale)));
   return [w, h];
@@ -501,6 +523,14 @@ export const WORLD_BUDGETS = Object.freeze({
     /** No particle systems. */
     particles: 0,
   }),
+  nebula: Object.freeze({
+    /** Fullscreen ray-marched TSL volumetric nebula quad (backed by WebGPU 3D textures or analytical fallback). */
+    objects: 1,
+    /** Two triangles forming the fullscreen volumetric nebula quad. */
+    triangles: 2,
+    /** No particle systems. */
+    particles: 0,
+  }),
   stage: Object.freeze({
     /** 3D concert stage: dark sky dome, reflective floor, truss, lamps, lenses, volume beams, and floor haze. */
     objects: 25,
@@ -576,7 +606,7 @@ export function environmentProbeSpec(id) {
 
   // Darker nocturnal / cosmic worlds use slightly lower ambient panel fill so
   // rim and key reflection strips stay crisp against deep lacquer.
-  const isNocturnal = resolvedId === 'stars' || resolvedId === 'blackhole' || resolvedId === 'impasto';
+  const isNocturnal = resolvedId === 'stars' || resolvedId === 'blackhole' || resolvedId === 'nebula' || resolvedId === 'impasto';
 
   return Object.freeze({
     id: resolvedId,
