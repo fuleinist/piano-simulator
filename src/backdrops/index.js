@@ -11,6 +11,7 @@ import { StarsWorld } from './stars.js';
 import { DunesWorld } from './dunes.js';
 import { ImpastoWorld } from './impasto.js';
 import { BlackholeWorld } from './blackhole.js';
+import { NebulaWorld } from './nebula.js';
 import { StageWorld } from './stage.js';
 
 // Ordered id -> WorldClass registry matching BACKDROP_ORDER.
@@ -26,6 +27,7 @@ const WORLD_MAP = {
   dunes: DunesWorld,
   impasto: ImpastoWorld,
   blackhole: BlackholeWorld,
+  nebula: NebulaWorld,
   stage: StageWorld,
 };
 
@@ -59,5 +61,6 @@ export {
   DunesWorld,
   ImpastoWorld,
   BlackholeWorld,
+  NebulaWorld,
   StageWorld,
 };

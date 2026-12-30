@@ -190,6 +190,7 @@ const BACKDROP_ROOM_MAP = Object.freeze({
   clouds: 'cathedral',
   dunes: 'cathedral',
   blackhole: 'cathedral',
+  nebula: 'cathedral',
 });
 
 function clamp(value, lo, hi) {
