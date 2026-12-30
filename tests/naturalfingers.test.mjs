@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import MidiPkg from '@tonejs/midi';
 const { Midi } = MidiPkg;
 
-import { phalanxStrikeWeights } from '../src/motion.js';
+import { phalanxStrikeWeights, fingerTouchProfile } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import { SYMPATHETIC_MIN_CLEARANCE } from '../src/handpolicy.js';
 import { CHAINS, REST_CURLS, fingerTip, fingerTipInto } from '../src/handrig.js';
@@ -237,4 +237,39 @@ test('Phase 2: RiggedHand C-major scale run triggers thumb-under prep arch and l
   rh.bones[thumbTip].getWorldPosition(tipWorld);
   assert.ok(Math.abs(tipWorld.x - keyX(65)) < 0.25,
     `thumb lands accurately on F4 after crossing (|dx|=${Math.abs(tipWorld.x - keyX(65)).toFixed(3)})`);
+});
+
+test('Phase 3: phalanxStrikeWeights applies articulation touch profiles and still rebounds on 75 ms repeats', () => {
+  const w = new Float32Array(3);
+  const metaLegato = { preLift: 0, baseWeight: 0 };
+  const metaForte = { preLift: 0, baseWeight: 0 };
+  const legatoProfile = fingerTouchProfile(0.28, 0.65, 0.55);
+  const forteProfile = fingerTouchProfile(0.95, 0.40, 0.55);
+  const staccatoProfile = fingerTouchProfile(0.65, 0.05, 0.25);
+
+  // Sample mid-prelift window (~40 ms before onset): soft legato pre-lift is visibly lower than forte.
+  phalanxStrikeWeights(1.0, 1.65, 1.55, 1.0 - 0.042, false, w, metaLegato, legatoProfile);
+  phalanxStrikeWeights(1.0, 1.40, 1.55, 1.0 - 0.042, false, w, metaForte, forteProfile);
+  assert.ok(metaLegato.preLift > 0 && metaForte.preLift > metaLegato.preLift * 1.5,
+    `soft legato preLift (${metaLegato.preLift.toFixed(3)}) < forte preLift (${metaForte.preLift.toFixed(3)})`);
+
+  // Staccato releases faster than soft legato after holdEnd.
+  const wStac = new Float32Array(3);
+  const wLeg = new Float32Array(3);
+  phalanxStrikeWeights(1.0, 1.15, Infinity, 1.158, false, wStac, metaForte, staccatoProfile);
+  phalanxStrikeWeights(1.0, 1.15, Infinity, 1.158, false, wLeg, metaLegato, legatoProfile);
+  assert.ok(wStac[1] < wLeg[1],
+    `staccato releases faster than soft legato (wStac=${wStac[1].toFixed(3)} < wLeg=${wLeg[1].toFixed(3)})`);
+
+  // Rapid 75 ms repeat with legato/staccato profiles still rebounds cleanly to 0.
+  for (const prof of [legatoProfile, staccatoProfile, forteProfile]) {
+    let minSum = Infinity;
+    for (let i = 1; i < 20; i++) {
+      const t = 1.0 + (0.075 * i) / 20;
+      phalanxStrikeWeights(1.0, 1.12, 1.075, t, false, w, metaForte, prof);
+      const s = w[0] + w[1] + w[2];
+      if (s < minSum) minSum = s;
+    }
+    assert.equal(minSum, 0, `rapid 75 ms repeat rebounds to 0 under profile (minSum=${minSum})`);
+  }
 });

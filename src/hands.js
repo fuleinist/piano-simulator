@@ -37,7 +37,9 @@ import {
   sympatheticFingerCoupling, clampSympatheticByClearance,
   ANTICIPATION_SPREAD_GAIN, ANTICIPATION_MAX_ABD_DELTA,
   CROSSING_WRIST_ARCH_Y, CROSSING_PRONATION_RAD, CROSSING_THUMB_TUCK_RAD,
+  HOLD_BREATH_MIN_DURATION_S,
   fingerAnticipationWeight, crossingPrepEnvelope, detectScaleCrossing,
+  fingerTouchProfile, wristHoldFollowThrough, idleFingerHoldRelaxation,
 } from './handpolicy.js';
 import { DEFAULT_MODEL_OPACITY, clampOpacity, formatOpacityPercent } from './pianopolicy.js';
 
@@ -506,6 +508,19 @@ export class RiggedHand {
     this._crossingArchY = 0;
     this._crossingPronation = 0;
     this._crossingThumbTuck = 0;
+    // Phase 3 articulation & hold drop-roll breathing scratch buffers (zero hot-path allocations).
+    this._touchProfile = { preLiftScale: 1, archBias: 0, releaseScale: 1, wristDropDip: 0 };
+    this._fingerArchBias = new Float32Array(5);
+    this._holdBreathBuf = [0, 0];
+    this._holdBreathY = 0;
+    this._holdBreathPitch = 0;
+    this._holdIdleRelax = 0;
+    this._forteDropY = 0;
+    this._staccatoReboundY = 0;
+    this._holdBasePitchQuat = new THREE.Quaternion();
+    this._holdBaseQuat = new THREE.Quaternion();
+    this._holdAnchorTipBuf = new Float32Array(3);
+    this._holdAnchorVec = new THREE.Vector3();
     this.roll = 0;
     this._rollPos = 0;
     this._rollVel = 0;
@@ -844,6 +859,23 @@ export class RiggedHand {
         5: nextSpread[5],
       };
       cur.crossingPrep = next ? detectScaleCrossing(cur, next, isRight ? 'R' : 'L') : null;
+      // Phase 3: precompute chord velocity, unobstructed hold duration, and touch profile.
+      let maxVel = 0;
+      for (const f of [1, 2, 3, 4, 5]) {
+        const n = cur.fingers[f];
+        if (n && Number.isFinite(n.velocity) && n.velocity > maxVel) maxVel = n.velocity;
+      }
+      cur.chordVelocity = maxVel > 0 ? maxVel : 0.7;
+      const nextDeparture = next
+        ? next.time - travelLead(next.wrist.distanceTo(cur.wrist), next.time - cur.time)
+        : cur.end;
+      const holdStop = Math.min(cur.end, nextDeparture);
+      cur.holdDuration = Math.max(0, holdStop - cur.time);
+      cur.chordTouchProfile = fingerTouchProfile(
+        cur.chordVelocity,
+        Math.max(0, cur.end - cur.time),
+        next ? (next.time - cur.time) : Infinity,
+      );
       for (const f of [1, 2, 3, 4, 5]) {
         if (cur.fingers[f]) {
           nextOnset[f] = cur.fingers[f].time;
@@ -919,6 +951,12 @@ export class RiggedHand {
     this._crossingArchY = 0;
     this._crossingPronation = 0;
     this._crossingThumbTuck = 0;
+    this._holdBreathY = 0;
+    this._holdBreathPitch = 0;
+    this._holdIdleRelax = 0;
+    this._forteDropY = 0;
+    this._staccatoReboundY = 0;
+    this._fingerArchBias.fill(0);
     this._preparePose(tr, 0, t);
     this._pose(tr, t, 0);
     this._place();
@@ -968,7 +1006,54 @@ export class RiggedHand {
       this._crossingPronation = 0;
       this._crossingThumbTuck = 0;
     }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + this._idleHoverY + this._crossingArchY;
+    // Phase 3: hold "drop-and-float" breathing for sustained chords (> 0.25 s),
+    // brief forte post-impact absorption, and crisp staccato rebound.
+    if (tr.s >= 1 && t > c.time) {
+      const holdElapsed = t - c.time;
+      if (c.holdDuration > HOLD_BREATH_MIN_DURATION_S && holdElapsed < c.holdDuration) {
+        wristHoldFollowThrough(holdElapsed, c.holdDuration, c.chordVelocity, this._holdBreathBuf);
+        this._holdBreathY = this._holdBreathBuf[0];
+        this._holdBreathPitch = this._holdBreathBuf[1];
+        this._holdIdleRelax = idleFingerHoldRelaxation(holdElapsed, c.holdDuration);
+      } else {
+        this._holdBreathY = 0;
+        this._holdBreathPitch = 0;
+        this._holdIdleRelax = 0;
+      }
+      const tp = c.chordTouchProfile;
+      const chordDur = Math.max(0, c.end - c.time);
+      if (tp && tp.wristDropDip > 0 && c.holdDuration <= HOLD_BREATH_MIN_DURATION_S) {
+        const dropDur = Math.min(0.14, Math.max(0.05, chordDur));
+        if (holdElapsed < dropDur) {
+          this._forteDropY = tp.wristDropDip * Math.sin(Math.PI * (holdElapsed / dropDur));
+        } else {
+          this._forteDropY = 0;
+        }
+      } else {
+        this._forteDropY = 0;
+      }
+      if (chordDur > 0 && chordDur < 0.08 && t >= c.end) {
+        const rebElapsed = t - c.end;
+        const rebDur = 0.06;
+        this._staccatoReboundY = rebElapsed < rebDur
+          ? 0.07 * Math.sin(Math.PI * (rebElapsed / rebDur))
+          : 0;
+      } else {
+        this._staccatoReboundY = 0;
+      }
+    } else {
+      this._holdBreathY = 0;
+      this._holdBreathPitch = 0;
+      this._holdIdleRelax = 0;
+      this._forteDropY = 0;
+      this._staccatoReboundY = 0;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead)
+      + this._idleHoverY
+      + this._crossingArchY
+      + this._holdBreathY
+      - this._forteDropY
+      + this._staccatoReboundY;
     this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
 
@@ -1052,10 +1137,17 @@ export class RiggedHand {
       if (note) {
         const noteEnd = noteEndForFade(note);
         const nextTime = c.nextFingerTime ? c.nextFingerTime[finger] : Infinity;
-        phalanxStrikeWeights(note.time, noteEnd, nextTime, t, sustainingPrevRaw, pw, this._phalanxMeta);
+        const noteDur = Math.max(0, noteEnd - note.time);
+        const nextGap = Number.isFinite(nextTime) && nextTime > note.time ? nextTime - note.time : Infinity;
+        fingerTouchProfile(note.velocity, noteDur, nextGap, this._touchProfile);
+        this._fingerArchBias[fIdx] = this._touchProfile.archBias;
+        phalanxStrikeWeights(
+          note.time, noteEnd, nextTime, t, sustainingPrevRaw, pw, this._phalanxMeta, this._touchProfile,
+        );
         preLift = this._phalanxMeta.preLift;
         baseWeight = this._phalanxMeta.baseWeight;
       } else {
+        this._fingerArchBias[fIdx] = 0;
         pw[0] = 0;
         pw[1] = 0;
         pw[2] = 0;
@@ -1094,10 +1186,20 @@ export class RiggedHand {
         const preLift = this._fingerPreLifts[fIdx];
         const pw = this._phalanxW[fIdx];
         const strikeDelta = STRIKE_CURL[finger];
+        const archBias = this._fingerArchBias[fIdx];
         for (let i = 0; i < curCurls.length; i++) {
           const baseStrikeVal = solved ? solved[i] : (rest[i] + strikeDelta[i]);
           const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
-          const strikeVal = rest[i] + (baseStrikeVal - rest[i]) * scale;
+          // Phase 3: balanced per-joint arch shaping (MCP vs PIP) preserves tip landing.
+          let archOffset = 0;
+          if (archBias !== 0) {
+            if (curCurls.length === 2) {
+              archOffset = i === 0 ? archBias * 0.35 : -archBias * 0.35;
+            } else {
+              archOffset = i === 0 ? archBias * 0.45 : i === 1 ? -archBias * 0.55 : archBias * 0.10;
+            }
+          }
+          const strikeVal = rest[i] + (baseStrikeVal - rest[i]) * scale + archOffset;
           const liftedRest = rest[i] + (liftOff[i] || 0) * preLift;
           const tgt = liftedRest + (strikeVal - liftedRest) * pw[pIdx];
           curCurls[i] += (tgt - curCurls[i]) * rate;
@@ -1111,7 +1213,8 @@ export class RiggedHand {
           curCurls[i] += (target[i] - curCurls[i]) * rate;
         }
       } else {
-        let symp = this._anchorWeight[finger] > 0 ? 0 : this._sympOut[fIdx];
+        const idleRelax = this._anchorWeight[finger] > 0 ? 0 : this._holdIdleRelax;
+        let symp = this._anchorWeight[finger] > 0 ? 0 : (this._sympOut[fIdx] + idleRelax);
         const prevSymp = this._sympApplied[fIdx];
         // Undo any previous sympathetic offset on a scratch copy so clearance is
         // evaluated against the exact base pose this frame would reach without coupling.
@@ -1250,10 +1353,17 @@ export class RiggedHand {
 
     const pitchFrom = tr.from.wristPitch || 0;
     const pitchTo = tr.to.wristPitch || 0;
-    this.wristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
+    const baseWristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
+    this.wristPitch = baseWristPitch + this._holdBreathPitch;
 
     this.rollQuat.setFromAxisAngle(FORWARD_AXIS, ((this.roll || 0) + this._crossingPronation) * this.rig.rollSign);
     this._yawQuat.setFromAxisAngle(UP_AXIS, this.wristYaw || 0);
+    this._holdBasePitchQuat.setFromAxisAngle(RIGHT_AXIS, baseWristPitch);
+    this._holdBaseQuat
+      .copy(this._yawQuat)
+      .multiply(this._holdBasePitchQuat)
+      .multiply(this.rollQuat)
+      .multiply(this.tilt);
     this._pitchQuat.setFromAxisAngle(RIGHT_AXIS, this.wristPitch || 0);
     this._extraQuat
       .copy(this._yawQuat)
@@ -1350,6 +1460,37 @@ export class RiggedHand {
         }
       } else {
         this._lastPinnedCurls[finger] = null;
+      }
+
+      // Phase 3: keep currently held struck fingertips strictly locked on the key
+      // surface while the wrist performs hold drop-roll breathing or forte absorption.
+      const holdDy = this._holdBreathY - this._forteDropY;
+      if (
+        weight <= 0
+        && (Math.abs(holdDy) > 1e-5 || Math.abs(this._holdBreathPitch) > 1e-5)
+        && this._fingerMode[finger - 1] === 1
+      ) {
+        const heldNote = tr.to.fingers[finger];
+        if (heldNote && t >= heldNote.time && t <= noteEndForFade(heldNote) - 0.012) {
+          const tipLocal = fingerTipInto(this.rig, finger, curls, abduction, 0, this._holdAnchorTipBuf);
+          this._holdAnchorVec
+            .set(tipLocal[0], tipLocal[1], tipLocal[2])
+            .applyQuaternion(this._holdBaseQuat);
+          const anchorX = this.pos.x + this._holdAnchorVec.x;
+          const anchorY = (this.pos.y - holdDy) + this._holdAnchorVec.y;
+          const anchorZ = this.pos.z + this._holdAnchorVec.z;
+          this._anchorRel
+            .set(anchorX - this.pos.x, anchorY - this.pos.y, anchorZ - this.pos.z)
+            .applyQuaternion(this._invExtraQuat);
+          this._anchorTarget[0] = this._anchorRel.x;
+          this._anchorTarget[1] = this._anchorRel.y;
+          this._anchorTarget[2] = this._anchorRel.z;
+          const solved = solveFingerAnchor(this.rig, finger, curls, abduction, this._anchorTarget);
+          if (anchorReachWeight(solved.error) > 0) {
+            curls = solved.curls;
+            abduction = solved.abduction;
+          }
+        }
       }
 
       this.abduction[finger] = abduction;
