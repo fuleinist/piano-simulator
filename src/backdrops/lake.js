@@ -13,10 +13,10 @@ import {
 } from 'three/webgpu';
 import {
   Break, Fn, If, Loop, abs, asin, atan, cameraPosition, clamp, cos, dot, exp,
-  float, floor, fract, fwidth, length, max, min, mix, negate, normalWorld,
-  normalize, positionLocal, positionView, positionWorld, pow, reflect, round,
-  screenCoordinate, screenUV, select, sin, smoothstep, sqrt, texture, uniform,
-  uv, varying, vec2, vec3, vec4,
+  float, floor, fract, length, max, min, mix, negate, normalWorld, normalize,
+  positionLocal, positionView, positionWorld, pow, reflect, round,
+  screenCoordinate, screenUV, sin, smoothstep, sqrt, texture, uniform, uv,
+  varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
@@ -41,20 +41,20 @@ import {
 // (+X across the keyboard, +Y toward the horizon = world -Z, +Z up = world +Y).
 //
 // Phase 1 architecture:
-//   - One-shot baked volumetric cloud panorama (equirectangular 2π × π/2) with
-//     Beer-Lambert extinction, 3-tap sun-marching, and forward-scattering rim,
+//   - One-shot baked volumetric cloud panorama (equirectangular 2π × π/2) baked
+//     directly against UYUNI_PALETTE.sunDir (immune to hover-prewarm sun drift),
 //     cached per renderer/tier (with seamless analytic TSL fallback).
 //   - One-shot baked 2D procedural detail texture (8-octave periodic fbm, ridged
 //     fbm, fine salt grain, and 3×3 periodic Voronoi edge distance).
 //   - Per-frame 10-wave directional capillary ripple slope map (tileable RG).
 //   - Per-frame right-handed planar mirror reflection pass (`mirrorRT`) at
 //     tier-scaled resolution (1/2, 1/3, 1/4) reflecting the 3D Tunupa volcano,
-//     radial horizon ridges, baked clouds, and sunset sky 1:1.
+//     radial horizon ridges, baked clouds, sunset sky, and the stage piano 1:1.
 //   - 3D panoramic Uyuni radial ridge mesh with eroded Tunupa volcano cone,
 //     broken summit crater, face-normal fluting, snowline, and dust haze.
-//   - Mirror water surface with 3-tap reflection micro-blur, grazing Fresnel,
-//     gust-modulated ripples, fringe-gated warped hexagonal salt-crust rims with
-//     fwidth anti-aliasing, and anisotropic sunset glitter + selective MRT bloom.
+//   - Clean mirror water surface with 3-layer scrolling wave distortion,
+//     3-tap reflection micro-blur, grazing Fresnel, wave-crest highlights,
+//     and anisotropic sunset glitter + selective MRT bloom.
 
 const SKY_RADIUS = 1200;
 const RENDER_FAR = 1600;
@@ -94,7 +94,7 @@ function createPlaceholderTexture(r, g, b, a, repeat = false) {
 }
 
 // ---------------------------------------------------------------------------
-// Shared TSL procedural noise & Uyuni hex lattice helpers
+// Shared TSL procedural noise helpers
 // ---------------------------------------------------------------------------
 
 /** Deterministic periodic 3D hash matching Uyuni's integer hash feel in float TSL. */
@@ -137,20 +137,6 @@ const uyuniPeriodicNoise3 = Fn(([p, s]) => {
   ],
 });
 
-/** Offset triangular lattice returning distance to the closest raised salt rim. */
-const uyuniHexDist = Fn(([q]) => {
-  const pitch = vec2(1.0, 1.73205);
-  const a = fract(q.div(pitch)).sub(0.5).mul(pitch);
-  const b = fract(q.div(pitch).add(0.5)).sub(0.5).mul(pitch);
-  const useB = dot(b, b).lessThan(dot(a, a));
-  const h = abs(select(useB, b, a));
-  return float(0.5).sub(max(h.x, dot(h, vec2(0.5, 0.866025))));
-}).setLayout({
-  name: 'uyuniHexDist',
-  type: 'float',
-  inputs: [{ name: 'q', type: 'vec2' }],
-});
-
 // ---------------------------------------------------------------------------
 // Offscreen TSL bake shaders (WebGPU + WebGL 2 compatible RenderTarget passes)
 // ---------------------------------------------------------------------------
@@ -159,7 +145,7 @@ const uyuniHexDist = Fn(([q]) => {
  * One-shot bake of Uyuni's 2D detail texture:
  *   R = 8-octave periodic fbm
  *   G = 8-octave ridged fbm
- *   B = high-frequency granular salt noise
+ *   B = high-frequency granular noise
  *   A = 3×3 periodic Voronoi edge distance (`sqrt(next) - sqrt(near)`)
  */
 function createDetailBakeMaterial() {
@@ -236,8 +222,11 @@ const uyuniCloudDensity = Fn(([p]) => {
 /**
  * One-shot equirectangular volumetric cloud panorama bake (`phi ∈ [0, 2π]`,
  * `alt ∈ [0, π/2]`) porting Uyuni's `atmosphere`/`clouds` raymarcher.
+ * Uses `UYUNI_PALETTE.sunDir` directly instead of shared `uniforms.uSunDir`
+ * so hover `warmUp()` always bakes Uyuni's golden-hour sun even while another
+ * backdrop is active.
  */
-function createCloudPanoramaBakeMaterial(uSunDir, stepCount) {
+function createCloudPanoramaBakeMaterial(stepCount) {
   const mat = new MeshBasicNodeMaterial({
     depthWrite: false, depthTest: false, fog: false, toneMapped: false, lights: false,
   });
@@ -246,7 +235,7 @@ function createCloudPanoramaBakeMaterial(uSunDir, stepCount) {
     const phi = pUv.x.mul(6.2831853);
     const alt = pUv.y.mul(1.5707963);
     const v = vec3(sin(phi).mul(cos(alt)), sin(alt), cos(phi).mul(cos(alt)).negate());
-    const sun = normalize(uSunDir);
+    const sun = normalize(vec3(...UYUNI_PALETTE.sunDir));
     const ds = float(0.012 * (128 / stepCount)).div(max(v.y, 0.066));
     const jitter = hash12(pUv.mul(vec2(2048.0, 512.0)));
     const pos = v.mul(float(0.92).div(max(v.y, 0.05)).add(jitter.mul(ds))).toVar();
@@ -290,15 +279,15 @@ function createWaveBakeMaterial(uWaveTime, uWaveSpeed) {
   });
   mat.colorNode = Fn(() => {
     const pUv = uv();
-    const spd = float(0.82).add(uWaveSpeed.mul(0.38));
+    const spd = float(0.88).add(uWaveSpeed.mul(0.44));
     const slope = vec2(0.0).toVar();
     Loop(10, ({ i }) => {
       const k = float(i);
       const ang = k.mul(2.399).add(0.3);
       const amp = float(2.0).add(k.mul(1.9)).add(k.mul(k).mul(0.55));
       const v = round(vec2(cos(ang), sin(ang)).mul(amp));
-      const phase = dot(pUv, v).mul(6.2831853).add(uWaveTime.mul(spd).mul(float(0.9).add(k.mul(0.57))));
-      slope.addAssign(normalize(v).mul(cos(phase)).mul(0.072));
+      const phase = dot(pUv, v).mul(6.2831853).add(uWaveTime.mul(spd).mul(float(0.95).add(k.mul(0.62))));
+      slope.addAssign(normalize(v).mul(cos(phase)).mul(0.078));
     });
     return vec4(slope.add(0.5), 0.0, 1.0);
   })();
@@ -436,7 +425,7 @@ function createUyuniMountainGeometry(cols, rows) {
 }
 
 // ---------------------------------------------------------------------------
-// Uyuni Sky, Sun, Tunupa Mountains & Mirror Salt-Flat Water TSL Shaders
+// Uyuni Sky, Sun, Tunupa Mountains & Dynamic Mirror Lake TSL Shaders
 // ---------------------------------------------------------------------------
 
 /**
@@ -469,7 +458,7 @@ function evalUyuniSkyLinear(dir, ctx, u, isReflection = false, panoramaTexNode =
     proj.x.mul(0.68).add(proj.y.mul(0.30)).sub(drift.y),
   ));
   const analyticAlpha = smoothstep(0.42, 0.74, analyticNoise.mul(0.75).add(streakNoise.mul(0.25)))
-    .mul(smoothstep(0.02, 0.22, h)).mul(smoothstep(0.065, 0.26, r));
+    .mul(smoothstep(0.02, 0.22, h));
   const sunDot = max(dot(dir, sunDir), 0.0);
   const analyticCol = mix(
     vec3(0.11, 0.09, 0.15),
@@ -479,12 +468,14 @@ function evalUyuniSkyLinear(dir, ctx, u, isReflection = false, panoramaTexNode =
   const skyCol = mix(base, analyticCol, analyticAlpha.mul(0.78)).toVar();
 
   // Sample the one-shot baked Uyuni volumetric cloud panorama when ready.
+  // Fade only near the horizon (no radial sun hole) so the cloud field stays
+  // continuous across both sky and mirror reflection.
   if (panoramaTexNode && uPanoramaReady) {
     const drifted = normalize(dir.add(vec3(0.00086, 0.0, 0.00028).mul(u.uTime).mul(h)));
     const panoU = fract(atan(drifted.x, drifted.z.negate()).mul(0.15915494));
     const panoV = clamp(asin(clamp(drifted.y, 0.0, 1.0)).mul(0.6366198), 0.002, 0.998);
     const pano = texture(panoramaTexNode, vec2(panoU, panoV));
-    const cover = smoothstep(0.04, 0.31, h).mul(smoothstep(0.065, 0.26, r));
+    const cover = smoothstep(0.04, 0.31, h);
     const bakedSky = base.mul(float(1.0).sub(pano.a.mul(cover))).add(pano.rgb.mul(cover));
     skyCol.assign(mix(skyCol, bakedSky, clamp(uPanoramaReady, 0.0, 1.0)));
   }
@@ -565,29 +556,10 @@ function buildUyuniMountains(_ctx, u, detailTexNode = null) {
 }
 
 /**
- * Signed shallows fringe field in plate XY (`0` = glass-calm open mirror under
- * the piano, `> 0` = emergent warped polygonal Salar de Uyuni salt-crust shelf
- * along the foreground & flanks).
+ * Vertex stage: dynamic 3-train directional lake swell (`sin`/`cos` binding
+ * `uTime` + monotonic `uFlowPhase`/`uRipplePhase`) with exact derived normals.
  */
-function evalSaltFringeMask(pXY) {
-  // Foreground salt shelf curving gently in front of the piano & flanks.
-  const curve = sin(pXY.x.mul(0.042)).mul(5.5).add(cos(pXY.x.mul(0.088).add(0.6)).mul(3.2));
-  const fgShelf = smoothstep(-28.0, -56.0, pXY.y.add(curve));
-
-  // Right-flank polygon shore visible in `perform`, `front`, and `side` views.
-  const rightShore = float(1.0).sub(smoothstep(18.0, 56.0, length(pXY.sub(vec2(58.0, 38.0)).div(vec2(1.15, 0.85)))));
-
-  // Subtle left-flank salt spit balancing the frame without cluttering under keys.
-  const leftSpit = float(1.0).sub(smoothstep(16.0, 48.0, length(pXY.sub(vec2(-68.0, 52.0)).div(vec2(1.1, 0.8))))).mul(0.72);
-
-  return clamp(max(fgShelf, max(rightShore, leftSpit)), 0.0, 1.0);
-}
-
-/**
- * Vertex stage: calm Uyuni brine sheet with subtle coherent directional swell
- * (`sin`/`cos` binding `uTime` + monotonic `uFlowPhase`).
- */
-function buildLakeVertex(_ctx, u, vLakeNormal, vCrustMask, vViewDepth, lakeUniforms = null) {
+function buildLakeVertex(_ctx, u, vLakeNormal, vViewDepth, lakeUniforms = null) {
   const pos = positionLocal;
   const t = u.uTime;
   const flowP = lakeUniforms ? lakeUniforms.uFlowPhase : t.mul(LAKE_FLOW_SPEED);
@@ -595,42 +567,50 @@ function buildLakeVertex(_ctx, u, vLakeNormal, vCrustMask, vViewDepth, lakeUnifo
 
   const worldBase = vec3(pos.x, float(PLATE_Y), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
-  const flowAtten = float(1.0).sub(smoothstep(55.0, 340.0, camDist));
-  const fringe = evalSaltFringeMask(pos.xy);
-  const openWater = float(1.0).sub(fringe);
+  const flowAtten = float(1.0).sub(smoothstep(95.0, 420.0, camDist));
 
-  const k1x = 0.068 * LAKE_FLOW_DIR.x;
-  const k1y = 0.068 * LAKE_FLOW_DIR.y;
-  const k2x = 0.118 * 0.94;
-  const k2y = 0.118 * 0.34;
+  const k1x = 0.072 * LAKE_FLOW_DIR.x;
+  const k1y = 0.072 * LAKE_FLOW_DIR.y;
+  const k2x = 0.124 * 0.94;
+  const k2y = -0.124 * 0.34;
+  const k3x = -0.092 * 0.45;
+  const k3y = 0.092 * 0.89;
 
-  const pA = pos.x.mul(k1x).add(pos.y.mul(k1y)).sub(flowP).sub(t.mul(0.01));
-  const pB = pos.x.mul(k2x).add(pos.y.mul(k2y)).sub(rippleP.mul(0.85)).add(1.3);
+  const pA = pos.x.mul(k1x).add(pos.y.mul(k1y)).sub(flowP.mul(1.85)).sub(t.mul(0.28));
+  const pB = pos.x.mul(k2x).add(pos.y.mul(k2y)).sub(rippleP.mul(1.55)).add(1.3);
+  const pC = pos.x.mul(k3x).add(pos.y.mul(k3y)).sub(flowP.mul(1.20)).add(2.7);
 
-  // Micro-amplitude mirror swell (keeps planar reflection ultra-crisp).
-  const waterH = sin(pA).mul(0.022).add(cos(pB).mul(0.012)).mul(flowAtten).mul(openWater);
-  const dDx = cos(pA).mul(0.022 * k1x).sub(sin(pB).mul(0.012 * k2x)).mul(flowAtten).mul(openWater);
-  const dDy = cos(pA).mul(0.022 * k1y).sub(sin(pB).mul(0.012 * k2y)).mul(flowAtten).mul(openWater);
+  const waterH = sin(pA).mul(0.16)
+    .add(cos(pB).mul(0.10))
+    .add(sin(pC).mul(0.065))
+    .mul(flowAtten);
+
+  const dDx = cos(pA).mul(0.16 * k1x)
+    .sub(sin(pB).mul(0.10 * k2x))
+    .add(cos(pC).mul(0.065 * k3x))
+    .mul(flowAtten);
+  const dDy = cos(pA).mul(0.16 * k1y)
+    .sub(sin(pB).mul(0.10 * k2y))
+    .add(cos(pC).mul(0.065 * k3y))
+    .mul(flowAtten);
   const normalW = normalize(vec3(dDx.negate(), 1.0, dDy));
 
   if (vLakeNormal) vLakeNormal.assign(normalW);
-  if (vCrustMask) vCrustMask.assign(fringe);
   if (vViewDepth) vViewDepth.assign(camDist);
 
   return vec3(pos.x, pos.y, pos.z.add(waterH));
 }
 
 /**
- * Fragment stage: Uyuni `waterFS` in TSL — planar mirror reflection with 3-tap
- * micro-blur, 10-wave capillary ripple distortion modulated by wind gusts,
- * grazing Fresnel, fringe-gated warped hexagonal salt-crust rims (`hex(q)`)
- * with `fwidth` anti-aliasing, and anisotropic sunset glitter/sparkle.
+ * Fragment stage: clean dynamic mirror lake — planar reflection (sky, clouds,
+ * Tunupa mountains, and stage piano) perturbed by 3 scrolling wave layers so
+ * reflections visibly undulate across tens of pixels, with 3-tap micro-blur,
+ * grazing Fresnel, sun-catching wave-crest highlights, and sunset glitter.
  */
 function buildLakeFragment(
   ctx,
   u,
   vLakeNormal = vec3(0, 1, 0),
-  _vCrustMask = float(0.0),
   vViewDepth = float(50.0),
   panoramaTexNode = null,
   uPanoramaReady = null,
@@ -642,9 +622,9 @@ function buildLakeFragment(
   const fogDepth = negate(positionView.z);
   const viewDist = max(vViewDepth, fogDepth);
   const worldP = positionWorld;
-  const pXY = vec2(worldP.x, worldP.z.negate());
-  const pM = worldP.xz.mul(0.28); // stage units -> Uyuni salt/ripple metre scale
+  const pM = worldP.xz.mul(0.28); // stage units -> Uyuni ripple metre scale
   const t = u.uTime;
+  const flowP = lakeUniforms ? lakeUniforms.uFlowPhase : t.mul(LAKE_FLOW_SPEED);
   const rippleP = lakeUniforms ? lakeUniforms.uRipplePhase : t.mul(LAKE_RIPPLE_SPEED);
   const breezeAmp = lakeUniforms ? lakeUniforms.uBreezeStrength : float(0.55);
   const mirrorReady = lakeUniforms ? lakeUniforms.uMirrorReady : float(0.0);
@@ -652,38 +632,55 @@ function buildLakeFragment(
   const detailReady = lakeUniforms ? lakeUniforms.uDetailReady : float(0.0);
 
   const V = normalize(worldP.sub(cameraPosition));
-  const fringe = evalSaltFringeMask(pXY);
-  const openWater = float(1.0).sub(fringe);
 
-  // Wind gust envelope + animated 10-wave capillary slopes (with analytic fallback).
+  // Wind gust envelope + 3 scrolling directional wave layers (with analytic fallback).
   const windSample = detailTexNode
-    ? texture(detailTexNode, pM.mul(0.014).add(vec2(t.mul(0.003), 0.0))).r
+    ? texture(detailTexNode, pM.mul(0.014).add(vec2(t.mul(0.018), t.mul(0.009)))).r
     : float(0.55);
-  const wind = mix(float(0.52).add(sin(pM.x.mul(0.12).add(t.mul(0.08))).mul(0.18)), windSample, detailReady);
-  const gust = smoothstep(0.46, 0.74, wind).mul(clamp(breezeAmp, 0.25, 1.35));
+  const wind = mix(float(0.52).add(sin(pM.x.mul(0.12).add(t.mul(0.32))).mul(0.22)), windSample, detailReady);
+  const gust = smoothstep(0.32, 0.76, wind).mul(clamp(breezeAmp, 0.35, 1.35));
 
-  const analyticSlope = vec2(
-    cos(pM.x.mul(0.62).add(pM.y.mul(0.44)).sub(rippleP)).mul(0.18),
-    sin(pM.x.mul(0.48).sub(pM.y.mul(0.71)).sub(rippleP.mul(1.22))).mul(0.18),
+  const analyticL1 = vec2(
+    cos(pM.x.mul(0.46).add(pM.y.mul(0.34)).sub(flowP.mul(2.1)).sub(t.mul(0.45))).mul(0.36),
+    sin(pM.x.mul(0.38).sub(pM.y.mul(0.52)).sub(flowP.mul(1.75)).sub(t.mul(0.35))).mul(0.36),
   );
-  const slope = waveTexNode
-    ? mix(analyticSlope, texture(waveTexNode, pM.mul(vec2(0.091, 0.19))).rg.sub(0.5), detailReady)
-    : analyticSlope;
-  const fine = waveTexNode
-    ? mix(analyticSlope.mul(0.6), texture(waveTexNode, pM.mul(0.49)).rg.sub(0.5), detailReady)
-    : analyticSlope.mul(0.6);
+  const analyticL2 = vec2(
+    sin(pM.x.mul(0.84).sub(pM.y.mul(0.62)).add(rippleP.mul(2.4)).add(t.mul(0.65))).mul(0.28),
+    cos(pM.x.mul(0.68).add(pM.y.mul(0.88)).sub(rippleP.mul(2.1)).sub(t.mul(0.55))).mul(0.28),
+  );
+  const analyticL3 = vec2(
+    cos(pM.x.mul(1.55).add(pM.y.mul(1.18)).sub(rippleP.mul(3.1)).sub(t.mul(0.85))).mul(0.18),
+    sin(pM.x.mul(1.22).sub(pM.y.mul(1.62)).add(rippleP.mul(2.8)).add(t.mul(0.75))).mul(0.18),
+  );
 
-  const waveUvOffset = slope.add(fine.mul(0.26))
-    .mul(float(0.00038).add(gust.mul(0.005)))
-    .mul(openWater)
-    .div(float(1.0).add(viewDist.mul(0.012)));
+  const uvL1 = pM.mul(vec2(0.085, 0.16)).add(vec2(flowP.mul(0.068).add(t.mul(0.018)), flowP.mul(0.046)));
+  const uvL2 = pM.mul(vec2(0.19, 0.27)).add(vec2(rippleP.mul(-0.082), rippleP.mul(0.058).add(t.mul(0.022))));
+  const uvL3 = pM.mul(0.46).add(vec2(rippleP.mul(0.125), rippleP.mul(-0.095).sub(t.mul(0.032))));
+
+  const layer1 = waveTexNode
+    ? mix(analyticL1, texture(waveTexNode, uvL1).rg.sub(0.5).mul(1.45), detailReady)
+    : analyticL1;
+  const layer2 = waveTexNode
+    ? mix(analyticL2, texture(waveTexNode, uvL2).rg.sub(0.5).mul(1.25), detailReady)
+    : analyticL2;
+  const layer3 = waveTexNode
+    ? mix(analyticL3, texture(waveTexNode, uvL3).rg.sub(0.5).mul(0.95), detailReady)
+    : analyticL3;
+
+  const waveSlope = layer1.mul(0.56).add(layer2.mul(0.42)).add(layer3.mul(0.28));
+
+  // Screen-space reflection ripple offset (visible tens of pixels near/mid-field,
+  // tapering cleanly at the far horizon so the horizon seam stays sharp).
+  const distScale = float(1.0).div(float(1.0).add(viewDist.mul(0.0055)));
+  const rippleAmp = float(0.015).add(gust.mul(0.021));
+  const waveUvOffset = waveSlope.mul(rippleAmp).mul(distScale);
 
   // Analytic reflected sky (always available, used when mirrorRT is warming up).
   const vN = normalize(vLakeNormal);
   const N = normalize(vec3(
-    vN.x.add(slope.x.add(fine.x.mul(0.26)).mul(0.045).mul(openWater)),
+    vN.x.add(waveSlope.x.mul(0.16)),
     vN.y,
-    vN.z.add(slope.y.add(fine.y.mul(0.26)).mul(0.045).mul(openWater)),
+    vN.z.add(waveSlope.y.mul(0.16)),
   ));
   const Rraw = reflect(V, N);
   const R = normalize(vec3(Rraw.x, max(Rraw.y, 0.002), Rraw.z));
@@ -711,47 +708,35 @@ function buildLakeFragment(
   const col = reflCol.mul(vec3(0.964, 0.987, 1.0)).mul(fresnel)
     .add(vec3(0.009, 0.016, 0.025).mul(max(V.y.negate(), 0.0))).toVar();
 
-  // Compute screen-space footprint BEFORE branching so derivatives stay uniform.
-  const footprint = max(fwidth(pM.x), fwidth(pM.y));
-
-  // Open water bypasses all salt texture reads (matching Uyuni's waterFS optimization).
-  If(fringe.greaterThan(0.001), () => {
-    const a = detailTexNode ? texture(detailTexNode, pM.mul(0.14)) : vec4(0.5, 0.5, 0.5, 0.3);
-    const b = detailTexNode ? texture(detailTexNode, pM.mul(0.73)) : vec4(0.5, 0.5, 0.5, 0.3);
-    const wTex = detailTexNode ? texture(detailTexNode, pM.mul(0.056)).rg : vec2(0.5, 0.5);
-    const warp = wTex.sub(0.5).mul(0.83)
-      .add(a.rg.sub(0.5).mul(0.13))
-      .add(b.rg.sub(0.5).mul(0.035));
-    const dist = uyuniHexDist(pM.mul(0.68).add(warp));
-    const aa = clamp(footprint.mul(0.45), 0.001, 0.08);
-    const raised = float(1.0).sub(smoothstep(0.009, float(0.026).add(aa), dist));
-    const seam = float(1.0).sub(smoothstep(0.0, float(0.006).add(aa), dist));
-    const grain = detailTexNode ? texture(detailTexNode, pM.mul(2.38)) : vec4(0.5, 0.5, 0.5, 0.5);
-    const saltBase = vec3(...UYUNI_PALETTE.salt)
-      .mul(float(0.38).add(b.g.mul(0.60)).add(grain.b.mul(0.58)))
-      .mul(0.68);
-    const cracks = float(1.0).sub(smoothstep(0.002, 0.023, a.a));
-    const crust = saltBase.mul(float(0.68).add(raised.mul(0.42)).sub(seam.mul(0.22)).sub(cracks.mul(0.21)));
-
-    const visible = float(1.0).sub(smoothstep(0.04, 0.32, footprint));
-    const cover = smoothstep(0.07, 0.96, fringe.mul(float(0.76).add(a.r.mul(0.48))));
-    const relief = visible.mul(raised.mul(float(0.18).add(b.r.mul(0.44))).add(grain.r.mul(0.04)).sub(cracks.mul(0.08)));
-    const blendAmt = cover.mul(clamp(float(0.13).add(max(V.y.negate(), 0.0).mul(0.76)).add(relief), 0.0, 1.0));
-    col.assign(mix(col, crust, blendAmt));
-  });
+  // Dynamic wave-crest highlight catching sunset sky & solar rim along moving ridges.
+  const sunDir = normalize(u.uSunDir);
+  const sunDirXZ = normalize(vec2(sunDir.x, sunDir.z));
+  const crestCatch = smoothstep(0.06, 0.36, dot(waveSlope, sunDirXZ));
+  const ridgeSharp = smoothstep(0.16, 0.48, length(layer2.add(layer3)));
+  const crestFade = float(1.0).sub(smoothstep(180.0, 520.0, viewDist));
+  const viewGrazing = pow(clamp(float(1.0).add(V.y), 0.0, 1.0), 1.6);
+  const crestTint = mix(
+    vec3(0.46, 0.56, 0.74),
+    vec3(1.65, 0.96, 0.48),
+    clamp(dot(R, sunDir).mul(0.65).add(0.35), 0.0, 1.0),
+  );
+  col.addAssign(
+    crestTint.mul(crestCatch.mul(0.75).add(crestCatch.mul(ridgeSharp).mul(0.85)))
+      .mul(float(0.14).add(viewGrazing.mul(0.24)))
+      .mul(crestFade),
+  );
 
   // Uyuni anisotropic sunset sun glitter & wave-crest sparkle.
-  const sunDir = normalize(u.uSunDir);
   const halfDir = normalize(sunDir.sub(V));
   const glint = smoothstep(0.005, 0.04, V.y.negate())
-    .mul(exp(abs(halfDir.x).mul(-38.0).sub(abs(halfDir.z).mul(6.5))));
-  const sparkle = smoothstep(0.17, 0.34, abs(slope.x.add(fine.y.mul(0.84))));
-  col.addAssign(vec3(3.6, 1.37, 0.29).mul(glint).mul(float(0.14).add(sparkle.mul(2.9))).mul(openWater));
+    .mul(exp(abs(halfDir.x).mul(-34.0).sub(abs(halfDir.z).mul(5.8))));
+  const sparkle = smoothstep(0.15, 0.38, abs(waveSlope.x.add(layer3.y.mul(0.95))));
+  col.addAssign(vec3(3.6, 1.37, 0.29).mul(glint).mul(float(0.16).add(sparkle.mul(3.1))));
 
   return ctx.finish(col);
 }
 
-/** Construct the Uyuni mirror-lake + warped-hex salt-crust MeshBasicNodeMaterial. */
+/** Construct the dynamic Uyuni mirror-lake MeshBasicNodeMaterial. */
 function createLakeSurfaceMaterial(
   u,
   panoramaTexNode,
@@ -762,20 +747,18 @@ function createLakeSurfaceMaterial(
   lakeUniforms,
 ) {
   const vLakeNormal = varying(vec3(0, 1, 0), 'vLakeNormal');
-  const vCrustMask = varying(float(0.0), 'vLakeCrust');
   const vViewDepth = varying(float(50.0), 'vLakeDepth');
 
   const mat = new MeshBasicNodeMaterial({
     depthWrite: true, depthTest: true, fog: false, toneMapped: false, lights: false,
   });
   mat.positionNode = Fn(() => buildLakeVertex(
-    createContext(u, false), u, vLakeNormal, vCrustMask, vViewDepth, lakeUniforms,
+    createContext(u, false), u, vLakeNormal, vViewDepth, lakeUniforms,
   ))();
   mat.colorNode = Fn(() => buildLakeFragment(
     createContext(u, false),
     u,
     vLakeNormal,
-    vCrustMask,
     vViewDepth,
     panoramaTexNode,
     uPanoramaReady,
@@ -789,10 +772,9 @@ function createLakeSurfaceMaterial(
     const V = normalize(positionWorld.sub(cameraPosition));
     const sunDir = normalize(u.uSunDir);
     const halfDir = normalize(sunDir.sub(V));
-    const openWater = float(1.0).sub(clamp(vCrustMask, 0.0, 1.0));
     const glint = smoothstep(0.005, 0.04, V.y.negate())
-      .mul(exp(abs(halfDir.x).mul(-38.0).sub(abs(halfDir.z).mul(6.5))))
-      .mul(1.85).mul(openWater)
+      .mul(exp(abs(halfDir.x).mul(-34.0).sub(abs(halfDir.z).mul(5.8))))
+      .mul(1.85)
       .mul(float(1.0).sub(smoothstep(140.0, 380.0, vViewDepth)));
     const glintCol = mix(u.uSunColor, vec3(1.0, 0.68, 0.30), 0.45);
     return vec4(glintCol.mul(glint), 1.0);
@@ -882,6 +864,7 @@ export class LakeWorld extends World {
     this._vUp = new THREE.Vector3();
     this._vFwd = new THREE.Vector3();
     this._savedVis = [];
+    this._stageSavedVis = [];
   }
 
   _build() {
@@ -964,7 +947,7 @@ export class LakeWorld extends World {
       panoramaRT.texture.colorSpace = NoColorSpace;
 
       const detailMat = createDetailBakeMaterial();
-      const panoMat = createCloudPanoramaBakeMaterial(this.uniforms.uSunDir, cfg.cloudSteps);
+      const panoMat = createCloudPanoramaBakeMaterial(cfg.cloudSteps);
 
       try {
         this._bakeQuadMesh.material = detailMat;
@@ -1031,8 +1014,8 @@ export class LakeWorld extends World {
   }
 
   /**
-   * Render the sky dome, sun, and 3D Tunupa mountain ring from a right-handed
-   * Y-mirrored camera across `y = PLATE_Y` into `this._mirrorRT`.
+   * Render the sky dome, sun, 3D Tunupa mountain ring, and the stage piano from
+   * a right-handed Y-mirrored camera across `y = PLATE_Y` into `this._mirrorRT`.
    */
   _renderMirrorPass() {
     const r = this.renderer;
@@ -1102,7 +1085,7 @@ export class LakeWorld extends World {
     mCam.matrixWorld.copy(this._mirrorMat4);
     mCam.matrixWorldInverse.copy(this._mirrorMat4).invert();
 
-    // Render only this world's non-water geometry (sky + sun + Tunupa mountains).
+    // Pass 1: render this world's non-water geometry (sky + sun + Tunupa mountains).
     const prevTarget = r.getRenderTarget();
     const prevSurfVis = this._surfaceMesh ? this._surfaceMesh.visible : true;
     const children = hostScene.children;
@@ -1116,6 +1099,47 @@ export class LakeWorld extends World {
     try {
       r.setRenderTarget(this._mirrorRT);
       r.render(hostScene, mCam);
+
+      // Pass 2: composite the stage piano (and stage lights) onto the same
+      // mirror target without clearing Pass 1's sky/mountains.
+      const stageScene = this.policy && this.policy.stageScene ? this.policy.stageScene : null;
+      if (stageScene && stageScene !== hostScene && Array.isArray(stageScene.children)) {
+        const sChildren = stageScene.children;
+        const prevAutoClear = r.autoClear;
+        const prevShadowAuto = r.shadowMap ? r.shadowMap.autoUpdate : null;
+        const prevBg = stageScene.background;
+        const prevBgNode = stageScene.backgroundNode;
+        const prevFog = stageScene.fog;
+        let hasPiano = false;
+        this._stageSavedVis.length = sChildren.length;
+        for (let i = 0; i < sChildren.length; i++) {
+          const child = sChildren[i];
+          this._stageSavedVis[i] = child.visible;
+          const keep = Boolean(child.isLight || child.name === 'piano');
+          if (child.name === 'piano' && child.visible) hasPiano = true;
+          child.visible = keep && child.visible;
+        }
+        try {
+          if (hasPiano) {
+            r.autoClear = false;
+            if (r.shadowMap) r.shadowMap.autoUpdate = false;
+            stageScene.background = null;
+            stageScene.backgroundNode = null;
+            stageScene.fog = null;
+            r.render(stageScene, mCam);
+          }
+        } finally {
+          stageScene.background = prevBg;
+          stageScene.backgroundNode = prevBgNode;
+          stageScene.fog = prevFog;
+          r.autoClear = prevAutoClear;
+          if (r.shadowMap && prevShadowAuto !== null) r.shadowMap.autoUpdate = prevShadowAuto;
+          for (let i = 0; i < sChildren.length; i++) {
+            sChildren[i].visible = this._stageSavedVis[i];
+          }
+        }
+      }
+
       this.lakeUniforms.uMirrorReady.value = 1;
     } finally {
       if (this._surfaceMesh) this._surfaceMesh.visible = prevSurfVis;
@@ -1216,9 +1240,9 @@ export class LakeWorld extends World {
       (ctx, u) => buildLakeSky(ctx, u, null, null),
       buildLakeSun,
       (ctx, u) => buildUyuniMountains(ctx, u, null),
-      (ctx, u) => buildLakeVertex(ctx, u, null, null, null, null),
+      (ctx, u) => buildLakeVertex(ctx, u, null, null, null),
       (ctx, u) => buildLakeFragment(
-        ctx, u, vec3(0, 1, 0), float(0.0), float(50.0), null, null, null, null, null, null,
+        ctx, u, vec3(0, 1, 0), float(50.0), null, null, null, null, null, null,
       ),
     ], this.uniforms);
   }

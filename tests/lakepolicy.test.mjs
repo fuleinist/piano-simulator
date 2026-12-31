@@ -45,6 +45,14 @@ test('src/lakepolicy.js is pure (no Three.js or DOM imports)', () => {
   assert.doesNotMatch(src, /\b(window|document|HTMLElement)\b/);
 });
 
+test('src/backdrops/lake.js has no salt-crust polygon patches or circular cloud cutout around sun', () => {
+  const src = fs.readFileSync(new URL('../src/backdrops/lake.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /\buyuniHexDist\b/);
+  assert.doesNotMatch(src, /\bevalSaltFringeMask\b/);
+  assert.doesNotMatch(src, /\bvLakeCrust\b/);
+  assert.doesNotMatch(src, /smoothstep\(\s*0\.065\s*,\s*0\.26\s*,\s*r\s*\)/);
+});
+
 test('lakeTierConfig scales geometry, panorama, detail, wave, and mirror resolution cleanly across tiers 0, 1, 2', () => {
   const t0 = lakeTierConfig(0);
   const t1 = lakeTierConfig(1);
@@ -136,26 +144,51 @@ test('stepLakeMotion integrates monotonic C1 flow, ripple, breeze, and mist phas
   assert.ok(lakeBreezeEnvelope(0) >= 0.18 && lakeBreezeEnvelope(0) <= 1.0);
 });
 
-test('LakeWorld bakes Uyuni detail/panorama/wave passes, compiles bake shaders to WGSL, and runs planar mirror pass', () => {
+test('LakeWorld bakes Uyuni passes with fixed Uyuni sunDir and renders piano into planar mirror pass', () => {
   const compiledPasses = [];
   let activeTarget = null;
-  let mirrorRenders = 0;
+  let mirrorWorldRenders = 0;
+  let mirrorPianoRenders = 0;
 
   const hostScene = new THREE.Scene();
+  const stageScene = new THREE.Scene();
+  stageScene.background = new THREE.Color(0x07090f);
+  stageScene.fog = new THREE.Fog(0xd99b7c, 70, 160);
+  const pianoGroup = new THREE.Group();
+  pianoGroup.name = 'piano';
+  const stageLight = new THREE.DirectionalLight(0xffc985, 2.65);
+  const quadDummy = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+  quadDummy.name = 'quad';
+  stageScene.add(pianoGroup, stageLight, quadDummy);
+
   const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 800);
   cam.position.set(0, 36, 103);
   cam.lookAt(0, -9, -21);
   cam.updateMatrixWorld();
 
   const mockRenderer = {
+    autoClear: true,
+    shadowMap: { autoUpdate: true },
     backend: { isWebGPUBackend: true },
     getRenderTarget: () => activeTarget,
     setRenderTarget: (rt) => { activeTarget = rt; },
-    getDrawingBufferSize: (v) => v.set(1280, 720),
+    getDrawingBufferSize: (v) => v.set(1600, 900),
     render: (scene, camera) => {
       if (scene === hostScene) {
-        mirrorRenders += 1;
+        mirrorWorldRenders += 1;
         assert.ok(camera.position.y <= PLATE_Y, 'mirror camera sits below PLATE_Y');
+        return;
+      }
+      if (scene === stageScene) {
+        mirrorPianoRenders += 1;
+        assert.equal(mockRenderer.autoClear, false, 'piano mirror pass preserves sky/mountain pass');
+        assert.equal(mockRenderer.shadowMap.autoUpdate, false, 'piano mirror pass skips duplicate shadow map update');
+        assert.equal(stageScene.background, null, 'piano mirror pass clears stage background');
+        assert.equal(stageScene.fog, null, 'piano mirror pass clears stage fog');
+        assert.equal(pianoGroup.visible, true, 'piano group visible during mirror pass');
+        assert.equal(stageLight.visible, true, 'stage lights visible during mirror pass');
+        assert.equal(quadDummy.visible, false, 'non-piano stage meshes hidden during mirror pass');
+        assert.ok(camera.position.y <= PLATE_Y, 'piano mirror pass uses mirrored camera');
         return;
       }
       const quad = scene.children[0];
@@ -167,12 +200,17 @@ test('LakeWorld bakes Uyuni detail/panorama/wave passes, compiles bake shaders t
     },
   };
 
+  // Simulate hover prewarm while another backdrop's sun direction is active in shared uniforms.
+  const uniforms = createUniforms();
+  uniforms.uSunDir.value.set(0.364, 0.802, 0.474).normalize();
+
   const world = new LakeWorld({
     id: 'lake',
     scene: hostScene,
     camera: cam,
     renderer: mockRenderer,
-    uniforms: createUniforms(),
+    uniforms,
+    policy: { plateY: PLATE_Y, stageScene },
   });
   world.build();
   hostScene.add(world.group);
@@ -184,13 +222,19 @@ test('LakeWorld bakes Uyuni detail/panorama/wave passes, compiles bake shaders t
   world.warmUp();
   assert.equal(world.lakeUniforms.uDetailReady.value, 1, 'detail texture baked');
   assert.equal(world.lakeUniforms.uPanoramaReady.value, 1, 'volumetric cloud panorama baked');
+  // Panorama bake WGSL must not depend on shared uSunDir (avoids previous-world sun during hover prewarm).
+  assert.ok(!compiledPasses[1].includes('uSunDir'), 'cloud panorama bake uses fixed Uyuni sunDir instead of shared uSunDir');
 
   world.update(1 / 60);
   assert.equal(compiledPasses.length, 3, 'detail, cloud panorama, and wave bake shaders all compiled to WGSL');
-  assert.equal(mirrorRenders, 1, 'planar mirror pass rendered');
+  assert.equal(mirrorWorldRenders, 1, 'planar mirror sky/mountain pass rendered');
+  assert.equal(mirrorPianoRenders, 1, 'planar mirror piano pass rendered');
   assert.equal(world.lakeUniforms.uMirrorReady.value, 1, 'mirror ready flag set');
-  assert.ok(world.lakeUniforms.uFlowPhase.value > 0, 'flow phase advances');
-  assert.ok(world.lakeUniforms.uWaveTime.value > 0, 'wave time advances');
+  assert.equal(mockRenderer.autoClear, true, 'renderer.autoClear restored');
+  assert.equal(mockRenderer.shadowMap.autoUpdate, true, 'renderer.shadowMap.autoUpdate restored');
+  assert.ok(stageScene.background instanceof THREE.Color, 'stageScene.background restored');
+  assert.ok(stageScene.fog instanceof THREE.Fog, 'stageScene.fog restored');
+  assert.equal(quadDummy.visible, true, 'stageScene child visibility restored');
   assert.equal(activeTarget, null, 'renderTarget restored after passes');
 
   world.dispose();
