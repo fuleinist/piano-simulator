@@ -56,10 +56,14 @@ import {
 //     3-tap reflection micro-blur, grazing Fresnel, wave-crest highlights,
 //     and anisotropic sunset glitter + selective MRT bloom.
 
-const SKY_RADIUS = 1200;
-const RENDER_FAR = 1600;
-const SUN_DISTANCE = 1100;
-const SUN_RADIUS = 140;
+const SKY_RADIUS = 3600;
+const RENDER_FAR = 4200;
+const SUN_DISTANCE = 2400;
+const SUN_RADIUS = 305;
+
+// Local test: float the piano one piano height (floor -31 u -> key top 0) above the lake.
+const LAKE_WATER_DROP = 31;
+const LAKE_WATER_Y = PLATE_Y - LAKE_WATER_DROP;
 
 /** Slow, coherent directional water-flow parameters for the mirror lake surface. */
 export const LAKE_FLOW_DIR = Object.freeze({ x: 0.82, y: 0.57 });
@@ -531,7 +535,7 @@ function buildUyuniMountains(_ctx, u, detailTexNode = null) {
 
   // Convert stage coordinates back to Uyuni metre scale for matching detail/snowline.
   const metersXZ = worldP.xz.mul(UYUNI_MOUNTAIN_RANGE.scaleToUyuniMeters);
-  const heightMeters = max(worldP.y.sub(PLATE_Y).sub(UYUNI_MOUNTAIN_RANGE.baseOffset), 0.0)
+  const heightMeters = max(worldP.y.sub(LAKE_WATER_Y).sub(UYUNI_MOUNTAIN_RANGE.baseOffset), 0.0)
     .div(UYUNI_MOUNTAIN_RANGE.heightScale);
   const distMeters = d.mul(UYUNI_MOUNTAIN_RANGE.scaleToUyuniMeters);
 
@@ -565,7 +569,7 @@ function buildLakeVertex(_ctx, u, vLakeNormal, vViewDepth, lakeUniforms = null) 
   const flowP = lakeUniforms ? lakeUniforms.uFlowPhase : t.mul(LAKE_FLOW_SPEED);
   const rippleP = lakeUniforms ? lakeUniforms.uRipplePhase : t.mul(LAKE_RIPPLE_SPEED);
 
-  const worldBase = vec3(pos.x, float(PLATE_Y), pos.y.negate());
+  const worldBase = vec3(pos.x, float(LAKE_WATER_Y), pos.y.negate());
   const camDist = length(worldBase.sub(cameraPosition));
   const flowAtten = float(1.0).sub(smoothstep(95.0, 420.0, camDist));
 
@@ -672,8 +676,9 @@ function buildLakeFragment(
   // Screen-space reflection ripple offset (visible tens of pixels near/mid-field,
   // tapering cleanly at the far horizon so the horizon seam stays sharp).
   const distScale = float(1.0).div(float(1.0).add(viewDist.mul(0.0055)));
-  const rippleAmp = float(0.015).add(gust.mul(0.021));
-  const waveUvOffset = waveSlope.mul(rippleAmp).mul(distScale);
+  const rippleAmp = float(0.006).add(gust.mul(0.010));
+  const rippleSlope = layer1.mul(0.56).add(layer2.mul(0.42)).add(layer3.mul(0.16));
+  const waveUvOffset = rippleSlope.mul(rippleAmp).mul(distScale);
 
   // Analytic reflected sky (always available, used when mirrorRT is warming up).
   const vN = normalize(vLakeNormal);
@@ -884,13 +889,17 @@ export class LakeWorld extends World {
 
     const frame = this.plateFrame();
     this._group.add(frame);
-    frame.add(createSkyDomeMesh(
+    this._waterGroup = new THREE.Group();
+    this._waterGroup.name = 'lake:waterFrame';
+    this._waterGroup.position.z = -LAKE_WATER_DROP;
+    frame.add(this._waterGroup);
+    this._waterGroup.add(createSkyDomeMesh(
       'lake:sky',
       SKY_RADIUS,
       (ctx, u) => buildLakeSky(ctx, u, this._panoramaTexNode, this.lakeUniforms.uPanoramaReady),
       this.uniforms,
     ));
-    frame.add(createSunDiscMesh(
+    this._waterGroup.add(createSunDiscMesh(
       'lake:sun',
       BACKDROPS.lake.sun,
       SUN_DISTANCE,
@@ -1063,7 +1072,7 @@ export class LakeWorld extends World {
     this._camFwdArr[1] = this._vFwd.y;
     this._camFwdArr[2] = this._vFwd.z;
 
-    const planeY = this.policy && Number.isFinite(this.policy.plateY) ? this.policy.plateY : PLATE_Y;
+    const planeY = LAKE_WATER_Y;
     const basis = computeMirrorCameraBasis(
       this._camPosArr, this._camRightArr, this._camFwdArr, planeY, this._mirrorBasis,
     );
@@ -1186,7 +1195,7 @@ export class LakeWorld extends World {
       mesh.name = 'lake:surface';
       mesh.renderOrder = 1;
       mesh.frustumCulled = false;
-      frame.add(mesh);
+      this._waterGroup.add(mesh);
       this._surfaceMesh = mesh;
     }
 
@@ -1199,7 +1208,7 @@ export class LakeWorld extends World {
       mesh.name = 'lake:mountains';
       mesh.renderOrder = -3;
       mesh.frustumCulled = false;
-      frame.add(mesh);
+      this._waterGroup.add(mesh);
       this._mountainMesh = mesh;
     }
 

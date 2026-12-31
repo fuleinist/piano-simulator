@@ -19,10 +19,10 @@ export const UYUNI_PALETTE = Object.freeze({
  * piano-simulator's stage coordinate system (`renderFar = 1600`).
  */
 export const UYUNI_MOUNTAIN_RANGE = Object.freeze({
-  innerRadius: 260,
-  outerRadius: 660,
-  scaleToUyuniMeters: 1800 / 260,
-  heightScale: 0.145,
+  innerRadius: 650,
+  outerRadius: 1650,
+  scaleToUyuniMeters: 1800 / 650,
+  heightScale: 0.725,
   baseOffset: -4.2,
   tunupaX: 1440,
   tunupaZ: -2920,

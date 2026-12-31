@@ -76,8 +76,8 @@ test('uyuniMountainElevation produces bounded horizon ridges with prominent Tunu
     const t = i / 24;
     const hTunupa = uyuniMountainElevation(t, tunupaAng, seedOffset);
     const hOpp = uyuniMountainElevation(t, tunupaAng + Math.PI, seedOffset);
-    assert.ok(Number.isFinite(hTunupa) && hTunupa > -20 && hTunupa < 120, `Tunupa h=${hTunupa} bounded`);
-    assert.ok(Number.isFinite(hOpp) && hOpp > -20 && hOpp < 120, `Opposite h=${hOpp} bounded`);
+    assert.ok(Number.isFinite(hTunupa) && hTunupa > -100 && hTunupa < 600, `Tunupa h=${hTunupa} bounded`);
+    assert.ok(Number.isFinite(hOpp) && hOpp > -100 && hOpp < 600, `Opposite h=${hOpp} bounded`);
     maxTunupa = Math.max(maxTunupa, hTunupa);
     maxOpposite = Math.max(maxOpposite, hOpp);
   }
