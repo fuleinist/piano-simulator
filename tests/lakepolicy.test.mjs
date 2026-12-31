@@ -4,12 +4,17 @@ import fs from 'node:fs';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import {
+  UYUNI_CLOUD,
   UYUNI_MOUNTAIN_RANGE,
   UYUNI_PALETTE,
+  UYUNI_SKY,
+  buildUyuniVapourData,
   computeMirrorCameraBasis,
   lakeBreezeEnvelope,
   lakeTierConfig,
   stepLakeMotion,
+  uyuniCloudCoverageCPU,
+  uyuniCloudDensityCPU,
   uyuniMountainElevation,
   uyuniRidgeSeedOffset,
 } from '../src/lakepolicy.js';
@@ -64,6 +69,71 @@ test('lakeTierConfig scales geometry, panorama, detail, wave, and mirror resolut
   assert.ok(t0.cloudSteps > t1.cloudSteps && t1.cloudSteps > t2.cloudSteps);
   assert.ok(t0.mirrorDivisor < t1.mirrorDivisor && t1.mirrorDivisor < t2.mirrorDivisor);
   assert.equal(UYUNI_PALETTE.sunDir.length, 3);
+  assert.ok(Object.isFrozen(UYUNI_CLOUD) && Object.isFrozen(UYUNI_CLOUD.baseOffset));
+  assert.ok(Object.isFrozen(UYUNI_SKY) && Object.isFrozen(UYUNI_SKY.midSky));
+});
+
+test('upstream Uyuni vapour volume and cloud raymarch keep cloud coverage continuous at zenith (dir.y = 1 vs 0.5)', () => {
+  const size = UYUNI_CLOUD.vapourSize;
+  const data = buildUyuniVapourData(size);
+  assert.equal(data.length, size * size * size * 4, '3D vapour volume has size^3 RGBA8 texels');
+  const volume = { data, size };
+
+  // Check density is bounded in [0, 1] and positive somewhere inside the zenith slab.
+  let maxZenithDensity = 0;
+  for (let y = 0.92; y <= 2.48; y += 0.04) {
+    const d = uyuniCloudDensityCPU(0, y, 0, volume);
+    assert.ok(Number.isFinite(d) && d >= 0 && d <= 1, `zenith density ${d} in [0, 1]`);
+    if (d > maxZenithDensity) maxZenithDensity = d;
+  }
+  assert.ok(maxZenithDensity > 0.25, `zenith cloud slab has non-trivial density (max=${maxZenithDensity.toFixed(3)})`);
+
+  // Verify continuity at dir.y = 1.0 vs dir.y = 0.5 across all 3 quality tiers (96/64/48 steps).
+  for (const tier of [0, 1, 2]) {
+    const { cloudSteps } = lakeTierConfig(tier);
+    const zenith0 = uyuniCloudCoverageCPU(1.0, 0, cloudSteps, volume);
+    const zenithPi = uyuniCloudCoverageCPU(1.0, Math.PI, cloudSteps, volume);
+    const horizon = uyuniCloudCoverageCPU(0.0, 0, cloudSteps, volume);
+
+    assert.ok(
+      Math.abs(zenith0.effectiveCover - zenithPi.effectiveCover) < 1e-6,
+      `tier ${tier}: zenith coverage is azimuth-invariant`,
+    );
+    assert.equal(horizon.effectiveCover, 0, `tier ${tier}: horizon cover fades to 0`);
+
+    let midSum = 0;
+    let ring95Sum = 0;
+    let ring85Min = 1;
+    let ring85Max = 0;
+    const samples = 16;
+    for (let k = 0; k < samples; k++) {
+      const phi = (k / samples) * Math.PI * 2;
+      midSum += uyuniCloudCoverageCPU(0.5, phi, cloudSteps, volume).effectiveCover;
+      ring95Sum += uyuniCloudCoverageCPU(0.95, phi, cloudSteps, volume).effectiveCover;
+      const c85 = uyuniCloudCoverageCPU(0.85, phi, cloudSteps, volume).effectiveCover;
+      if (c85 < ring85Min) ring85Min = c85;
+      if (c85 > ring85Max) ring85Max = c85;
+    }
+    const midMean = midSum / samples;
+    const ring95Mean = ring95Sum / samples;
+
+    assert.ok(
+      zenith0.alpha > 0.35 && zenith0.effectiveCover > 0.35,
+      `tier ${tier}: zenith coverage stays strong with no dark hole (alpha=${zenith0.alpha.toFixed(3)})`,
+    );
+    assert.ok(
+      midMean > 0.35 && ring95Mean > 0.35,
+      `tier ${tier}: mid-sky (${midMean.toFixed(3)}) and near-zenith (${ring95Mean.toFixed(3)}) stay continuous`,
+    );
+    assert.ok(
+      Math.abs(zenith0.effectiveCover - midMean) < 0.35,
+      `tier ${tier}: zenith (${zenith0.effectiveCover.toFixed(3)}) stays continuous with dir.y=0.5 mean (${midMean.toFixed(3)})`,
+    );
+    assert.ok(
+      ring85Min < 0.25 && ring85Max > 0.75,
+      `tier ${tier}: high-elevation clouds remain naturally broken ([${ring85Min.toFixed(2)}..${ring85Max.toFixed(2)}])`,
+    );
+  }
 });
 
 test('uyuniMountainElevation produces bounded horizon ridges with prominent Tunupa volcano peak', () => {
@@ -222,8 +292,13 @@ test('LakeWorld bakes Uyuni passes with fixed Uyuni sunDir and renders piano int
   world.warmUp();
   assert.equal(world.lakeUniforms.uDetailReady.value, 1, 'detail texture baked');
   assert.equal(world.lakeUniforms.uPanoramaReady.value, 1, 'volumetric cloud panorama baked');
-  // Panorama bake WGSL must not depend on shared uSunDir (avoids previous-world sun during hover prewarm).
+  // Panorama bake WGSL must not depend on shared uSunDir (avoids previous-world sun during hover prewarm),
+  // must sample the 3D vapour gas texture, preserve baked cloud alpha (no DiffuseColor.w = 1.0 clobber),
+  // and flip quad V so alt=0 maps to top (v=0) and zenith alt=pi/2 maps to bottom (v=1).
   assert.ok(!compiledPasses[1].includes('uSunDir'), 'cloud panorama bake uses fixed Uyuni sunDir instead of shared uSunDir');
+  assert.ok(compiledPasses[1].includes('texture_3d'), 'cloud panorama bake samples 3D vapour gas texture');
+  assert.ok(!compiledPasses[1].includes('DiffuseColor.w = 1.0'), 'cloud panorama bake preserves baked alpha in .w');
+  assert.match(compiledPasses[1], /\(\s*1\.0\s*-\s*\w+\.y\s*\)\s*\*\s*1\.5707963/, 'cloud panorama bake maps alt = (1 - uv.y) * pi/2');
 
   world.update(1 / 60);
   assert.equal(compiledPasses.length, 3, 'detail, cloud panorama, and wave bake shaders all compiled to WGSL');

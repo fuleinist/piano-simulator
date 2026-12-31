@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import {
   ClampToEdgeWrapping,
+  Data3DTexture,
   DataTexture,
   HalfFloatType,
   LinearFilter,
   MeshBasicNodeMaterial,
+  NoBlending,
   NoColorSpace,
   RenderTarget,
   RepeatWrapping,
@@ -15,8 +17,8 @@ import {
   Break, Fn, If, Loop, abs, asin, atan, cameraPosition, clamp, cos, dot, exp,
   float, floor, fract, length, max, min, mix, negate, normalWorld, normalize,
   positionLocal, positionView, positionWorld, pow, reflect, round,
-  screenCoordinate, screenUV, sin, smoothstep, sqrt, texture, uniform, uv,
-  varying, vec2, vec3, vec4,
+  screenCoordinate, screenUV, select, sin, smoothstep, sqrt, texture, texture3D,
+  uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import { BACKDROPS, PLATE_Y, budgetFor, cameraFar, plateSize } from '../backdroppolicy.js';
 import {
@@ -27,8 +29,11 @@ import {
   measureBuilders, setBloomEmissive,
 } from './base.js';
 import {
+  UYUNI_CLOUD,
   UYUNI_MOUNTAIN_RANGE,
   UYUNI_PALETTE,
+  UYUNI_SKY,
+  buildUyuniVapourData,
   computeMirrorCameraBasis,
   lakeTierConfig,
   stepLakeMotion,
@@ -72,17 +77,38 @@ export const LAKE_RIPPLE_SPEED = 0.62;
 
 /**
  * Per-renderer cache of one-shot baked GPU RenderTargets (`detail` & `panorama`)
- * keyed by renderer WeakMap → tier index, so switching away and back is instant.
+ * and the shared periodic 3D `gas` vapour texture keyed by renderer WeakMap, so
+ * switching away and back or across tiers is instant.
  */
 const BAKE_CACHE = new WeakMap();
+let VAPOUR_DATA_CACHE = null;
 
 function getRendererBakeCache(renderer) {
-  let map = BAKE_CACHE.get(renderer);
-  if (!map) {
-    map = new Map();
-    BAKE_CACHE.set(renderer, map);
+  let state = BAKE_CACHE.get(renderer);
+  if (!state) {
+    state = { tiers: new Map(), gasTex: null };
+    BAKE_CACHE.set(renderer, state);
   }
-  return map;
+  return state;
+}
+
+function getUyuniVapourTexture(cacheState) {
+  if (cacheState.gasTex) return cacheState.gasTex;
+  const size = UYUNI_CLOUD.vapourSize;
+  if (!VAPOUR_DATA_CACHE) VAPOUR_DATA_CACHE = buildUyuniVapourData(size);
+  const tex = new Data3DTexture(VAPOUR_DATA_CACHE, size, size, size);
+  tex.format = RGBAFormat;
+  tex.type = UnsignedByteType;
+  tex.colorSpace = NoColorSpace;
+  tex.wrapS = RepeatWrapping;
+  tex.wrapT = RepeatWrapping;
+  tex.wrapR = RepeatWrapping;
+  tex.minFilter = LinearFilter;
+  tex.magFilter = LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  cacheState.gasTex = tex;
+  return tex;
 }
 
 function createPlaceholderTexture(r, g, b, a, repeat = false) {
@@ -195,73 +221,97 @@ function createDetailBakeMaterial() {
   return mat;
 }
 
-/** Evaluate continuous 3D volumetric cloud density matching Uyuni's `vapour` + `cloud(p)`. */
-const uyuniCloudDensity = Fn(([p]) => {
-  const q1 = p.mul(0.099).add(vec3(0.3, 0.1, 0.57));
-  const a1 = uyuniPeriodicNoise3(q1.mul(6.0), float(6.0));
-  const a2 = uyuniPeriodicNoise3(q1.mul(12.0), float(12.0));
-  const a3 = uyuniPeriodicNoise3(q1.mul(24.0), float(24.0));
-  const a4 = uyuniPeriodicNoise3(q1.mul(48.0), float(48.0));
-  const baseR = a1.mul(0.49).add(a2.mul(0.28)).add(a3.mul(0.15)).add(a4.mul(0.08));
-  const baseG = a3.mul(0.55).add(a4.mul(0.45));
+/** Interleaved Gradient Noise (`ign` in uyuni-webgpu-world `shaders.js` line 52). */
+const uyuniIgn = Fn(([p]) => fract(float(52.982).mul(fract(dot(p, vec2(0.06711056, 0.00583715))))))
+  .setLayout({
+    name: 'uyuniIgn',
+    type: 'float',
+    inputs: [{ name: 'p', type: 'vec2' }],
+  });
 
-  const q2 = p.mul(0.39).add(baseG.mul(0.048));
-  const f1 = uyuniPeriodicNoise3(q2.mul(6.0), float(6.0));
-  const f2 = uyuniPeriodicNoise3(q2.mul(12.0), float(12.0));
-  const fineR = f1.mul(0.62).add(f2.mul(0.38));
-  const distFade = smoothstep(4.0, 14.0, length(p)).mul(0.74);
-  const bR = mix(fineR, float(0.5), distFade);
-  const bG = mix(f2, float(0.5), distFade);
-
-  const h = abs(p.y.sub(1.64));
-  const raw = baseR.add(bR.mul(0.27)).add(bG.mul(0.12)).add(a4.mul(0.026))
-    .sub(0.732).sub(h.mul(h).mul(0.16)).sub(smoothstep(0.38, 0.76, h).mul(0.24));
-  return clamp(raw.mul(9.0), 0.0, 1.0);
-}).setLayout({
-  name: 'uyuniCloudDensity',
-  type: 'float',
-  inputs: [{ name: 'p', type: 'vec3' }],
-});
+/**
+ * Evaluate continuous 3D volumetric cloud density from the pre-baked periodic
+ * 5-octave `gas` 3D texture, porting uyuni-webgpu-world's `cloud(p)` (`shaders.js`
+ * lines 103-109) with 2 hardware trilinear 3D texture reads per sample.
+ */
+function createCloudDensitySampler(gasTex) {
+  const baseOff = vec3(...UYUNI_CLOUD.baseOffset);
+  return (p) => {
+    const a = texture3D(gasTex, p.mul(UYUNI_CLOUD.baseScale).add(baseOff), 0);
+    const f = texture3D(gasTex, p.mul(UYUNI_CLOUD.detailScale).add(a.g.mul(UYUNI_CLOUD.detailWarp)), 0);
+    const distFade = smoothstep(UYUNI_CLOUD.distFadeNear, UYUNI_CLOUD.distFadeFar, length(p))
+      .mul(UYUNI_CLOUD.distFadeStrength);
+    const b = mix(f, vec4(0.5), distFade);
+    const h = abs(p.y.sub(UYUNI_CLOUD.slabCenterY));
+    const raw = a.r
+      .add(b.r.mul(0.27))
+      .add(b.g.mul(0.12))
+      .add(a.b.mul(0.026))
+      .sub(UYUNI_CLOUD.densityThreshold)
+      .sub(h.mul(h).mul(0.16))
+      .sub(smoothstep(0.38, 0.76, h).mul(0.24));
+    return clamp(raw.mul(UYUNI_CLOUD.densityGain), 0.0, 1.0);
+  };
+}
 
 /**
  * One-shot equirectangular volumetric cloud panorama bake (`phi ∈ [0, 2π]`,
- * `alt ∈ [0, π/2]`) porting Uyuni's `atmosphere`/`clouds` raymarcher.
+ * `alt ∈ [0, π/2]`) porting uyuni-webgpu-world's `atmosphere`/`clouds` raymarcher
+ * (`shaders.js` lines 100-137) against the periodic 3D `gas` vapour texture.
+ *
+ * Uses `mat.fragmentNode` + `NoBlending` so baked cloud opacity (`1 - trans`)
+ * is preserved verbatim in `.a` (opaque `colorNode` would overwrite alpha to 1).
+ * Maps `alt = (1 - uv.y) * π/2` matching upstream's `full()` vertex UV so
+ * `v = 0` at top of `panoramaRT` is horizon (`alt = 0`) and `v = 1` at bottom
+ * is zenith (`alt = π/2`) on both WebGPU and WebGL 2.
  * Uses `UYUNI_PALETTE.sunDir` directly instead of shared `uniforms.uSunDir`
- * so hover `warmUp()` always bakes Uyuni's golden-hour sun even while another
- * backdrop is active.
+ * so hover `warmUp()` always bakes Uyuni's golden-hour sun.
  */
-function createCloudPanoramaBakeMaterial(stepCount) {
+function createCloudPanoramaBakeMaterial(stepCount, gasTex) {
   const mat = new MeshBasicNodeMaterial({
     depthWrite: false, depthTest: false, fog: false, toneMapped: false, lights: false,
+    blending: NoBlending,
   });
-  mat.colorNode = Fn(() => {
+  const sampleCloud = createCloudDensitySampler(gasTex);
+  const [sunOff0, sunOff1, sunOff2] = UYUNI_CLOUD.sunStepOffsets;
+  const [sunW0, sunW1, sunW2] = UYUNI_CLOUD.sunStepWeights;
+
+  mat.fragmentNode = Fn(() => {
     const pUv = uv();
     const phi = pUv.x.mul(6.2831853);
-    const alt = pUv.y.mul(1.5707963);
+    const alt = float(1.0).sub(pUv.y).mul(1.5707963);
     const v = vec3(sin(phi).mul(cos(alt)), sin(alt), cos(phi).mul(cos(alt)).negate());
     const sun = normalize(vec3(...UYUNI_PALETTE.sunDir));
-    const ds = float(0.012 * (128 / stepCount)).div(max(v.y, 0.066));
-    const jitter = hash12(pUv.mul(vec2(2048.0, 512.0)));
-    const pos = v.mul(float(0.92).div(max(v.y, 0.05)).add(jitter.mul(ds))).toVar();
+    const ds = float(UYUNI_CLOUD.stepScaleBase * (UYUNI_CLOUD.referenceSteps / stepCount))
+      .div(max(v.y, UYUNI_CLOUD.minRayYStep));
+    const fragPx = screenCoordinate.xy;
+    const pos = v.mul(
+      float(UYUNI_CLOUD.slabStartY).div(max(v.y, UYUNI_CLOUD.minRayYStart)).add(uyuniIgn(fragPx).mul(ds)),
+    ).toVar();
 
     const colAcc = vec3(0.0).toVar();
     const trans = float(1.0).toVar();
-    const rim = pow(max(0.0, dot(v, sun)), 8.0);
+    const rim = pow(max(0.0, dot(v, sun)), UYUNI_CLOUD.rimPower);
+    const shadowBase = vec3(...UYUNI_CLOUD.shadowBase);
+    const topBase = vec3(...UYUNI_CLOUD.topBase);
+    const sunScatter = vec3(...UYUNI_CLOUD.sunScatter);
 
     Loop(stepCount, ({ i }) => {
-      const jStep = hash12(pUv.mul(vec2(1024.0, 256.0)).add(float(i).mul(23.0))).sub(0.5).mul(ds).mul(0.83);
-      const d = uyuniCloudDensity(pos.add(v.mul(jStep)));
+      const jStep = uyuniIgn(fragPx.add(float(i).mul(23.0))).sub(0.5).mul(ds).mul(0.83);
+      const d = sampleCloud(pos.add(v.mul(jStep)));
       If(d.greaterThan(0.001), () => {
-        const s1 = uyuniCloudDensity(pos.add(sun.mul(0.145)));
-        const s2 = uyuniCloudDensity(pos.add(sun.mul(0.47)));
-        const s3 = uyuniCloudDensity(pos.add(sun.mul(1.03)));
-        const light = exp(s1.mul(-1.8).sub(s2.mul(0.94)).sub(s3.mul(0.6)));
-        const base = mix(vec3(0.095, 0.077, 0.123), vec3(0.48, 0.355, 0.32), smoothstep(1.05, 2.48, pos.y));
-        const litCol = base.add(vec3(1.35, 0.638, 0.284).mul(light).mul(float(0.61).add(rim.mul(1.8))));
-        const alpha = float(1.0).sub(exp(d.negate().mul(ds).mul(8.0)));
+        const s1 = sampleCloud(pos.add(sun.mul(sunOff0)));
+        const s2 = sampleCloud(pos.add(sun.mul(sunOff1)));
+        const s3 = sampleCloud(pos.add(sun.mul(sunOff2)));
+        const light = exp(s1.mul(-sunW0).sub(s2.mul(sunW1)).sub(s3.mul(sunW2)));
+        const base = mix(shadowBase, topBase, smoothstep(UYUNI_CLOUD.heightFadeLow, UYUNI_CLOUD.heightFadeHigh, pos.y));
+        const litCol = base.add(
+          sunScatter.mul(light).mul(float(UYUNI_CLOUD.scatterAmbient).add(rim.mul(UYUNI_CLOUD.rimGain))),
+        );
+        const alpha = float(1.0).sub(exp(d.negate().mul(ds).mul(UYUNI_CLOUD.extinction)));
         colAcc.addAssign(litCol.mul(alpha.mul(trans)));
         trans.mulAssign(float(1.0).sub(alpha));
-        If(trans.lessThan(0.012), () => {
+        If(trans.lessThan(UYUNI_CLOUD.transCutoff), () => {
           Break();
         });
       });
@@ -433,62 +483,74 @@ function createUyuniMountainGeometry(cols, rows) {
 // ---------------------------------------------------------------------------
 
 /**
- * Uyuni golden-hour sunset sky (`dome` in shaders.js) blending the one-shot
- * baked volumetric cloud panorama (with slow drift) over Rayleigh zenith-to-
- * horizon haze, dawn glow, solar glare, and HDR sun disc. Always evaluates an
- * analytic `ctx.fbm`/`ROT` cloud fallback when `uPanoramaReady < 1`.
+ * Uyuni golden-hour sunset sky (`dome` in `shaders.js` lines 138-156) blending
+ * the one-shot baked volumetric cloud panorama (with slow drift) over Rayleigh
+ * zenith-to-horizon haze, dawn glow, solar glare, and HDR sun disc. Evaluates a
+ * zenith-continuous planar analytic TSL cloud fallback when `uPanoramaReady < 1`.
  */
 function evalUyuniSkyLinear(dir, ctx, u, isReflection = false, panoramaTexNode = null, uPanoramaReady = null) {
   const h = max(float(0.0), dir.y);
   const sunDir = normalize(u.uSunDir);
   const r = length(dir.sub(sunDir));
-  const dawn = exp(r.mul(-2.3));
+  const dawn = exp(r.mul(-UYUNI_SKY.dawnDecay));
 
   const skyZen = vec3(...UYUNI_PALETTE.skyZen);
   const skyHor = vec3(...UYUNI_PALETTE.skyHor);
-  const hor = mix(vec3(0.59, 0.402, 0.40), skyHor, sqrt(dawn));
-  const haze = exp(h.mul(-7.8));
-  const base = mix(skyZen, vec3(0.22, 0.348, 0.61), exp(h.mul(-3.8))).toVar();
-  base.assign(mix(base, hor, haze).add(vec3(0.88, 0.247, 0.036).mul(dawn).mul(dawn)));
+  const hor = mix(vec3(...UYUNI_SKY.horNeutral), skyHor, sqrt(dawn));
+  const haze = exp(h.mul(-UYUNI_SKY.hazeDecay));
+  const base = mix(skyZen, vec3(...UYUNI_SKY.midSky), exp(h.mul(-UYUNI_SKY.zenithDecay))).toVar();
+  base.assign(mix(base, hor, haze).add(vec3(...UYUNI_SKY.dawnGlow).mul(dawn).mul(dawn)));
 
-  // Analytic TSL cloud canopy fallback (preserves ROT + uOctaves and renders
-  // seamlessly before warmUp finishes or in headless/fallback paths).
-  const proj = dir.xz.div(h.add(0.145));
+  // Analytic cloud canopy fallback (preserves ROT + uOctaves and renders
+  // seamlessly before warmUp finishes or in headless/fallback paths). Projects
+  // onto the cloud slab plane `dir.xz / max(h, 0.14)` with a non-zero world
+  // phase offset so `dir.y = 1` never hits `hash12(0, 0) = 0`.
+  const cloudPlane = dir.xz.div(max(h, 0.14));
   const drift = vec2(u.uTime.mul(0.016), u.uTime.mul(0.008));
-  const cloudP = ROT.mul(proj.mul(0.52)).add(drift);
+  const offset = vec2(...UYUNI_CLOUD.analyticOffset);
+  const cloudP = ROT.mul(cloudPlane.mul(0.42)).add(offset).add(drift);
   const analyticNoise = ctx.fbm(cloudP);
-  const streakNoise = ctx.vnoise(vec2(
-    proj.x.mul(0.26).sub(proj.y.mul(0.42)).add(drift.x),
-    proj.x.mul(0.68).add(proj.y.mul(0.30)).sub(drift.y),
-  ));
-  const analyticAlpha = smoothstep(0.42, 0.74, analyticNoise.mul(0.75).add(streakNoise.mul(0.25)))
-    .mul(smoothstep(0.02, 0.22, h));
+  const fineNoise = ctx.vnoise(cloudPlane.mul(0.72).add(offset.mul(1.3)).sub(drift.mul(0.6)));
+  const cover = smoothstep(UYUNI_CLOUD.coverMinH, UYUNI_CLOUD.coverMaxH, h);
+  const analyticAlpha = smoothstep(0.42, 0.72, analyticNoise.mul(0.74).add(fineNoise.mul(0.26))).mul(cover);
   const sunDot = max(dot(dir, sunDir), 0.0);
-  const analyticCol = mix(
-    vec3(0.11, 0.09, 0.15),
-    vec3(1.18, 0.58, 0.26),
-    clamp(pow(sunDot, 1.8).mul(0.78).add(0.16), 0.0, 1.0),
+  const rim = pow(sunDot, UYUNI_CLOUD.rimPower);
+  const cloudLight = exp(analyticNoise.mul(-1.8).sub(fineNoise.mul(0.75)));
+  const cloudBase = mix(
+    vec3(...UYUNI_CLOUD.shadowBase),
+    vec3(...UYUNI_CLOUD.topBase),
+    clamp(analyticNoise.mul(0.7).add(0.2), 0.0, 1.0),
   );
-  const skyCol = mix(base, analyticCol, analyticAlpha.mul(0.78)).toVar();
+  const analyticCol = cloudBase.add(
+    vec3(...UYUNI_CLOUD.sunScatter)
+      .mul(cloudLight)
+      .mul(float(UYUNI_CLOUD.scatterAmbient).add(rim.mul(UYUNI_CLOUD.rimGain))),
+  );
+  const skyCol = mix(base, analyticCol, analyticAlpha).toVar();
 
   // Sample the one-shot baked Uyuni volumetric cloud panorama when ready.
-  // Fade only near the horizon (no radial sun hole) so the cloud field stays
-  // continuous across both sky and mirror reflection.
+  // Fade only near the horizon (no radial sun hole) and guard `atan(0, 0)` at
+  // the exact zenith so clouds stay continuous across sky and mirror reflection.
   if (panoramaTexNode && uPanoramaReady) {
-    const drifted = normalize(dir.add(vec3(0.00086, 0.0, 0.00028).mul(u.uTime).mul(h)));
-    const panoU = fract(atan(drifted.x, drifted.z.negate()).mul(0.15915494));
-    const panoV = clamp(asin(clamp(drifted.y, 0.0, 1.0)).mul(0.6366198), 0.002, 0.998);
+    const drifted = normalize(dir.add(vec3(...UYUNI_CLOUD.driftVel).mul(u.uTime).mul(h)));
+    const horizSq = drifted.x.mul(drifted.x).add(drifted.z.mul(drifted.z));
+    const azim = select(horizSq.lessThan(1e-8), float(0.0), atan(drifted.x, drifted.z.negate()));
+    const panoU = fract(azim.mul(0.15915494));
+    const panoV = clamp(asin(clamp(drifted.y, 0.0, 1.0)).mul(0.6366198), 0.001, 0.999);
     const pano = texture(panoramaTexNode, vec2(panoU, panoV));
-    const cover = smoothstep(0.04, 0.31, h);
     const bakedSky = base.mul(float(1.0).sub(pano.a.mul(cover))).add(pano.rgb.mul(cover));
     skyCol.assign(mix(skyCol, bakedSky, clamp(uPanoramaReady, 0.0, 1.0)));
   }
 
-  const glare = vec3(1.0, 0.52, 0.16).mul(
-    float(0.016).div(float(0.012).add(r.mul(r))).add(exp(r.mul(-8.0)).mul(0.24)),
+  const glare = vec3(...UYUNI_SKY.glareCol).mul(
+    float(UYUNI_SKY.glareCoreGain)
+      .div(float(UYUNI_SKY.glareCoreBias).add(r.mul(r)))
+      .add(exp(r.mul(-UYUNI_SKY.glareHaloDecay)).mul(UYUNI_SKY.glareHaloGain)),
   );
-  const discMult = isReflection ? float(6.5) : float(4.2);
-  const disc = vec3(1.0, 0.62, 0.28).mul(discMult).mul(float(1.0).sub(smoothstep(0.013, 0.018, r)));
+  const discMult = isReflection ? float(UYUNI_SKY.discMultReflection) : float(UYUNI_SKY.discMultSky);
+  const disc = vec3(...UYUNI_SKY.discCol)
+    .mul(discMult)
+    .mul(float(1.0).sub(smoothstep(UYUNI_SKY.discInnerR, UYUNI_SKY.discOuterR, r)));
   return skyCol.add(glare).add(disc);
 }
 
@@ -925,8 +987,8 @@ export class LakeWorld extends World {
     if (!r || typeof r.render !== 'function' || this._disposed) return;
 
     const cfg = lakeTierConfig(this._tier);
-    const cache = getRendererBakeCache(r);
-    let entry = cache.get(this._tier);
+    const cacheState = getRendererBakeCache(r);
+    let entry = cacheState.tiers.get(this._tier);
 
     if (!entry) {
       this._ensureBakeQuad();
@@ -955,8 +1017,9 @@ export class LakeWorld extends World {
       });
       panoramaRT.texture.colorSpace = NoColorSpace;
 
+      const gasTex = getUyuniVapourTexture(cacheState);
       const detailMat = createDetailBakeMaterial();
-      const panoMat = createCloudPanoramaBakeMaterial(cfg.cloudSteps);
+      const panoMat = createCloudPanoramaBakeMaterial(cfg.cloudSteps, gasTex);
 
       try {
         this._bakeQuadMesh.material = detailMat;
@@ -974,7 +1037,7 @@ export class LakeWorld extends World {
       }
 
       entry = { detailRT, panoramaRT };
-      cache.set(this._tier, entry);
+      cacheState.tiers.set(this._tier, entry);
     }
 
     this._bakedEntry = entry;
@@ -1119,17 +1182,20 @@ export class LakeWorld extends World {
         const prevBg = stageScene.background;
         const prevBgNode = stageScene.backgroundNode;
         const prevFog = stageScene.fog;
-        let hasPiano = false;
+        let hasSubject = false;
         this._stageSavedVis.length = sChildren.length;
         for (let i = 0; i < sChildren.length; i++) {
           const child = sChildren[i];
           this._stageSavedVis[i] = child.visible;
-          const keep = Boolean(child.isLight || child.name === 'piano');
-          if (child.name === 'piano' && child.visible) hasPiano = true;
+          // Reflect the piano, the loaded VRM character rig and its bench the same way.
+          const name = child.name || '';
+          const attached = name === 'piano' || name.startsWith('character-rig-');
+          const keep = Boolean(child.isLight || attached);
+          if (attached && child.visible) hasSubject = true;
           child.visible = keep && child.visible;
         }
         try {
-          if (hasPiano) {
+          if (hasSubject) {
             r.autoClear = false;
             if (r.shadowMap) r.shadowMap.autoUpdate = false;
             stageScene.background = null;
