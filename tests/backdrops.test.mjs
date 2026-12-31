@@ -167,7 +167,7 @@ test('cost() keeps the per-scene budgets and resets cleanly between calls', () =
   assert.deepEqual(costOf('clouds'), { fbm: 0, vnoise: 0, loops: 0, textures: 1 });
   assert.deepEqual(costOf('ocean'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
   assert.deepEqual(costOf('beach'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
-  assert.deepEqual(costOf('lake'), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
+  assert.deepEqual(costOf('lake'), { fbm: 2, vnoise: 2, loops: 0, textures: 0 });
   assert.deepEqual(costOf('forest'), { fbm: 2, vnoise: 2, loops: 0, textures: 0 });
   assert.deepEqual(costOf('stars'), { fbm: 2, vnoise: 0, loops: 0, textures: 2 });
   assert.deepEqual(costOf('dunes'), { fbm: 1, vnoise: 1, loops: 0, textures: 1 });
@@ -779,7 +779,7 @@ test('lake mirror surface animates slow coherent directional water flow without 
 
   const u = createUniforms();
   const lake = buildHeadlessWorld('lake', u);
-  assert.deepEqual(lake.cost(), { fbm: 3, vnoise: 2, loops: 0, textures: 0 });
+  assert.deepEqual(lake.cost(), { fbm: 2, vnoise: 2, loops: 0, textures: 0 });
   const surface = lake.group.getObjectByName('lake:surface');
   assert.ok(surface, 'lake:surface mesh exists');
   const compiled = compileWGSL(surface.material, surface);
