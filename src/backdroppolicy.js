@@ -170,26 +170,27 @@ export const BACKDROPS = {
   },
   lake: {
     label: 'Lake',
-    // Golden-hour mirror salt lake: low horizon sun bursts over a distant
-    // blue-violet mountain ridge, reflecting cobalt skies and warm apricot-gold
-    // clouds across glass-still shallow water framed by wet salt-crust flats.
-    fog: 0xedb78a,
-    key: { color: 0xffd08e, intensity: 2.6, pos: [-6, 14, -46] },
-    hemi: { sky: 0x7ea4eb, ground: 0x3e3a5c, intensity: 0.72 },
-    rim: { color: 0x6b94ff, intensity: 1.05, pos: [26, 18, 28] },
-    warm: { color: 0xffb874, intensity: 52 },
-    treble: { color: 0xffc88a, intensity: 36, pos: [22, 28, 4] },
+    // Salar de Uyuni flooded salt flat near sunset: low warm sun toward
+    // (0.19, 0.115, -0.975) beside eroded Tunupa volcano, reflecting baked
+    // volumetric clouds and deep cobalt zenith across a mirror brine sheet
+    // bordered by warped polygonal salt-crust rims.
+    fog: 0xd99b7c,
+    key: { color: 0xffc985, intensity: 2.65, pos: [9, 5.5, -46] },
+    hemi: { sky: 0x6a96e0, ground: 0x3b3348, intensity: 0.74 },
+    rim: { color: 0x7298ff, intensity: 1.02, pos: [-26, 18, 28] },
+    warm: { color: 0xffb46e, intensity: 52 },
+    treble: { color: 0xffc688, intensity: 36, pos: [22, 28, 4] },
     environmentIntensity: 0.68,
     background: {
-      top: 0x102a78,
-      mid: 0x2856b8,
-      bottom: 0xedb78a,
+      top: 0x14336d,
+      mid: 0x5c7eb8,
+      bottom: 0xd99b7c,
       stars: false,
-      glow: { x: 0.45, y: 0.74, rx: 0.42, ry: 0.16, color: 0xffe09e, strength: 0.72, disc: 0.028 },
+      glow: { x: 0.56, y: 0.76, rx: 0.42, ry: 0.16, color: 0xffd794, strength: 0.74, disc: 0.028 },
     },
     shadow: 0,
-    shadowColor: 0x2c2648,
-    sun: [-6, 14, -46],
+    shadowColor: 0x2a243e,
+    sun: [9, 5.5, -46],
   },
   forest: {
     label: 'Forest',
@@ -232,6 +233,7 @@ export const BACKDROPS = {
       glow: { x: 0.18, y: 0.85, rx: 0.20, ry: 0.13, color: 0xaec6ff, strength: 0.36, disc: 0.022 },
     },
     shadow: 0,
+    shadowColor: 0x040712,
     sun: [-20, 22, -42],
   },
   dunes: {

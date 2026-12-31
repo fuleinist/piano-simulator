@@ -121,7 +121,7 @@ export class Backdrop {
   }
 
   _worldPolicy(id) {
-    return { backdrop: BACKDROPS[id], budget: budgetFor(id), tiers: TIERS, plateY: PLATE_Y, plateSize: PLANE };
+    return { backdrop: BACKDROPS[id], budget: budgetFor(id), tiers: TIERS, plateY: PLATE_Y, plateSize: PLANE, stageScene: this.scene };
   }
 
   _mountWorld(id) {
