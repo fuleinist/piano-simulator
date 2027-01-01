@@ -20,6 +20,7 @@ import {
   monoBassPanScale,
   restrikeMaskTime,
   normaliseSampleManifest,
+  sampleNoteUrl,
 } from './audiopolicy.js';
 
 export const SAMPLE_NOTES = Object.freeze([
@@ -213,6 +214,35 @@ export class SamplerBank {
    * by a manifest `{ layers: { pp: { baseUrl, ext }, ... } }`, caching fetched
    * assets in the browser Cache API when available.
    */
+  async _fetchNoteResponse(spec, note, cache) {
+    const primaryUrl = sampleNoteUrl(spec, note, spec.baseUrl);
+    const candidates = [primaryUrl];
+    if (spec.fallbackBaseUrl && spec.fallbackBaseUrl !== spec.baseUrl) {
+      candidates.push(sampleNoteUrl(spec, note, spec.fallbackBaseUrl));
+    }
+    if (cache) {
+      for (const url of candidates) {
+        const cached = await cache.match(url);
+        if (cached) return cached;
+      }
+    }
+    let lastErr = null;
+    for (const url of candidates) {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) {
+          lastErr = new Error(`HTTP ${response.status} for ${url}`);
+          continue;
+        }
+        if (cache) cache.put(url, response.clone()).catch(() => {});
+        return response;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error(`Failed to fetch sample ${note}`);
+  }
+
   async hydrateLayers(manifest) {
     if (!manifest || typeof manifest !== 'object' || !manifest.layers) return;
     const rawCtx = Tone.getContext().rawContext || Tone.getContext();
@@ -221,24 +251,23 @@ export class SamplerBank {
       if (typeof caches !== 'undefined') cache = await caches.open(CACHE_NAME);
     } catch { /* Cache API unavailable in private/opaque contexts */ }
 
+    const CONCURRENCY = 6;
     for (const layer of VELOCITY_LAYERS) {
       const spec = manifest.layers[layer.id];
       if (!spec || !spec.baseUrl || this.hydratedLayers.has(layer.id)) continue;
-      const ext = spec.ext || 'mp3';
       try {
         const loaded = {};
-        await Promise.all(SAMPLE_NOTES.map(async (note) => {
-          const url = `${spec.baseUrl.replace(/\/$/, '')}/${note}.${ext}`;
-          let response = cache ? await cache.match(url) : null;
-          if (!response) {
-            response = await fetch(url);
-            if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-            if (cache) cache.put(url, response.clone()).catch(() => {});
-          }
-          const buf = await rawCtx.decodeAudioData(await response.arrayBuffer());
-          loaded[note.replace('s', '#')] = new Tone.ToneAudioBuffer(buf);
-        }));
+        for (let i = 0; i < SAMPLE_NOTES.length; i += CONCURRENCY) {
+          const batch = SAMPLE_NOTES.slice(i, i + CONCURRENCY);
+          await Promise.all(batch.map(async (note) => {
+            const response = await this._fetchNoteResponse(spec, note, cache);
+            const buf = await rawCtx.decodeAudioData(await response.arrayBuffer());
+            loaded[note.replace('s', '#')] = new Tone.ToneAudioBuffer(buf);
+          }));
+        }
 
+        const targetCutoff = layer.hydratedCutoffHz ?? layer.cutoffHz;
+        const now = Tone.getContext().currentTime;
         for (const entry of this.zones.values()) {
           const layerEntry = entry.layers.get(layer.id);
           if (!layerEntry) continue;
@@ -249,6 +278,13 @@ export class SamplerBank {
             release: entry.zone.release,
             volume: MASTERING_CHAIN.samplerVolumeDb,
           }).connect(layerEntry.filter);
+          if (layerEntry.filter?.frequency) {
+            if (typeof layerEntry.filter.frequency.rampTo === 'function') {
+              layerEntry.filter.frequency.rampTo(targetCutoff, 0.08, now);
+            } else {
+              layerEntry.filter.frequency.value = targetCutoff;
+            }
+          }
           const prev = layerEntry.sampler;
           layerEntry.sampler = nextSampler;
           layerEntry.customLoaded = true;
