@@ -575,6 +575,11 @@ test('mapVelocity separates right-hand melody from left-hand accompaniment and a
   const e5 = mapVelocity(0.55, { midi: 76 });
   assert.ok(c3 < c4 && c4 < e5, 'register balance tames C3 and lifts E5');
 
+  // Headroom-preserving melody lift keeps top ~10% dynamic range unsquashed on cantabile E5.
+  const e5High90 = mapVelocity(0.9, { melody: true, midi: 76 });
+  const e5High95 = mapVelocity(0.95, { melody: true, midi: 76 });
+  assert.ok(e5High90 < e5High95 && e5High95 < 1, `expected top headroom preserved, got 0.90->${e5High90}, 0.95->${e5High95}`);
+
   const dense = mapVelocity(0.55, { midi: 60, sounding: 10 });
   assert.ok(dense < c4, 'dense polyphony trims attack headroom');
 });
