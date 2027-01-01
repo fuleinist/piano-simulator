@@ -24,19 +24,20 @@ export const MASTERING_CHAIN = Object.freeze({
   masterGain: 0.9,
   samplerVolumeDb: -5,
   hpfHz: 28, // clears sub-audible rumble below A0 (27.5 Hz)
+  reverbSendHpfHz: 200, // keeps low bass fundamentals out of the stereo room tail
   eq: Object.freeze({
-    low: 1.5,
-    mid: -1.5,
-    high: 1.0,
+    low: 0.8,
+    mid: -1.0,
+    high: 0.2,
     lowFrequency: 200,
     highFrequency: 4000,
   }),
   compressor: Object.freeze({
-    threshold: -18,
-    ratio: 2.5,
-    attack: 0.015,
-    release: 0.18,
-    knee: 12,
+    threshold: -14,
+    ratio: 1.6,
+    attack: 0.032,
+    release: 0.25,
+    knee: 18,
   }),
   limiterDb: -1,
 });
@@ -75,20 +76,38 @@ export const TONE_FILTER = Object.freeze({
 export const VELOCITY_CURVE = Object.freeze({
   floor: 0.08,
   exponent: 1.55,
-  melodyLift: 0.05,
+  melodyLift: 0.10,
+  accompanimentScale: 0.86,
   softScale: 0.6,
 });
 
 /**
- * Three acoustic register zones sharing preloaded sample banks.
- * Gives bass strings slightly slower felt damping, mid keys crisp damping,
- * and top treble keys (MIDI 90–108) natural undamped ring-out, while placing
- * bass slightly left and treble slightly right from the pianist's bench.
+ * Register loudness compensation & polyphony headroom parameters.
+ * Tames heavy low-mid Salamander sample energy (C2–G3), gently lifts the
+ * cantabile melody zone (G4–C6), and trims dense pedaled chords so they do
+ * not slam the mastering compressor.
+ */
+export const BALANCE_CURVE = Object.freeze({
+  lowMidCenterMidi: 48, // C3
+  lowMidMinScale: 0.86,
+  deepBassScale: 0.92,
+  melodyCenterMidi: 76, // E5
+  melodyMaxScale: 1.06,
+  polyphonyFreeVoices: 3,
+  polyphonyExponent: 0.14,
+  polyphonyMinScale: 0.76,
+});
+
+/**
+ * Four acoustic register zones sharing preloaded sample banks.
+ * Splitting the mid register into `lowMid` and `highMid` gives stable static
+ * stereo placement across arpeggios without per-note shared-panner pulling.
  */
 export const REGISTER_ZONES = Object.freeze([
-  Object.freeze({ id: 'bass', minMidi: MIDI_MIN, maxMidi: 52, release: 0.52, pan: -0.28 }),
-  Object.freeze({ id: 'mid', minMidi: 53, maxMidi: UNDAMPED_MIDI - 1, release: 0.34, pan: 0 }),
-  Object.freeze({ id: 'treble', minMidi: UNDAMPED_MIDI, maxMidi: MIDI_MAX, release: 1.65, pan: 0.28 }),
+  Object.freeze({ id: 'bass', minMidi: MIDI_MIN, maxMidi: 52, release: 0.52, pan: -0.24 }),
+  Object.freeze({ id: 'lowMid', minMidi: 53, maxMidi: 68, release: 0.36, pan: -0.12 }),
+  Object.freeze({ id: 'highMid', minMidi: 69, maxMidi: UNDAMPED_MIDI - 1, release: 0.32, pan: 0.12 }),
+  Object.freeze({ id: 'treble', minMidi: UNDAMPED_MIDI, maxMidi: MIDI_MAX, release: 1.65, pan: 0.26 }),
 ]);
 
 /**
@@ -114,8 +133,8 @@ export const VOICE_PRESETS = Object.freeze({
     panWidth: 1.0,
     toneOpenHz: TONE_FILTER.openHz,
     toneSoftHz: TONE_FILTER.softHz,
-    eq: Object.freeze({ low: 1.5, mid: -1.5, high: 1.0 }),
-    compressor: Object.freeze({ threshold: -18, ratio: 2.5 }),
+    eq: Object.freeze({ low: 0.8, mid: -1.0, high: 0.2 }),
+    compressor: Object.freeze({ threshold: -14, ratio: 1.6 }),
   }),
   upright: Object.freeze({
     id: 'upright',
@@ -199,21 +218,80 @@ function clamp(value, lo, hi) {
 }
 
 /**
+ * Smooth register loudness compensation multiplier in [0.86, 1.06].
+ * - Attenuates heavy low-mid sample weight around C3 (MIDI 48) while keeping
+ *   deep sub-bass fundamentals (A0–C2) anchored.
+ * - Returns exact 1.0 at middle C (MIDI 60) and above the undamped threshold.
+ * - Gently lifts the cantabile melody register (G4–C6, centered on E5).
+ */
+export function registerBalanceScale(midi) {
+  if (!Number.isFinite(midi)) return 1;
+  const m = clamp(midi, MIDI_MIN, MIDI_MAX);
+  if (m === 60) return 1;
+  if (m < 60) {
+    if (m >= BALANCE_CURVE.lowMidCenterMidi) {
+      const t = (60 - m) / (60 - BALANCE_CURVE.lowMidCenterMidi);
+      const smooth = t * t * (3 - 2 * t);
+      return 1 - (1 - BALANCE_CURVE.lowMidMinScale) * smooth;
+    }
+    const t = (BALANCE_CURVE.lowMidCenterMidi - m) / (BALANCE_CURVE.lowMidCenterMidi - MIDI_MIN);
+    const smooth = t * t * (3 - 2 * t);
+    return BALANCE_CURVE.lowMidMinScale + (BALANCE_CURVE.deepBassScale - BALANCE_CURVE.lowMidMinScale) * smooth;
+  }
+  if (m > 64 && m < UNDAMPED_MIDI) {
+    const halfSpan = m <= BALANCE_CURVE.melodyCenterMidi
+      ? (BALANCE_CURVE.melodyCenterMidi - 64)
+      : (UNDAMPED_MIDI - BALANCE_CURVE.melodyCenterMidi);
+    const dist = Math.abs(m - BALANCE_CURVE.melodyCenterMidi) / halfSpan;
+    const bell = 0.5 * (1 + Math.cos(Math.PI * clamp(dist, 0, 1)));
+    return 1 + (BALANCE_CURVE.melodyMaxScale - 1) * bell;
+  }
+  return 1;
+}
+
+/**
+ * Polyphony headroom multiplier in [0.76, 1.0].
+ * Leaves single notes, dyads, and triads untouched (1.0) and smoothly trims
+ * dense pedaled chords so summed energy stays clear of compressor pumping.
+ */
+export function polyphonyHeadroomScale(sounding = 0) {
+  if (!Number.isFinite(sounding) || sounding <= BALANCE_CURVE.polyphonyFreeVoices) return 1;
+  const ratio = sounding / BALANCE_CURVE.polyphonyFreeVoices;
+  return clamp(1 / Math.pow(ratio, BALANCE_CURVE.polyphonyExponent), BALANCE_CURVE.polyphonyMinScale, 1);
+}
+
+/**
  * Map a normalized MIDI note velocity [0..1] through an acoustic piano dynamic
- * curve, applying optional melody voicing lift and una corda soft-pedal scaling.
+ * curve, applying optional melody voicing lift, left-hand accompaniment trim,
+ * register loudness balance, polyphony headroom scaling, and una corda soft-pedal scaling.
  *
  * Guarantees exact endpoints:
  *   mapVelocity(1) === 1
  *   mapVelocity(1, { soft: true }) === 0.6
  *
  * @param {number} rawVelocity MIDI velocity in [0, 1]
- * @param {{ soft?: boolean, melody?: boolean }} [options]
+ * @param {{ soft?: boolean, melody?: boolean, hand?: string | null, midi?: number | null, sounding?: number }} [options]
  * @returns {number} mapped trigger velocity in [0, 1]
  */
-export function mapVelocity(rawVelocity, { soft = false, melody = false } = {}) {
+export function mapVelocity(
+  rawVelocity,
+  { soft = false, melody = false, hand = null, midi = null, sounding = 0 } = {},
+) {
   const v = clamp(rawVelocity, 0, 1);
   let level = VELOCITY_CURVE.floor + (1 - VELOCITY_CURVE.floor) * (v ** VELOCITY_CURVE.exponent);
-  if (melody && v > 0) level = Math.min(1, level + VELOCITY_CURVE.melodyLift);
+  if (v > 0) {
+    if (melody) {
+      level += (1 - level) * VELOCITY_CURVE.melodyLift;
+    } else if (hand === 'L') {
+      level *= VELOCITY_CURVE.accompanimentScale;
+    }
+    if (Number.isFinite(midi)) {
+      level *= registerBalanceScale(midi);
+    }
+    if (Number.isFinite(sounding) && sounding > BALANCE_CURVE.polyphonyFreeVoices) {
+      level *= polyphonyHeadroomScale(sounding);
+    }
+  }
   if (soft) level *= VELOCITY_CURVE.softScale;
   return clamp(level, 0, 1);
 }
@@ -272,8 +350,9 @@ export function halfPedalRelease(baseRelease, damperDepth = 0) {
 }
 
 /**
- * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
- * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
+ * Public pure geometry helper: pianist-perspective stereo pan position in
+ * [-width, +width] for a MIDI note (bass left, treble right, middle center).
+ * Retained as a public export; SamplerBank uses static per-zone panners.
  */
 export function panForMidi(midi, width = 0.32, { monoBass = false } = {}) {
   const w = clamp(width, 0, 1);

@@ -2,10 +2,10 @@
 //
 // Tier 0 loads the existing 30 Salamander core MP3s immediately so first-note
 // readiness stays fast. Attacks are routed through 4 velocity layers (pp, mp,
-// mf, ff) with felt-hammer brightness filters and 3 register-aware stereo zones
-// (bass, mid, undamped treble). Optional multi-velocity audio slices (v3, v7,
-// v11, v15) can be hydrated progressively in the background and cached via the
-// browser Cache API without blocking playback.
+// mf, ff) with felt-hammer brightness filters and 4 register-aware static stereo
+// zones (bass, lowMid, highMid, undamped treble). Optional multi-velocity audio
+// slices (v3, v7, v11, v15) can be hydrated progressively in the background and
+// cached via the browser Cache API without blocking playback.
 
 import * as Tone from 'tone';
 import { noteName } from './layout.js';
@@ -18,7 +18,6 @@ import {
   velocityLayerFor,
   halfPedalRelease,
   monoBassPanScale,
-  panForMidi,
   restrikeMaskTime,
   normaliseSampleManifest,
 } from './audiopolicy.js';
@@ -48,8 +47,9 @@ export class SamplerBank {
     this.ready = false;
     this.hydratedLayers = new Set();
 
-    // Register panners (bass left with mono-bass anchor, mid center, treble right)
-    // feed the shared toneFilter destination.
+    // Static per-zone stereo panners (bass, lowMid, highMid, treble) with
+    // mono-bass anchoring. Keeping zone panners static prevents arpeggios from
+    // pulling already-ringing sustained notes across the stereo field.
     this._panWidth = 1.0;
     this.zones = new Map();
     for (const zone of REGISTER_ZONES) {
@@ -105,7 +105,7 @@ export class SamplerBank {
 
   /** Default mid-zone sampler handle for callers inspecting `player.sampler`. */
   get primarySampler() {
-    return this.zones.get('mid')?.sampler || null;
+    return this.zones.get('lowMid')?.sampler || this.zones.get('highMid')?.sampler || null;
   }
 
   /** Trigger a note attack routed to its register zone and velocity layer. */
@@ -116,17 +116,6 @@ export class SamplerBank {
     const zoneEntry = this.zones.get(zone.id);
     const layerEntry = zoneEntry?.layers.get(layer.id);
     if (!layerEntry?.sampler) return;
-    // Apply mono-bass anchored pianist-perspective pan per struck note so low
-    // fundamentals (A0–C3) stay centered and solid during live playback.
-    const panParam = zoneEntry.panner?.pan;
-    if (panParam) {
-      const targetPan = panForMidi(midi, 0.32 * this._panWidth, { monoBass: true });
-      const now = Tone.getContext().currentTime;
-      const at = Number.isFinite(time) ? Math.max(now, time) : now;
-      if (typeof panParam.rampTo === 'function') panParam.rampTo(targetPan, 0.012, at);
-      else if (typeof panParam.setTargetAtTime === 'function') panParam.setTargetAtTime(targetPan, at, 0.008);
-      else panParam.value = targetPan;
-    }
     const name = noteName(midi);
     let activeSet = this._activeLayers.get(midi);
     if (activeSet && activeSet.size > 0) {
