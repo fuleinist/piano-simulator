@@ -117,6 +117,9 @@ export class NoteSchedule {
       const velocity = mapVelocity(note.velocity, {
         soft: this.pedals.down.soft,
         melody: Boolean(note.melody),
+        hand: note.hand || null,
+        midi: note.midi,
+        sounding: this.voices.size,
       });
       // A repeated strike on one key stops the tone before it at the same time.
       if (this.voices.has(note.midi)) sink.release(note.midi, at);
