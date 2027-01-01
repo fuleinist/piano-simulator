@@ -64,6 +64,12 @@ player.onLoad = (p) => {
 };
 // The toggle starts checked, so the paper starts on screen.
 score.setVisible($('scoreToggle').checked);
+// Solid paper starts off: the default sheet is translucent so the bars show through.
+const solidPaperToggle = $('solidPaperToggle');
+if (solidPaperToggle) {
+  score.setSolidPaper(solidPaperToggle.checked);
+  solidPaperToggle.addEventListener('change', (e) => score.setSolidPaper(e.target.checked));
+}
 
 // How long the recorder keeps rolling after the piece ends, in seconds. The
 // sampler releases the final chord over about a second, so an instant stop
