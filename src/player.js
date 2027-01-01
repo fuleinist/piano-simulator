@@ -184,12 +184,19 @@ export class Player {
       this._usesConvolver = true;
     } catch {
       this._usesConvolver = false;
+      this.reverbReturn = new Tone.Gain(preset.wet).connect(this.limiter);
       this.verb = new Tone.Freeverb({
         roomSize: 0.55,
         dampening: 3800,
-        wet: REVERB_CONFIG.wet,
-      }).connect(this.hpf);
-      this.toneFilter.connect(this.verb);
+        wet: 1,
+      }).connect(this.reverbReturn);
+      this.reverbSendHpf = new Tone.Filter({
+        type: 'highpass',
+        frequency: MASTERING_CHAIN.reverbSendHpfHz,
+        rolloff: -12,
+      }).connect(this.verb);
+      this.toneFilter.connect(this.reverbSendHpf);
+      this.toneFilter.connect(this.hpf);
     }
   }
 
@@ -258,6 +265,12 @@ export class Player {
       if (this.reverbPreDelay?.delayTime?.rampTo) {
         this.reverbPreDelay.delayTime.rampTo(preset.preDelay, 0.05, now);
       }
+      if (this.reverbReturn.gain?.rampTo) {
+        this.reverbReturn.gain.rampTo(preset.wet, 0.06, now);
+      } else {
+        this.reverbReturn.gain.value = preset.wet;
+      }
+    } else if (this.reverbReturn) {
       if (this.reverbReturn.gain?.rampTo) {
         this.reverbReturn.gain.rampTo(preset.wet, 0.06, now);
       } else {

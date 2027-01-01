@@ -76,7 +76,7 @@ export const TONE_FILTER = Object.freeze({
 export const VELOCITY_CURVE = Object.freeze({
   floor: 0.08,
   exponent: 1.55,
-  melodyLift: 0.08,
+  melodyLift: 0.10,
   accompanimentScale: 0.86,
   softScale: 0.6,
 });
@@ -281,7 +281,7 @@ export function mapVelocity(
   let level = VELOCITY_CURVE.floor + (1 - VELOCITY_CURVE.floor) * (v ** VELOCITY_CURVE.exponent);
   if (v > 0) {
     if (melody) {
-      level = Math.min(1, level + VELOCITY_CURVE.melodyLift);
+      level += (1 - level) * VELOCITY_CURVE.melodyLift;
     } else if (hand === 'L') {
       level *= VELOCITY_CURVE.accompanimentScale;
     }
@@ -350,8 +350,9 @@ export function halfPedalRelease(baseRelease, damperDepth = 0) {
 }
 
 /**
- * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
- * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
+ * Public pure geometry helper: pianist-perspective stereo pan position in
+ * [-width, +width] for a MIDI note (bass left, treble right, middle center).
+ * Retained as a public export; SamplerBank uses static per-zone panners.
  */
 export function panForMidi(midi, width = 0.32, { monoBass = false } = {}) {
   const w = clamp(width, 0, 1);
