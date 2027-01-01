@@ -1,0 +1,20 @@
+{
+  "attribution": "Salamander Grand Piano V3 (Yamaha C5) by Alexander Holm (CC-BY 3.0), MP3 slices via @audio-samples/piano-mp3-* (MIT)",
+  "license": "CC-BY-3.0",
+  "layers": {
+    "pp": {
+      "baseUrl": "https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity3@1.0.5/audio",
+      "fallbackBaseUrl": "https://unpkg.com/@audio-samples/piano-mp3-velocity3@1.0.5/audio",
+      "suffix": "v3",
+      "sharp": "#",
+      "ext": "mp3"
+    },
+    "mp": {
+      "baseUrl": "https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity7@1.0.5/audio",
+      "fallbackBaseUrl": "https://unpkg.com/@audio-samples/piano-mp3-velocity7@1.0.5/audio",
+      "suffix": "v7",
+      "sharp": "#",
+      "ext": "mp3"
+    }
+  }
+}

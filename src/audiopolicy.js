@@ -118,10 +118,10 @@ export const REGISTER_ZONES = Object.freeze([
  * even before optional multi-velocity audio slices finish hydrating.
  */
 export const VELOCITY_LAYERS = Object.freeze([
-  Object.freeze({ id: 'pp', minVel: 0, maxVel: 0.30, cutoffHz: 2800, salamanderLayer: 'v3' }),
-  Object.freeze({ id: 'mp', minVel: 0.30, maxVel: 0.58, cutoffHz: 5600, salamanderLayer: 'v7' }),
-  Object.freeze({ id: 'mf', minVel: 0.58, maxVel: 0.82, cutoffHz: 10200, salamanderLayer: 'v11' }),
-  Object.freeze({ id: 'ff', minVel: 0.82, maxVel: 1.0, cutoffHz: 16000, salamanderLayer: 'v15' }),
+  Object.freeze({ id: 'pp', minVel: 0, maxVel: 0.30, cutoffHz: 2800, hydratedCutoffHz: 7500, salamanderLayer: 'v3' }),
+  Object.freeze({ id: 'mp', minVel: 0.30, maxVel: 0.58, cutoffHz: 5600, hydratedCutoffHz: 11500, salamanderLayer: 'v7' }),
+  Object.freeze({ id: 'mf', minVel: 0.58, maxVel: 0.82, cutoffHz: 10200, hydratedCutoffHz: 14500, salamanderLayer: 'v11' }),
+  Object.freeze({ id: 'ff', minVel: 0.82, maxVel: 1.0, cutoffHz: 16000, hydratedCutoffHz: 16000, salamanderLayer: 'v15' }),
 ]);
 
 /** Piano voice presets exposed in the Sound control panel. */
@@ -657,10 +657,29 @@ export function normaliseSampleManifest(raw) {
     const baseUrl = typeof spec.baseUrl === 'string' ? spec.baseUrl.trim() : '';
     if (!baseUrl) continue;
     const ext = typeof spec.ext === 'string' && spec.ext.trim() ? spec.ext.trim().replace(/^\./, '') : 'mp3';
-    layers[id] = { baseUrl, ext };
+    const entry = { baseUrl, ext };
+    const fallbackBaseUrl = typeof spec.fallbackBaseUrl === 'string' ? spec.fallbackBaseUrl.trim() : '';
+    if (fallbackBaseUrl) entry.fallbackBaseUrl = fallbackBaseUrl;
+    const suffix = typeof spec.suffix === 'string' ? spec.suffix.trim() : '';
+    if (suffix) entry.suffix = suffix;
+    if (spec.sharp === '#') entry.sharp = '#';
+    layers[id] = entry;
     count += 1;
   }
   return count > 0 ? { layers } : null;
+}
+
+/**
+ * Resolve the fetch URL for a single Salamander sample note (e.g. `Ds4` or `C4`)
+ * from a normalised manifest layer spec. Supports both local `Ds4.mp3` naming
+ * and Salamander CDN `D%234v3.mp3` naming (`sharp: '#'`, `suffix: 'v3'`).
+ */
+export function sampleNoteUrl(spec, note, baseUrl = spec?.baseUrl) {
+  const cleanBase = String(baseUrl || '').trim().replace(/\/$/, '');
+  const ext = (typeof spec?.ext === 'string' && spec.ext.trim() ? spec.ext.trim().replace(/^\./, '') : 'mp3');
+  const suffix = typeof spec?.suffix === 'string' ? spec.suffix.trim() : '';
+  const encodedNote = spec?.sharp === '#' ? String(note).replace('s', '%23') : String(note);
+  return `${cleanBase}/${encodedNote}${suffix}.${ext}`;
 }
 
 /**

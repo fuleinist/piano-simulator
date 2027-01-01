@@ -43,6 +43,7 @@ import {
   DEFAULT_SAMPLE_MANIFEST_URL,
   restrikeMaskTime,
   normaliseSampleManifest,
+  sampleNoteUrl,
   DamperTimeline,
   LID_POSITIONS,
   DEFAULT_LID,
@@ -781,4 +782,79 @@ test('normaliseMidiVelocities handles real bundled MIDI corpus accurately', asyn
   const liszt = load('liszt_consolation3.mid');
   assert.equal(midiVelocityStats(liszt).needsNormalisation, false);
   assert.equal(normaliseMidiVelocities(liszt), liszt);
+});
+
+test('sampleNoteUrl and normaliseSampleManifest support Salamander CDN suffix, sharp encoding, and fallbackBaseUrl', () => {
+  const norm = normaliseSampleManifest({
+    layers: {
+      pp: {
+        baseUrl: 'https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity3@1.0.5/audio',
+        fallbackBaseUrl: 'https://unpkg.com/@audio-samples/piano-mp3-velocity3@1.0.5/audio',
+        suffix: 'v3',
+        sharp: '#',
+        ext: 'mp3',
+      },
+    },
+  });
+  assert.deepEqual(norm, {
+    layers: {
+      pp: {
+        baseUrl: 'https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity3@1.0.5/audio',
+        fallbackBaseUrl: 'https://unpkg.com/@audio-samples/piano-mp3-velocity3@1.0.5/audio',
+        suffix: 'v3',
+        sharp: '#',
+        ext: 'mp3',
+      },
+    },
+  });
+  assert.equal(
+    sampleNoteUrl(norm.layers.pp, 'C4'),
+    'https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity3@1.0.5/audio/C4v3.mp3',
+  );
+  assert.equal(
+    sampleNoteUrl(norm.layers.pp, 'Ds4'),
+    'https://cdn.jsdelivr.net/npm/@audio-samples/piano-mp3-velocity3@1.0.5/audio/D%234v3.mp3',
+  );
+  assert.equal(
+    sampleNoteUrl(norm.layers.pp, 'Fs1', norm.layers.pp.fallbackBaseUrl),
+    'https://unpkg.com/@audio-samples/piano-mp3-velocity3@1.0.5/audio/F%231v3.mp3',
+  );
+  // Local self-hosted naming stays unchanged when suffix/sharp are omitted.
+  assert.equal(
+    sampleNoteUrl({ baseUrl: '/samples/piano/v3/', ext: 'mp3' }, 'Ds4'),
+    '/samples/piano/v3/Ds4.mp3',
+  );
+});
+
+test('public/samples/piano/manifest.json publishes valid progressive pp (v3) and mp (v7) Salamander layers', async () => {
+  const fs = await import('node:fs');
+  const raw = JSON.parse(fs.readFileSync(new URL('../public/samples/piano/manifest.json', import.meta.url), 'utf8'));
+  const norm = normaliseSampleManifest(raw);
+  assert.ok(norm, 'manifest.json must pass normaliseSampleManifest');
+  assert.ok(norm.layers.pp, 'manifest.json must define pp layer');
+  assert.ok(norm.layers.mp, 'manifest.json must define mp layer');
+  assert.equal(norm.layers.pp.suffix, 'v3');
+  assert.equal(norm.layers.mp.suffix, 'v7');
+  assert.equal(norm.layers.pp.sharp, '#');
+  assert.equal(norm.layers.mp.sharp, '#');
+  assert.match(norm.layers.pp.baseUrl, /^https:\/\//);
+  assert.match(norm.layers.pp.fallbackBaseUrl, /^https:\/\//);
+  assert.match(norm.layers.mp.baseUrl, /^https:\/\//);
+  assert.match(norm.layers.mp.fallbackBaseUrl, /^https:\/\//);
+
+  // Hydrated filter cutoffs open smoothly above Tier-0 simulated cutoffs.
+  for (let i = 0; i < VELOCITY_LAYERS.length; i++) {
+    assert.ok(
+      VELOCITY_LAYERS[i].hydratedCutoffHz >= VELOCITY_LAYERS[i].cutoffHz,
+      `layer ${VELOCITY_LAYERS[i].id} hydratedCutoffHz >= cutoffHz`,
+    );
+    if (i > 0) {
+      assert.ok(VELOCITY_LAYERS[i].hydratedCutoffHz >= VELOCITY_LAYERS[i - 1].hydratedCutoffHz);
+    }
+  }
+
+  // SamplerBank uses sampleNoteUrl and relaxes filter cutoff upon hydration.
+  const bankSrc = fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8');
+  assert.match(bankSrc, /sampleNoteUrl\s*\(/);
+  assert.match(bankSrc, /hydratedCutoffHz/);
 });

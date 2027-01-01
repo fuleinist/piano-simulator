@@ -10,7 +10,7 @@
  *   node tools/prepare-salamander.mjs --src /path/to/salamander/48khz24bit --out public/samples/piano
  *
  * Expects ffmpeg on PATH. Encodes 4 velocity layers (v3, v7, v11, v15) across
- * the 30 minor-third notes used by `SAMPLE_NOTES` and writes `layers.json`
+ * the 30 minor-third notes used by `SAMPLE_NOTES` and writes `manifest.json`
  * so `SamplerBank.hydrateLayers(manifest)` can stream and Cache-API-store them
  * progressively behind the instant Tier-0 core bank.
  */
@@ -57,8 +57,14 @@ for (const layer of LAYERS) {
   const layerDir = path.join(args.out, layer.salamander);
   fs.mkdirSync(layerDir, { recursive: true });
   for (const note of SAMPLE_NOTES) {
-    const srcName = `${note}${layer.salamander}.wav`;
-    const input = path.join(args.src, srcName);
+    const sharpNote = note.replace('s', '#');
+    const candidates = [
+      `${note}${layer.salamander}.wav`,
+      `${sharpNote}${layer.salamander}.wav`,
+      `${sharpNote}${layer.salamander}.flac`,
+      `${note}${layer.salamander}.flac`,
+    ];
+    const input = candidates.map((c) => path.join(args.src, c)).find((p) => fs.existsSync(p)) || path.join(args.src, candidates[0]);
     const output = path.join(layerDir, `${note}.${args.ext}`);
     if (!fs.existsSync(input)) {
       console.warn(`Skipping missing source file: ${input}`);
@@ -72,6 +78,6 @@ for (const layer of LAYERS) {
   };
 }
 
-const manifestPath = path.join(args.out, 'layers.json');
+const manifestPath = path.join(args.out, 'manifest.json');
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`Wrote ${manifestPath}`);
