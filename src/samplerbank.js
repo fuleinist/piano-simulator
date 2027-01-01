@@ -2,8 +2,8 @@
 //
 // Tier 0 loads the existing 30 Salamander core MP3s immediately so first-note
 // readiness stays fast. Attacks are routed through 4 velocity layers (pp, mp,
-// mf, ff) with felt-hammer brightness filters and 3 register-aware stereo zones
-// (bass, mid, undamped treble). Optional multi-velocity audio slices (v3, v7,
+// mf, ff) with felt-hammer brightness filters and 4 static stereo register zones
+// (bass, lowMid, highMid, undamped treble). Optional multi-velocity audio slices (v3, v7,
 // v11, v15) can be hydrated progressively in the background and cached via the
 // browser Cache API without blocking playback.
 
