@@ -266,8 +266,8 @@ test('halfPedalRelease smoothly scales release duration across [0.25, 0.75]', ()
 });
 
 test('Voice and Room presets, backdrop mapping, and settings normalisation stay valid', () => {
-  assert.deepEqual(VOICE_ORDER, ['grand', 'upright', 'studio']);
-  assert.deepEqual(ROOM_ORDER, ['dry', 'studio', 'hall', 'cathedral']);
+  assert.deepEqual(VOICE_ORDER, ['grand', 'upright', 'studio', 'intimate']);
+  assert.deepEqual(ROOM_ORDER, ['dry', 'studio', 'chamber', 'hall', 'cathedral']);
   assert.equal(voicePresetFor('unknown').id, DEFAULT_VOICE);
   assert.equal(roomPresetFor('unknown').id, DEFAULT_ROOM);
 
@@ -591,4 +591,35 @@ test('player.js routes reverbReturn post-compressor and inserts a 200 Hz high-pa
   assert.match(playerSrc, /reverbSendHpf\s*=\s*new Tone\.Filter\(/);
   assert.match(playerSrc, /MASTERING_CHAIN\.reverbSendHpfHz/);
   assert.ok(MASTERING_CHAIN.reverbSendHpfHz >= 160 && MASTERING_CHAIN.reverbSendHpfHz <= 240);
+});
+
+test('intimate felt voice and chamber room presets provide warm dark-damped acoustics and soft attack rounding', async () => {
+  const fs = await import('node:fs');
+  const intimate = voicePresetFor('intimate');
+  const chamber = roomPresetFor('chamber');
+
+  assert.equal(intimate.id, 'intimate');
+  assert.ok(intimate.toneOpenHz <= 4000 && intimate.toneOpenHz < VOICE_PRESETS.upright.toneOpenHz, 'intimate voice is audibly darker than upright');
+  assert.ok(intimate.softAttackS > 0 && intimate.softAttackS <= 0.02, 'intimate voice rounds soft-layer attack');
+  assert.equal(VOICE_PRESETS.grand.softAttackS, 0);
+  assert.ok(intimate.eq.high < -2, 'intimate voice rolls off treble smoothly');
+
+  assert.equal(chamber.id, 'chamber');
+  assert.ok(chamber.duration > ROOM_PRESETS.studio.duration && chamber.duration < ROOM_PRESETS.hall.duration);
+  assert.ok(chamber.dampingHz < ROOM_PRESETS.hall.dampingHz, 'chamber room tail is darker than concert hall');
+  assert.ok(chamber.preDelay < ROOM_PRESETS.hall.preDelay, 'chamber room sits closer than concert hall');
+
+  assert.deepEqual(normaliseAudioSettings({ voice: 'intimate', room: 'chamber', lid: 'half', matchBackdrop: false }), {
+    voice: 'intimate',
+    room: 'chamber',
+    lid: 'half',
+    matchBackdrop: false,
+  });
+
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /data-sound-voice="intimate"/, 'index.html exposes Intimate voice button');
+  assert.match(html, /data-sound-room="chamber"/, 'index.html exposes Chamber room button');
+
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(playerSrc, /setSoftAttack\s*\(/, 'Player._applyVoicePreset wires setSoftAttack');
 });

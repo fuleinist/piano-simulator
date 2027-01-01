@@ -552,7 +552,7 @@ export class I18nController {
           setAria($('volume'), 'sound.volumeAria');
           setText($('soundVoiceLabel'), 'sound.voiceLabel');
           setAria(soundSec.querySelector('.sound-voice-row'), 'sound.voiceGroup');
-          for (const id of ['grand', 'upright', 'studio']) {
+          for (const id of ['grand', 'upright', 'studio', 'intimate']) {
             setText(soundSec.querySelector(`[data-sound-voice="${id}"]`), `sound.voice.${id}`);
           }
           setText($('soundLidLabel'), 'sound.lidLabel');
@@ -562,7 +562,7 @@ export class I18nController {
           }
           setText($('soundRoomLabel'), 'sound.roomLabel');
           setAria(soundSec.querySelector('.sound-room-grid'), 'sound.roomGroup');
-          for (const id of ['dry', 'studio', 'hall', 'cathedral']) {
+          for (const id of ['dry', 'studio', 'chamber', 'hall', 'cathedral']) {
             setText(soundSec.querySelector(`[data-sound-room="${id}"]`), `sound.room.${id}`);
           }
           const matchSpan = $('matchBackdropToggle')?.closest('label')?.querySelector('span');

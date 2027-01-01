@@ -126,13 +126,14 @@ export const VELOCITY_LAYERS = Object.freeze([
 
 /** Piano voice presets exposed in the Sound control panel. */
 export const DEFAULT_VOICE = 'grand';
-export const VOICE_ORDER = Object.freeze(['grand', 'upright', 'studio']);
+export const VOICE_ORDER = Object.freeze(['grand', 'upright', 'studio', 'intimate']);
 export const VOICE_PRESETS = Object.freeze({
   grand: Object.freeze({
     id: 'grand',
     panWidth: 1.0,
     toneOpenHz: TONE_FILTER.openHz,
     toneSoftHz: TONE_FILTER.softHz,
+    softAttackS: 0,
     eq: Object.freeze({ low: 0.8, mid: -1.0, high: 0.2 }),
     compressor: Object.freeze({ threshold: -14, ratio: 1.6 }),
   }),
@@ -141,6 +142,7 @@ export const VOICE_PRESETS = Object.freeze({
     panWidth: 0.55,
     toneOpenHz: 9400,
     toneSoftHz: 2600,
+    softAttackS: 0,
     eq: Object.freeze({ low: 2.4, mid: 0.6, high: -3.0 }),
     compressor: Object.freeze({ threshold: -20, ratio: 2.0 }),
   }),
@@ -149,14 +151,24 @@ export const VOICE_PRESETS = Object.freeze({
     panWidth: 0.85,
     toneOpenHz: 12600,
     toneSoftHz: 3100,
+    softAttackS: 0,
     eq: Object.freeze({ low: 1.0, mid: -0.5, high: -0.8 }),
     compressor: Object.freeze({ threshold: -22, ratio: 3.0 }),
+  }),
+  intimate: Object.freeze({
+    id: 'intimate',
+    panWidth: 0.72,
+    toneOpenHz: 3400,
+    toneSoftHz: 1600,
+    softAttackS: 0.012,
+    eq: Object.freeze({ low: 0.6, mid: -1.2, high: -4.2 }),
+    compressor: Object.freeze({ threshold: -15, ratio: 1.5 }),
   }),
 });
 
 /** Room acoustic presets exposed in the Sound control panel. */
 export const DEFAULT_ROOM = 'hall';
-export const ROOM_ORDER = Object.freeze(['dry', 'studio', 'hall', 'cathedral']);
+export const ROOM_ORDER = Object.freeze(['dry', 'studio', 'chamber', 'hall', 'cathedral']);
 export const ROOM_PRESETS = Object.freeze({
   dry: Object.freeze({
     id: 'dry',
@@ -175,6 +187,15 @@ export const ROOM_PRESETS = Object.freeze({
     decay: 3.4,
     dampingHz: 5200,
     seed: 0x53545544,
+  }),
+  chamber: Object.freeze({
+    id: 'chamber',
+    wet: 0.24,
+    duration: 1.75,
+    preDelay: 0.014,
+    decay: 2.5,
+    dampingHz: 2600,
+    seed: 0x4348414d,
   }),
   hall: Object.freeze({
     id: 'hall',
@@ -522,6 +543,7 @@ export const SYMPATHETIC_HARMONICS = Object.freeze([
 export const RESONANCE_VOICE_DEPTH = Object.freeze({
   grand: 1.0,
   studio: 0.72,
+  intimate: 0.62,
   upright: 0.55,
 });
 

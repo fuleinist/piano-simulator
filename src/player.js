@@ -239,6 +239,9 @@ export class Player {
     }
     if (this.samplerBank) {
       this.samplerBank.setPanWidth(imaging.panWidth, rampSeconds);
+      if (typeof this.samplerBank.setSoftAttack === 'function') {
+        this.samplerBank.setSoftAttack(preset.softAttackS || 0);
+      }
     }
     if (this.toneFilter) {
       const targetHz = Math.round(
