@@ -11,6 +11,9 @@ import {
   REVERB_CONFIG,
   TONE_FILTER,
   VELOCITY_CURVE,
+  BALANCE_CURVE,
+  registerBalanceScale,
+  polyphonyHeadroomScale,
   REGISTER_ZONES,
   mapVelocity,
   zoneForMidi,
@@ -83,28 +86,34 @@ test('mapVelocity follows a convex curve with wide pianissimo range and exact en
   assert.equal(mapVelocity(Number.NaN), VELOCITY_CURVE.floor);
 });
 
-test('register zones partition all 88 keys with acoustic release and pianist-perspective pan', () => {
-  assert.equal(REGISTER_ZONES.length, 3);
+test('register zones partition all 88 keys with 4 static stereo zones and acoustic release', () => {
+  assert.equal(REGISTER_ZONES.length, 4);
   assert.equal(REGISTER_ZONES[0].minMidi, MIDI_MIN);
   assert.equal(REGISTER_ZONES[REGISTER_ZONES.length - 1].maxMidi, MIDI_MAX);
+  for (let i = 1; i < REGISTER_ZONES.length; i++) {
+    assert.equal(REGISTER_ZONES[i].minMidi, REGISTER_ZONES[i - 1].maxMidi + 1, 'zones must partition contiguously');
+  }
 
   const bass = zoneForMidi(21);
-  const mid = zoneForMidi(60);
+  const lowMid = zoneForMidi(60);
+  const highMid = zoneForMidi(76);
   const treble = zoneForMidi(96);
 
   assert.equal(bass.id, 'bass');
-  assert.equal(mid.id, 'mid');
+  assert.equal(lowMid.id, 'lowMid');
+  assert.equal(highMid.id, 'highMid');
   assert.equal(treble.id, 'treble');
 
-  // Bass damps slightly slower than mid; treble (MIDI >= 90) rings undamped.
-  assert.ok(bass.release > mid.release, 'bass should damp slightly slower than mid');
+  // Bass damps slightly slower than mid zones; treble (MIDI >= 90) rings undamped.
+  assert.ok(bass.release > lowMid.release, 'bass should damp slightly slower than lowMid');
+  assert.ok(lowMid.release >= highMid.release, 'lowMid release >= highMid release');
   assert.ok(treble.release > 1.2, 'undamped treble should ring out naturally');
-  assert.ok(mid.release >= 0.25 && mid.release <= 0.45, 'mid release should be crisp');
+  assert.ok(lowMid.release >= 0.25 && lowMid.release <= 0.45, 'lowMid release should be crisp');
+  assert.ok(highMid.release >= 0.25 && highMid.release <= 0.45, 'highMid release should be crisp');
 
-  // Pianist perspective: bass left, mid center, treble right.
-  assert.ok(bass.pan < 0 && bass.pan >= -0.4);
-  assert.equal(mid.pan, 0);
-  assert.ok(treble.pan > 0 && treble.pan <= 0.4);
+  // Pianist perspective: strictly monotonic pan left -> right across the 4 static zones.
+  assert.ok(bass.pan < lowMid.pan && lowMid.pan < 0 && highMid.pan > 0 && highMid.pan < treble.pan);
+  assert.ok(bass.pan >= -0.4 && treble.pan <= 0.4);
 
   // Continuous helpers agree with acoustic expectations.
   assert.ok(releaseTimeForMidi(21) > releaseTimeForMidi(60));
@@ -510,14 +519,15 @@ test('player.js wires lid directivity and soundboardImagingFor into voice preset
   assert.match(src, /imaging:\s*soundboardImagingFor\(/);
 });
 
-test('SamplerBank wires mono-bass anchoring into live zone panners and triggerAttack note path', async () => {
+test('SamplerBank wires mono-bass anchoring into static zone panners without per-note panner pulling', async () => {
   const fs = await import('node:fs');
   const sbSrc = fs.readFileSync(new URL('../src/samplerbank.js', import.meta.url), 'utf8');
   assert.match(sbSrc, /monoBassPanScale\s*\(/, 'SamplerBank must apply monoBassPanScale to zone panners');
-  assert.match(
-    sbSrc,
-    /panForMidi\s*\([^)]*monoBass\s*:\s*true/,
-    'SamplerBank.triggerAttack must call panForMidi(..., { monoBass: true })',
+  const triggerBody = sbSrc.slice(sbSrc.indexOf('triggerAttack('), sbSrc.indexOf('triggerRelease('));
+  assert.doesNotMatch(
+    triggerBody,
+    /panner\?\.pan/,
+    'SamplerBank.triggerAttack must not modulate shared zone panners per note',
   );
 });
 
@@ -529,4 +539,51 @@ test('Sound panel exposes open/half/closed lid buttons wired to player.setLid()'
     assert.match(html, new RegExp(`data-sound-lid="${pos}"`), `index.html missing lid button for ${pos}`);
   }
   assert.match(mainSrc, /player\.setLid\s*\(/, 'src/main.js must wire lid buttons to player.setLid()');
+});
+
+test('registerBalanceScale tames low-mid weight, stays unity at C4, and lifts cantabile melody range', () => {
+  assert.equal(registerBalanceScale(60), 1, 'middle C stays exact unity');
+  assert.equal(registerBalanceScale(Number.NaN), 1);
+  const c3 = registerBalanceScale(48);
+  const a0 = registerBalanceScale(21);
+  const e5 = registerBalanceScale(76);
+  const c8 = registerBalanceScale(108);
+
+  assert.equal(c3, BALANCE_CURVE.lowMidMinScale);
+  assert.ok(a0 > c3 && a0 < 1, 'deep bass stays firmer than C3 low-mid dip');
+  assert.equal(e5, BALANCE_CURVE.melodyMaxScale);
+  assert.equal(c8, 1, 'undamped top treble returns to unity');
+});
+
+test('polyphonyHeadroomScale leaves triads untouched and smoothly trims dense pedaled chords', () => {
+  assert.equal(polyphonyHeadroomScale(0), 1);
+  assert.equal(polyphonyHeadroomScale(3), 1);
+  const s6 = polyphonyHeadroomScale(6);
+  const s10 = polyphonyHeadroomScale(10);
+  const s20 = polyphonyHeadroomScale(20);
+  assert.ok(s6 < 1 && s10 < s6 && s20 <= s10 && s20 >= BALANCE_CURVE.polyphonyMinScale);
+});
+
+test('mapVelocity separates right-hand melody from left-hand accompaniment and applies register/polyphony balance', () => {
+  const neutral = mapVelocity(0.55);
+  const lhAccomp = mapVelocity(0.55, { hand: 'L', melody: false });
+  const rhMelody = mapVelocity(0.55, { hand: 'R', melody: true });
+  assert.ok(lhAccomp < neutral && neutral < rhMelody, 'LH accompaniment < neutral < RH melody');
+
+  const c3 = mapVelocity(0.55, { midi: 48 });
+  const c4 = mapVelocity(0.55, { midi: 60 });
+  const e5 = mapVelocity(0.55, { midi: 76 });
+  assert.ok(c3 < c4 && c4 < e5, 'register balance tames C3 and lifts E5');
+
+  const dense = mapVelocity(0.55, { midi: 60, sounding: 10 });
+  assert.ok(dense < c4, 'dense polyphony trims attack headroom');
+});
+
+test('player.js routes reverbReturn post-compressor and inserts a 200 Hz high-pass filter on the reverb send', async () => {
+  const fs = await import('node:fs');
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(playerSrc, /reverbReturn\s*=\s*new Tone\.Gain\(preset\.wet\)\.connect\(this\.limiter\)/);
+  assert.match(playerSrc, /reverbSendHpf\s*=\s*new Tone\.Filter\(/);
+  assert.match(playerSrc, /MASTERING_CHAIN\.reverbSendHpfHz/);
+  assert.ok(MASTERING_CHAIN.reverbSendHpfHz >= 160 && MASTERING_CHAIN.reverbSendHpfHz <= 240);
 });

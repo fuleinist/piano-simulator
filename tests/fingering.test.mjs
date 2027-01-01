@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { splitHands, assignFingering } from '../src/fingering.js';
+import { splitHands, assignFingering, markMelody } from '../src/fingering.js';
 
 const note = (over) => ({ midi: 60, time: 0, duration: 0.5, velocity: 0.6, track: 0, ...over });
 
@@ -375,4 +375,23 @@ test('ascending fast C-major scale uses thumb-under crossing instead of non-thum
       assert.equal(out[i].finger, 1, `ascending RH crossing at index ${i} should tuck the thumb under`);
     }
   }
+});
+
+test('markMelody keeps solo left-hand arpeggios as accompaniment while a right-hand melody phrase is active', () => {
+  const notes = [
+    { midi: 48, time: 0.0, duration: 0.5, velocity: 0.6, hand: 'L' },
+    { midi: 76, time: 0.0, duration: 1.0, velocity: 0.6, hand: 'R' },
+    { midi: 55, time: 0.25, duration: 0.5, velocity: 0.6, hand: 'L' },
+    { midi: 60, time: 0.5, duration: 0.5, velocity: 0.6, hand: 'L' },
+    { midi: 79, time: 0.75, duration: 0.5, velocity: 0.6, hand: 'R' },
+    // Far later solo left-hand melody (no RH nearby) still gets promoted
+    { midi: 52, time: 3.0, duration: 0.5, velocity: 0.6, hand: 'L' },
+  ];
+  markMelody(notes);
+  assert.equal(notes[0].melody, false, 'simultaneous LH bass is not melody');
+  assert.equal(notes[1].melody, true, 'simultaneous RH top note is melody');
+  assert.equal(notes[2].melody, false, 'mid-phrase LH arpeggio note stays accompaniment');
+  assert.equal(notes[3].melody, false, 'mid-phrase LH arpeggio note stays accompaniment');
+  assert.equal(notes[4].melody, true, 'next RH melody note is melody');
+  assert.equal(notes[5].melody, true, 'isolated solo LH melody without nearby RH is promoted');
 });

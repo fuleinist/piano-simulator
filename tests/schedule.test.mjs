@@ -122,3 +122,19 @@ test('the events come out in time order', () => {
     'every note starts once');
   assert.equal(schedule.sounding, 0);
 });
+
+test('schedule applies hand voicing, register balance, and polyphony headroom to attacks', () => {
+  const sink = recorder();
+  const notes = [
+    { midi: 48, time: 0, duration: 2, velocity: 0.6, hand: 'L', melody: false },
+    { midi: 55, time: 0, duration: 2, velocity: 0.6, hand: 'L', melody: false },
+    { midi: 76, time: 0, duration: 2, velocity: 0.6, hand: 'R', melody: true },
+  ];
+  const schedule = new NoteSchedule(notes);
+  schedule.pump(3, sink);
+  const attacks = sink.out.filter(([kind]) => kind === 'on');
+  assert.equal(attacks.length, 3);
+  const lhC3 = attacks.find(([, midi]) => midi === 48)[3];
+  const rhE5 = attacks.find(([, midi]) => midi === 76)[3];
+  assert.ok(rhE5 > lhC3 * 1.25, `expected RH melody (${rhE5}) clearly above LH C3 accompaniment (${lhC3})`);
+});

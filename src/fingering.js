@@ -700,17 +700,59 @@ export function assignFingering(notes) {
   return split;
 }
 
+// Phrasing window (seconds) around a right-hand melodic phrase during which
+// solo left-hand accompaniment notes are not promoted to melody.
+const MELODY_RH_PHRASE_WINDOW = 0.6;
+
 // Melody flag: the highest note of each simultaneous group carries the tune.
-// Used by the bar renderer: melody + loud notes draw wide, soft notes thin.
+// When hand assignments are present, right-hand voices take priority and solo
+// left-hand arpeggios during an active right-hand phrase remain accompaniment.
+// Used by both the audio voicing balance and the bar renderer.
 export function markMelody(notes) {
   const sorted = [...notes].sort((a, b) => a.time - b.time);
+  const rhTimes = [];
+  for (let idx = 0; idx < sorted.length; idx++) {
+    if (sorted[idx].hand === 'R') rhTimes.push(sorted[idx].time);
+  }
+  let rhPtr = 0;
   let i = 0;
   while (i < sorted.length) {
     let j = i;
     while (j + 1 < sorted.length && sorted[j + 1].time - sorted[i].time <= CHORD_WINDOW) j++;
-    let top = i;
-    for (let k = i; k <= j; k++) if (sorted[k].midi > sorted[top].midi) top = k;
-    for (let k = i; k <= j; k++) sorted[k].melody = k === top;
+    const groupTime = sorted[i].time;
+
+    let hasR = false;
+    let hasL = false;
+    for (let k = i; k <= j; k++) {
+      if (sorted[k].hand === 'R') hasR = true;
+      else if (sorted[k].hand === 'L') hasL = true;
+    }
+
+    if (hasR) {
+      let top = -1;
+      for (let k = i; k <= j; k++) {
+        if (sorted[k].hand === 'R' && (top === -1 || sorted[k].midi > sorted[top].midi)) top = k;
+      }
+      for (let k = i; k <= j; k++) sorted[k].melody = k === top;
+    } else if (hasL && rhTimes.length > 0) {
+      while (rhPtr + 1 < rhTimes.length && rhTimes[rhPtr] < groupTime - MELODY_RH_PHRASE_WINDOW) {
+        rhPtr++;
+      }
+      const rhNearby =
+        Math.abs(rhTimes[rhPtr] - groupTime) <= MELODY_RH_PHRASE_WINDOW ||
+        (rhPtr + 1 < rhTimes.length && Math.abs(rhTimes[rhPtr + 1] - groupTime) <= MELODY_RH_PHRASE_WINDOW);
+      if (rhNearby) {
+        for (let k = i; k <= j; k++) sorted[k].melody = false;
+      } else {
+        let top = i;
+        for (let k = i; k <= j; k++) if (sorted[k].midi > sorted[top].midi) top = k;
+        for (let k = i; k <= j; k++) sorted[k].melody = k === top;
+      }
+    } else {
+      let top = i;
+      for (let k = i; k <= j; k++) if (sorted[k].midi > sorted[top].midi) top = k;
+      for (let k = i; k <= j; k++) sorted[k].melody = k === top;
+    }
     i = j + 1;
   }
   return notes;
