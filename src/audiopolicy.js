@@ -771,14 +771,14 @@ export function soundboardImagingFor({ voice = DEFAULT_VOICE, lid = DEFAULT_LID 
     monoBassCrossoverMidi: SOUNDBOARD_IMAGING.monoBassCrossoverMidi,
   });
 }
+
 // ── Per-MIDI dynamic velocity normalizer (Phase 4, #198) ──────────────────
 
 export const VELOCITY_NORMALISER = Object.freeze({
   minNotes: 8,
-  hotMedianThreshold: 0.72,
+  hotMedianThreshold: 0.62,
   narrowSpreadThreshold: 0.25,
   targetMedian: 0.52,
-  maxVelocity: 0.96,
 });
 
 function percentile(sorted, q) {
@@ -792,7 +792,7 @@ function percentile(sorted, q) {
 
 /**
  * Inspect the velocity distribution of a parsed MIDI note array.
- * Detects overly hot, dynamically narrow MIDIs (`p50 > 0.72` and
+ * Detects overly hot, dynamically narrow MIDIs (`p50 > 0.62` and
  * `p90 - p10 < 0.25`) that would otherwise stay pinned in the bright upper
  * velocity filter layers.
  */
@@ -835,7 +835,7 @@ export function normaliseMidiVelocities(notes) {
     if (!n || !Number.isFinite(n.velocity) || n.velocity <= 0) return n;
     return {
       ...n,
-      velocity: clamp(n.velocity * scale, 0, VELOCITY_NORMALISER.maxVelocity),
+      velocity: clamp(n.velocity * scale, 0, 1),
     };
   });
 }
