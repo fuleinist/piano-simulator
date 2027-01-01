@@ -49,6 +49,9 @@ import {
   SOUNDBOARD_IMAGING,
   monoBassPanScale,
   soundboardImagingFor,
+  VELOCITY_NORMALISER,
+  midiVelocityStats,
+  normaliseMidiVelocities,
 } from '../src/audiopolicy.js';
 import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
@@ -617,4 +620,63 @@ test('intimate felt voice and chamber room presets provide warm dark-damped acou
 
   const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
   assert.match(playerSrc, /setSoftAttack\s*\(/, 'Player._applyVoicePreset wires setSoftAttack');
+});
+
+test('normaliseMidiVelocities recenters hot narrow MIDIs and leaves expressive MIDIs untouched', async () => {
+  const fs = await import('node:fs');
+
+  // Hot, flat MIDI (velocities 0.76..0.88 -> p50 ~0.82, spread < 0.25)
+  const hotFlat = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60 + (i % 8),
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.76 + (i % 4) * 0.04,
+    hand: i % 2 === 0 ? 'R' : 'L',
+    melody: i % 2 === 0,
+  }));
+  const hotStats = midiVelocityStats(hotFlat);
+  assert.equal(hotStats.needsNormalisation, true);
+  assert.ok(hotStats.p50 > VELOCITY_NORMALISER.hotMedianThreshold);
+  assert.ok(hotStats.spread < VELOCITY_NORMALISER.narrowSpreadThreshold);
+
+  const norm = normaliseMidiVelocities(hotFlat);
+  assert.notEqual(norm, hotFlat, 'hot flat MIDI returns a new normalized array');
+  const normStats = midiVelocityStats(norm);
+  assert.ok(
+    Math.abs(normStats.p50 - VELOCITY_NORMALISER.targetMedian) < 0.01,
+    `expected normalized median ~${VELOCITY_NORMALISER.targetMedian}, got ${normStats.p50}`,
+  );
+  // Relative ordering and metadata (hand, melody) are preserved.
+  assert.ok(norm[3].velocity > norm[0].velocity, 'relative accents preserved');
+  assert.equal(norm[0].hand, 'R');
+  assert.equal(norm[0].melody, true);
+  assert.equal(norm[1].hand, 'L');
+
+  // Already-expressive MIDI (wide spread 0.22..0.94) passes through untouched.
+  const expressive = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60,
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.22 + (i / 15) * 0.72,
+  }));
+  assert.equal(midiVelocityStats(expressive).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(expressive), expressive);
+
+  // Quiet narrow MIDI (p50 ~0.40) passes through untouched.
+  const quiet = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60,
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.36 + (i % 4) * 0.03,
+  }));
+  assert.equal(midiVelocityStats(quiet).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(quiet), quiet);
+
+  // Short note arrays (< minNotes) pass through untouched.
+  const shortArr = [{ midi: 60, time: 0, duration: 0.5, velocity: 0.85 }];
+  assert.equal(normaliseMidiVelocities(shortArr), shortArr);
+
+  // Player.loadBuffer wires normaliseMidiVelocities right after markMelody(assignFingering(raw)).
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(playerSrc, /normaliseMidiVelocities\s*\(\s*markMelody\s*\(\s*assignFingering\s*\(/);
 });

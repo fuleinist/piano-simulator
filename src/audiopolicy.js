@@ -769,3 +769,71 @@ export function soundboardImagingFor({ voice = DEFAULT_VOICE, lid = DEFAULT_LID 
     monoBassCrossoverMidi: SOUNDBOARD_IMAGING.monoBassCrossoverMidi,
   });
 }
+// ── Per-MIDI dynamic velocity normalizer (Phase 4, #198) ──────────────────
+
+export const VELOCITY_NORMALISER = Object.freeze({
+  minNotes: 8,
+  hotMedianThreshold: 0.72,
+  narrowSpreadThreshold: 0.25,
+  targetMedian: 0.52,
+  maxVelocity: 0.96,
+});
+
+function percentile(sorted, q) {
+  if (!sorted.length) return 0;
+  const idx = (sorted.length - 1) * clamp(q, 0, 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+/**
+ * Inspect the velocity distribution of a parsed MIDI note array.
+ * Detects overly hot, dynamically narrow MIDIs (`p50 > 0.72` and
+ * `p90 - p10 < 0.25`) that would otherwise stay pinned in the bright upper
+ * velocity filter layers.
+ */
+export function midiVelocityStats(notes) {
+  if (!Array.isArray(notes) || notes.length === 0) {
+    return { count: 0, p10: 0, p50: 0, p90: 0, spread: 0, needsNormalisation: false, scale: 1 };
+  }
+  const vels = [];
+  for (let i = 0; i < notes.length; i++) {
+    const v = notes[i]?.velocity;
+    if (Number.isFinite(v) && v > 0) vels.push(clamp(v, 0, 1));
+  }
+  if (vels.length < VELOCITY_NORMALISER.minNotes) {
+    return { count: vels.length, p10: 0, p50: 0, p90: 0, spread: 0, needsNormalisation: false, scale: 1 };
+  }
+  vels.sort((a, b) => a - b);
+  const p10 = percentile(vels, 0.1);
+  const p50 = percentile(vels, 0.5);
+  const p90 = percentile(vels, 0.9);
+  const spread = p90 - p10;
+  const needsNormalisation = (
+    p50 > VELOCITY_NORMALISER.hotMedianThreshold
+    && spread < VELOCITY_NORMALISER.narrowSpreadThreshold
+  );
+  const scale = needsNormalisation ? (VELOCITY_NORMALISER.targetMedian / p50) : 1;
+  return { count: vels.length, p10, p50, p90, spread, needsNormalisation, scale };
+}
+
+/**
+ * Smoothly recenter hot, dynamically narrow MIDI files toward a musical
+ * working median (`~0.52`) while preserving relative dynamic accents and
+ * leaving already-expressive MIDIs untouched.
+ */
+export function normaliseMidiVelocities(notes) {
+  if (!Array.isArray(notes) || notes.length === 0) return notes;
+  const stats = midiVelocityStats(notes);
+  if (!stats.needsNormalisation) return notes;
+  const { scale } = stats;
+  return notes.map((n) => {
+    if (!n || !Number.isFinite(n.velocity) || n.velocity <= 0) return n;
+    return {
+      ...n,
+      velocity: clamp(n.velocity * scale, 0, VELOCITY_NORMALISER.maxVelocity),
+    };
+  });
+}

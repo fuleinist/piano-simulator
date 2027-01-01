@@ -24,6 +24,7 @@ import {
   toneCutoffHz,
   generateHallIRSamples,
   DamperTimeline,
+  normaliseMidiVelocities,
 } from './audiopolicy.js';
 
 const Midi = MidiNS.Midi || (MidiNS.default && MidiNS.default.Midi) || MidiNS.default;
@@ -297,7 +298,7 @@ export class Player {
       }
     });
     raw.sort((a, b) => a.time - b.time || a.midi - b.midi);
-    const assigned = markMelody(assignFingering(raw));
+    const assigned = normaliseMidiVelocities(markMelody(assignFingering(raw)));
     this.notes = assigned;
     this.duration = Math.max(midi.duration, ...assigned.map((n) => n.time + n.duration), 1);
     const events = collectPedals(midi.tracks);
