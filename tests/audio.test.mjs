@@ -49,6 +49,9 @@ import {
   SOUNDBOARD_IMAGING,
   monoBassPanScale,
   soundboardImagingFor,
+  VELOCITY_NORMALISER,
+  midiVelocityStats,
+  normaliseMidiVelocities,
 } from '../src/audiopolicy.js';
 import { SympatheticResonanceBus } from '../src/resonance.js';
 import { NoteSchedule } from '../src/schedule.js';
@@ -622,4 +625,160 @@ test('intimate felt voice and chamber room presets provide warm dark-damped acou
 
   const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
   assert.match(playerSrc, /setSoftAttack\s*\(/, 'Player._applyVoicePreset wires setSoftAttack');
+});
+
+test('normaliseMidiVelocities recenters hot narrow MIDIs and leaves expressive MIDIs untouched', async () => {
+  const fs = await import('node:fs');
+
+  // Hot, flat MIDI (velocities 0.76..0.88 -> p50 ~0.82, spread < 0.25)
+  const hotFlat = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60 + (i % 8),
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.76 + (i % 4) * 0.04,
+    hand: i % 2 === 0 ? 'R' : 'L',
+    melody: i % 2 === 0,
+  }));
+  const hotStats = midiVelocityStats(hotFlat);
+  assert.equal(hotStats.needsNormalisation, true);
+  assert.ok(hotStats.p50 > VELOCITY_NORMALISER.hotMedianThreshold);
+  assert.ok(hotStats.spread < VELOCITY_NORMALISER.narrowSpreadThreshold);
+
+  const norm = normaliseMidiVelocities(hotFlat);
+  assert.notEqual(norm, hotFlat, 'hot flat MIDI returns a new normalized array');
+  const normStats = midiVelocityStats(norm);
+  assert.ok(
+    Math.abs(normStats.p50 - VELOCITY_NORMALISER.targetMedian) < 0.01,
+    `expected normalized median ~${VELOCITY_NORMALISER.targetMedian}, got ${normStats.p50}`,
+  );
+  // Relative ordering and metadata (hand, melody) are preserved.
+  assert.ok(norm[3].velocity > norm[0].velocity, 'relative accents preserved');
+  assert.equal(norm[0].hand, 'R');
+  assert.equal(norm[0].melody, true);
+  assert.equal(norm[1].hand, 'L');
+
+  // Already-expressive MIDI (wide spread 0.22..0.94) passes through untouched.
+  const expressive = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60,
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.22 + (i / 15) * 0.72,
+  }));
+  assert.equal(midiVelocityStats(expressive).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(expressive), expressive);
+
+  // Quiet narrow MIDI (p50 ~0.40) passes through untouched.
+  const quiet = Array.from({ length: 16 }, (_, i) => ({
+    midi: 60,
+    time: i * 0.25,
+    duration: 0.25,
+    velocity: 0.36 + (i % 4) * 0.03,
+  }));
+  assert.equal(midiVelocityStats(quiet).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(quiet), quiet);
+
+  // Short note arrays (< minNotes) pass through untouched.
+  const shortArr = [{ midi: 60, time: 0, duration: 0.5, velocity: 0.85 }];
+  assert.equal(normaliseMidiVelocities(shortArr), shortArr);
+
+  // Player.loadBuffer wires normaliseMidiVelocities right after markMelody(assignFingering(raw)).
+  const playerSrc = fs.readFileSync(new URL('../src/player.js', import.meta.url), 'utf8');
+  assert.match(playerSrc, /normaliseMidiVelocities\s*\(\s*markMelody\s*\(\s*assignFingering\s*\(/);
+});
+
+/**
+ * Minimal pure-JS Standard MIDI File Note-On velocity reader (skips channel 9
+ * percussion and out-of-range pitches) so Node tests can verify real bundled
+ * MIDI files in `public/midi/` without external parser dependencies.
+ */
+function readMidiNoteVelocities(buf) {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 0;
+  const readU32 = () => { const v = view.getUint32(pos); pos += 4; return v; };
+  const readU16 = () => { const v = view.getUint16(pos); pos += 2; return v; };
+  const readVarLen = () => {
+    let v = 0;
+    while (pos < view.byteLength) {
+      const b = view.getUint8(pos++);
+      v = (v << 7) | (b & 0x7f);
+      if ((b & 0x80) === 0) break;
+    }
+    return v;
+  };
+  pos += 4; // 'MThd'
+  const hdrLen = readU32();
+  pos += 2; // format
+  const nTracks = readU16();
+  pos = 8 + hdrLen;
+
+  const notes = [];
+  for (let t = 0; t < nTracks && pos + 8 <= view.byteLength; t++) {
+    pos += 4; // 'MTrk'
+    const trkLen = readU32();
+    const end = pos + trkLen;
+    let runningStatus = 0;
+    while (pos < end) {
+      readVarLen(); // delta-time
+      let status = view.getUint8(pos);
+      if (status & 0x80) {
+        pos += 1;
+        if (status < 0xf0) runningStatus = status;
+      } else {
+        status = runningStatus;
+      }
+      if (status === 0xff) {
+        pos += 1; // meta type
+        const len = readVarLen();
+        pos += len;
+      } else if (status === 0xf0 || status === 0xf7) {
+        const len = readVarLen();
+        pos += len;
+      } else {
+        const type = status & 0xf0;
+        const ch = status & 0x0f;
+        const d1 = view.getUint8(pos++);
+        const d2 = (type === 0xc0 || type === 0xd0) ? 0 : view.getUint8(pos++);
+        if (type === 0x90 && d2 > 0 && ch !== 9 && d1 >= MIDI_MIN && d1 <= MIDI_MAX) {
+          notes.push({ midi: d1, velocity: d2 / 127 });
+        }
+      }
+    }
+    pos = end;
+  }
+  return notes;
+}
+
+test('normaliseMidiVelocities handles real bundled MIDI corpus accurately', async () => {
+  const fs = await import('node:fs');
+  const load = (file) => readMidiNoteVelocities(fs.readFileSync(new URL(`../public/midi/${file}`, import.meta.url)));
+
+  // Flat hot MIDI (Comptine: constant vel 80/127 ~= 0.630, spread 0) -> normalized to ~0.52.
+  const comptine = load('comptine.mid');
+  const comptineStats = midiVelocityStats(comptine);
+  assert.equal(comptineStats.needsNormalisation, true, `expected comptine to normalize, got ${JSON.stringify(comptineStats)}`);
+  const comptineNorm = normaliseMidiVelocities(comptine);
+  assert.ok(
+    Math.abs(midiVelocityStats(comptineNorm).p50 - VELOCITY_NORMALISER.targetMedian) < 0.01,
+    'comptine median recenters near targetMedian',
+  );
+
+  // Hot narrow MIDI (River Flows in You: p50 ~= 0.630, spread ~= 0.142) -> normalized to ~0.52.
+  const river = load('river_flows_in_you.mid');
+  const riverStats = midiVelocityStats(river);
+  assert.equal(riverStats.needsNormalisation, true, `expected river_flows_in_you to normalize, got ${JSON.stringify(riverStats)}`);
+  const riverNorm = normaliseMidiVelocities(river);
+  assert.ok(
+    Math.abs(midiVelocityStats(riverNorm).p50 - VELOCITY_NORMALISER.targetMedian) < 0.01,
+    'river_flows_in_you median recenters near targetMedian',
+  );
+
+  // Quiet flat MIDI (The Entertainer: p50 ~= 0.394, spread 0) -> untouched.
+  const entertainer = load('entertainer.mid');
+  assert.equal(midiVelocityStats(entertainer).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(entertainer), entertainer);
+
+  // Expressive loud MIDI (Liszt Consolation No. 3: p50 ~= 0.709, spread ~= 0.291) -> untouched.
+  const liszt = load('liszt_consolation3.mid');
+  assert.equal(midiVelocityStats(liszt).needsNormalisation, false);
+  assert.equal(normaliseMidiVelocities(liszt), liszt);
 });
