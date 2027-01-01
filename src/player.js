@@ -109,7 +109,7 @@ export class Player {
     });
     this._buildReverb();
 
-    // Progressive multi-velocity sampler bank (4 static stereo zones x 4 velocity
+    // Progressive multi-velocity sampler bank (3 register zones x 4 velocity
     // timbre layers) sharing Tier-0 instant core buffers.
     this.samplerBank = new SamplerBank({
       destination: this.toneFilter,
@@ -232,6 +232,9 @@ export class Player {
     }
     if (this.samplerBank) {
       this.samplerBank.setPanWidth(imaging.panWidth, rampSeconds);
+      if (typeof this.samplerBank.setSoftAttack === 'function') {
+        this.samplerBank.setSoftAttack(preset.softAttackS || 0);
+      }
     }
     if (this.toneFilter) {
       const targetHz = Math.round(

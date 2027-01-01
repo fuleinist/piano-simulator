@@ -2,10 +2,10 @@
 //
 // Tier 0 loads the existing 30 Salamander core MP3s immediately so first-note
 // readiness stays fast. Attacks are routed through 4 velocity layers (pp, mp,
-// mf, ff) with felt-hammer brightness filters and 4 register-aware static stereo
-// zones (bass, lowMid, highMid, undamped treble). Optional multi-velocity audio
-// slices (v3, v7, v11, v15) can be hydrated progressively in the background and
-// cached via the browser Cache API without blocking playback.
+// mf, ff) with felt-hammer brightness filters and 3 register-aware stereo zones
+// (bass, mid, undamped treble). Optional multi-velocity audio slices (v3, v7,
+// v11, v15) can be hydrated progressively in the background and cached via the
+// browser Cache API without blocking playback.
 
 import * as Tone from 'tone';
 import { noteName } from './layout.js';
@@ -51,6 +51,7 @@ export class SamplerBank {
     // mono-bass anchoring. Keeping zone panners static prevents arpeggios from
     // pulling already-ringing sustained notes across the stereo field.
     this._panWidth = 1.0;
+    this._softAttackS = 0;
     this.zones = new Map();
     for (const zone of REGISTER_ZONES) {
       const midMidi = (zone.minMidi + zone.maxMidi) * 0.5;
@@ -175,6 +176,24 @@ export class SamplerBank {
   }
 
   /**
+   * Apply optional felt-hammer soft-attack rounding (seconds) to the `pp` and
+   * `mp` velocity layers so intimate/felt presets smooth out bright Tier-0
+   * strike transients while keeping `mf`/`ff` attacks crisp.
+   */
+  setSoftAttack(seconds = 0) {
+    const clamped = Number.isFinite(seconds) ? Math.max(0, Math.min(0.03, seconds)) : 0;
+    this._softAttackS = clamped;
+    if (!this.ready) return;
+    for (const entry of this.zones.values()) {
+      for (const [id, layerEntry] of entry.layers.entries()) {
+        if (!layerEntry.sampler) continue;
+        const attack = id === 'pp' ? clamped : (id === 'mp' ? clamped * 0.65 : 0);
+        layerEntry.sampler.attack = attack;
+      }
+    }
+  }
+
+  /**
    * Adjust damped register (bass & mid) release duration for continuous
    * half-pedaling (`0..1`). Undamped treble keeps its natural ring-out.
    */
@@ -223,8 +242,10 @@ export class SamplerBank {
         for (const entry of this.zones.values()) {
           const layerEntry = entry.layers.get(layer.id);
           if (!layerEntry) continue;
+          const layerAttack = layer.id === 'pp' ? this._softAttackS : (layer.id === 'mp' ? this._softAttackS * 0.65 : 0);
           const nextSampler = new Tone.Sampler({
             urls: loaded,
+            attack: layerAttack,
             release: entry.zone.release,
             volume: MASTERING_CHAIN.samplerVolumeDb,
           }).connect(layerEntry.filter);
