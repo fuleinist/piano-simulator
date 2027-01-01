@@ -76,7 +76,7 @@ export const TONE_FILTER = Object.freeze({
 export const VELOCITY_CURVE = Object.freeze({
   floor: 0.08,
   exponent: 1.55,
-  melodyLift: 0.08,
+  melodyLift: 0.10,
   accompanimentScale: 0.86,
   softScale: 0.6,
 });
@@ -158,10 +158,10 @@ export const VOICE_PRESETS = Object.freeze({
   intimate: Object.freeze({
     id: 'intimate',
     panWidth: 0.72,
-    toneOpenHz: 6800,
-    toneSoftHz: 2100,
+    toneOpenHz: 3400,
+    toneSoftHz: 1600,
     softAttackS: 0.012,
-    eq: Object.freeze({ low: 0.6, mid: -1.2, high: -2.8 }),
+    eq: Object.freeze({ low: 0.6, mid: -1.2, high: -4.2 }),
     compressor: Object.freeze({ threshold: -15, ratio: 1.5 }),
   }),
 });
@@ -239,18 +239,6 @@ function clamp(value, lo, hi) {
 }
 
 /**
- * Map a normalized MIDI note velocity [0..1] through an acoustic piano dynamic
- * curve, applying optional melody voicing lift and una corda soft-pedal scaling.
- *
- * Guarantees exact endpoints:
- *   mapVelocity(1) === 1
- *   mapVelocity(1, { soft: true }) === 0.6
- *
- * @param {number} rawVelocity MIDI velocity in [0, 1]
- * @param {{ soft?: boolean, melody?: boolean }} [options]
- * @returns {number} mapped trigger velocity in [0, 1]
- */
-/**
  * Smooth register loudness compensation multiplier in [0.86, 1.06].
  * - Attenuates heavy low-mid sample weight around C3 (MIDI 48) while keeping
  *   deep sub-bass fundamentals (A0–C2) anchored.
@@ -293,6 +281,19 @@ export function polyphonyHeadroomScale(sounding = 0) {
   return clamp(1 / Math.pow(ratio, BALANCE_CURVE.polyphonyExponent), BALANCE_CURVE.polyphonyMinScale, 1);
 }
 
+/**
+ * Map a normalized MIDI note velocity [0..1] through an acoustic piano dynamic
+ * curve, applying optional melody voicing lift, left-hand accompaniment trim,
+ * register loudness balance, polyphony headroom scaling, and una corda soft-pedal scaling.
+ *
+ * Guarantees exact endpoints:
+ *   mapVelocity(1) === 1
+ *   mapVelocity(1, { soft: true }) === 0.6
+ *
+ * @param {number} rawVelocity MIDI velocity in [0, 1]
+ * @param {{ soft?: boolean, melody?: boolean, hand?: string | null, midi?: number | null, sounding?: number }} [options]
+ * @returns {number} mapped trigger velocity in [0, 1]
+ */
 export function mapVelocity(
   rawVelocity,
   { soft = false, melody = false, hand = null, midi = null, sounding = 0 } = {},
@@ -301,7 +302,7 @@ export function mapVelocity(
   let level = VELOCITY_CURVE.floor + (1 - VELOCITY_CURVE.floor) * (v ** VELOCITY_CURVE.exponent);
   if (v > 0) {
     if (melody) {
-      level = Math.min(1, level + VELOCITY_CURVE.melodyLift);
+      level += (1 - level) * VELOCITY_CURVE.melodyLift;
     } else if (hand === 'L') {
       level *= VELOCITY_CURVE.accompanimentScale;
     }
@@ -370,8 +371,9 @@ export function halfPedalRelease(baseRelease, damperDepth = 0) {
 }
 
 /**
- * Pianist-perspective stereo pan position in [-width, +width] for a MIDI note.
- * Bass keys sit slightly left, treble keys sit slightly right, middle keys center.
+ * Public pure geometry helper: pianist-perspective stereo pan position in
+ * [-width, +width] for a MIDI note (bass left, treble right, middle center).
+ * Retained as a public export; SamplerBank uses static per-zone panners.
  */
 export function panForMidi(midi, width = 0.32, { monoBass = false } = {}) {
   const w = clamp(width, 0, 1);
