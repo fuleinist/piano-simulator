@@ -18,6 +18,7 @@ import { createHandSkinMaterial } from './handmaterial.js';
 import {
   SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact,
   fingerTip, fingerTipInto, chooseFingers, placeFingers, reachRange,
+  OUTER_SPLAY_MAX_RAD, MIN_TIP_GAP,
 } from './handrig.js';
 import {
   travelLead, easeInOut, blendPose,
@@ -565,6 +566,7 @@ export class RiggedHand {
     this.tipPositions.fill(Number.NaN);
     this._tipWorldBuf = new Float32Array(3);
     this._tipWorldVec = new THREE.Vector3();
+    this._basePoseAbduction = new Float32Array(6);
 
     if (forearm) {
       this.forearm = buildForearmMesh(this.rig, forearm, button);
@@ -1421,6 +1423,25 @@ export class RiggedHand {
           base[i] = curBase + (rest[i] - curBase) * rate;
         }
 
+        // Phase 3: ensure an idle, non-anchored finger never clips a raised black key
+        // while unwinding from a prior strike or traversing across spans.
+        if (this._anchorWeight[finger] <= 0) {
+          this._worldTip(finger, base, abd, tipVec);
+          const surfY = keyTopAtX(tipVec.x, tipVec.z);
+          if (tipVec.y < surfY + SYMPATHETIC_MIN_CLEARANCE) {
+            let lo = 0, hi = 1;
+            for (let k = 0; k < 8; k++) {
+              const mid = (lo + hi) * 0.5;
+              for (let i = 0; i < curCurls.length; i++) cand[i] = base[i] * mid;
+              this._worldTip(finger, cand, abd, tipVec);
+              if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) lo = mid;
+              else hi = mid;
+            }
+            for (let i = 0; i < curCurls.length; i++) base[i] *= lo;
+            if (symp > 0) symp = 0;
+          }
+        }
+
         if (symp !== 0) {
           this._worldTip(finger, base, abd, tipVec);
           const baseX = tipVec.x;
@@ -1474,6 +1495,17 @@ export class RiggedHand {
             this._worldTip(finger, cand, abd, tipVec);
             const surfaceY = Math.max(baseSurfaceY, keyTopAtX(tipVec.x, tipVec.z));
             symp = clampSympatheticByClearance(symp, baseY, tipVec.y, surfaceY);
+            if (symp > 0) {
+              for (let i = 0; i < curCurls.length; i++) {
+                const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+                cand[i] = base[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+              }
+              this._worldTip(finger, cand, abd, tipVec);
+              const verifySurfaceY = Math.max(surfaceY, keyTopAtX(tipVec.x, tipVec.z));
+              if (tipVec.y < verifySurfaceY + SYMPATHETIC_MIN_CLEARANCE) {
+                symp = 0;
+              }
+            }
           }
         }
 
@@ -1503,6 +1535,7 @@ export class RiggedHand {
     );
     for (let f = 1; f <= 5; f++) {
       let abduction = pose.abduction[f] || 0;
+      this._basePoseAbduction[f] = abduction;
       // Phase 2: anticipatory pre-spread for idle, non-sustaining fingers and
       // early thumb-under CMC tuck before onset (applied before `_curl()` so
       // sympathetic tip-clearance clamps evaluate the exact final abduction).
@@ -1607,6 +1640,56 @@ export class RiggedHand {
       .multiply(this.rollQuat)
       .multiply(this.tilt);
     this._invExtraQuat.copy(this._extraQuat).invert();
+
+    // Phase 3: clamp idle abduction offsets (anticipation / outer sympathetic splay)
+    // against world-space keyTopAtX clearance so idle tips never clip raised black keys.
+    const tipVec = this._sympTipVec;
+    const cTo = tr.to;
+    for (let f = 1; f <= 5; f++) {
+      const isIdle = !cTo.fingers[f] && !cTo.sustained?.[f];
+      if (!isIdle || this._anchorWeight[f] > 0) continue;
+      const curAbd = this._poseAbduction[f] || 0;
+      const baseAbd = this._basePoseAbduction[f] || 0;
+      const rest = (cTo.idleCurls && cTo.idleCurls[f]) || REST_CURLS[f];
+      this._worldTip(f, rest, curAbd, tipVec);
+      const curClear = tipVec.y - keyTopAtX(tipVec.x, tipVec.z);
+      if (curClear < SYMPATHETIC_MIN_CLEARANCE) {
+        if (Math.abs(curAbd - baseAbd) > 1e-6) {
+          this._worldTip(f, rest, baseAbd, tipVec);
+          const baseClear = tipVec.y - keyTopAtX(tipVec.x, tipVec.z);
+          if (baseClear > curClear) {
+            this._poseAbduction[f] = baseAbd;
+            if (baseClear >= SYMPATHETIC_MIN_CLEARANCE) continue;
+          }
+        }
+        // Bounded pull-back (<= OUTER_SPLAY_MAX_RAD) toward neutral if an outer
+        // finger splayed onto a raised black key, preserving MIN_TIP_GAP.
+        if (f === 1 || f === 2 || f === 4 || f === 5) {
+          const cur = this._poseAbduction[f] || 0;
+          if (Math.abs(cur) > 1e-4) {
+            const pull = Math.sign(cur) * Math.min(Math.abs(cur), OUTER_SPLAY_MAX_RAD);
+            const candAbd = cur - pull;
+            this._worldTip(f, rest, candAbd, tipVec);
+            const candX = tipVec.x;
+            const candClear = tipVec.y - keyTopAtX(candX, tipVec.z);
+            if (candClear > curClear) {
+              let gapOk = true;
+              if (f > 1) {
+                const prevRest = (cTo.idleCurls && cTo.idleCurls[f - 1]) || REST_CURLS[f - 1];
+                this._worldTip(f - 1, prevRest, this._poseAbduction[f - 1] || 0, tipVec);
+                if (Math.abs(candX - tipVec.x) < MIN_TIP_GAP) gapOk = false;
+              }
+              if (gapOk && f < 5) {
+                const nextRest = (cTo.idleCurls && cTo.idleCurls[f + 1]) || REST_CURLS[f + 1];
+                this._worldTip(f + 1, nextRest, this._poseAbduction[f + 1] || 0, tipVec);
+                if (Math.abs(candX - tipVec.x) < MIN_TIP_GAP) gapOk = false;
+              }
+              if (gapOk) this._poseAbduction[f] = candAbd;
+            }
+          }
+        }
+      }
+    }
   }
 
   _pose(tr, t = tr.to.time, dt = 0) {
