@@ -1243,3 +1243,34 @@ test('Issue #204 Phase 2: a sub-semitone phrase peak is tagged and lifts on the 
   wristShapingOffset(rh.chords[0], rh.chords[1], 0.5, 1, out);
   assert.ok(out[1] > 0 && out[2] < 0, `the small-margin peak approach lifts (y=${out[1].toFixed(4)}, z=${out[2].toFixed(4)})`);
 });
+
+test('Issue #204 Phase 2: smoothForearmRoll does not leak forearm roll into sustained (pinned) chords', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const rh = new RiggedHand('R', { scene: root });
+  // 300 ms C4-E4-C4 sequence with C4 held for 400 ms across E4's onset:
+  // chord 0 (sustains into chord 1) and chord 1 (hasSustained) are Z-pinned
+  // and must keep forearmRoll === 0 even though chord 2 has lyrical roll.
+  rh.load([
+    { midi: 60, time: 0.0, duration: 0.40, end: 0.40, velocity: 0.8, hand: 'R', finger: 1 },
+    { midi: 64, time: 0.30, duration: 0.25, end: 0.55, velocity: 0.8, hand: 'R', finger: 3 },
+    { midi: 60, time: 0.60, duration: 0.25, end: 0.85, velocity: 0.8, hand: 'R', finger: 1 },
+  ], 'R');
+  assert.equal(rh.chords.length, 3);
+  assert.equal(rh.chords[0].forearmRoll, 0, 'sustaining origin chord keeps forearmRoll === 0');
+  assert.equal(rh.chords[1].forearmRoll, 0, 'hasSustained chord E4 keeps forearmRoll === 0 after smoothing');
+  assert.ok(rh.chords[2].forearmRoll > 0, `unpinned lyrical return C4 retains positive forearmRoll (${rh.chords[2].forearmRoll})`);
+});
