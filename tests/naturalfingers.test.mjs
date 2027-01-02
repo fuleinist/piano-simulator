@@ -243,10 +243,7 @@ test('Phase 2: RiggedHand C-major scale run triggers thumb-under prep arch and l
   const tipWorld = new THREE.Vector3();
   const thumbTip = CHAINS[1][CHAINS[1].length - 1];
   rh.bones[thumbTip].getWorldPosition(tipWorld);
-  // Issue #204 Phase 2 softened the forearm roll fade over 0.14-0.55 s, which
-  // leaves a slight residual roll at the ~150 ms scale-and-crossing gap; the
-  // measured landing offset is ~0.30 u, well inside a white key (1 u wide).
-  assert.ok(Math.abs(tipWorld.x - keyX(65)) < 0.35,
+  assert.ok(Math.abs(tipWorld.x - keyX(65)) < 0.25,
     `thumb lands accurately on F4 after crossing (|dx|=${Math.abs(tipWorld.x - keyX(65)).toFixed(3)})`);
 });
 
