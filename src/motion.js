@@ -134,16 +134,20 @@ function smoothstep(edge0, edge1, x) {
  * stable for any `dt >= 0`, preserving natural wrist momentum and carry-through
  * across consecutive chords with zero overshoot.
  */
-export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_OMEGA) {
-  if (!(dt > 0) || !Number.isFinite(dt)) return [pos, vel];
+export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_OMEGA, out = null) {
+  const res = out || [0, 0];
+  if (!(dt > 0) || !Number.isFinite(dt)) {
+    res[0] = pos;
+    res[1] = vel;
+    return res;
+  }
   const w = Number.isFinite(omega) && omega > 0 ? omega : WRIST_SPRING_OMEGA;
   const d = pos - target;
   const decay = Math.exp(-w * dt);
   const c = vel + w * d;
-  return [
-    target + (d + c * dt) * decay,
-    (vel - w * c * dt) * decay,
-  ];
+  res[0] = target + (d + c * dt) * decay;
+  res[1] = (vel - w * c * dt) * decay;
+  return res;
 }
 
 /**

@@ -499,6 +499,11 @@ export class RiggedHand {
     this._shapeOut = new Float32Array(3);
     this._shapeY = 0;
     this._shapeZ = 0;
+    // Zero-allocation scratch for the per-frame transition descriptor and the
+    // two critically damped spring steps (idle hover, forearm roll).
+    this._tr = { from: null, to: null, s: 1, lead: 0 };
+    this._hoverScratch = new Float64Array(2);
+    this._rollScratch = new Float64Array(2);
     // Phase 1 natural-finger scratch buffers (zero hot-path allocations).
     this._fingerWeights = new Float32Array(5);
     this._fingerPreLifts = new Float32Array(5);
@@ -1034,10 +1039,17 @@ export class RiggedHand {
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
-    if (!from) return { from: to, to, s: 1, lead: 0 };
-    const lead = this._lead(this.idx);
-    const s = transitionProgress(from, to, lead, t);
-    return { from, to, s, lead };
+    const tr = this._tr;
+    tr.from = from || to;
+    tr.to = to;
+    if (!from) {
+      tr.s = 1;
+      tr.lead = 0;
+      return tr;
+    }
+    tr.lead = this._lead(this.idx);
+    tr.s = transitionProgress(from, to, tr.lead, t);
+    return tr;
   }
 
   seek(t) {
@@ -1065,7 +1077,21 @@ export class RiggedHand {
       this._shapeY = 0;
       this._shapeZ = 0;
     }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._shapeY;
+    // Phase 2: scale-crossing arch/pronation/tuck must match update() so a
+    // seek lands on the same wrist height and finger posture as playback.
+    const cross = tr.from !== tr.to ? tr.from.crossingPrep : null;
+    if (cross && tr.to.time > tr.from.time) {
+      const u = (t - tr.from.time) / (tr.to.time - tr.from.time);
+      const env = crossingPrepEnvelope(u);
+      this._crossingArchY = env * CROSSING_WRIST_ARCH_Y;
+      this._crossingPronation = env * CROSSING_PRONATION_RAD * (cross.kind === 'thumb-under' ? 1 : -0.6);
+      this._crossingThumbTuck = env * (cross.kind === 'thumb-under' ? CROSSING_THUMB_TUCK_RAD : 0);
+    } else {
+      this._crossingArchY = 0;
+      this._crossingPronation = 0;
+      this._crossingThumbTuck = 0;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._shapeY + this._crossingArchY;
     this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
     this._tiltY = 0;
@@ -1078,9 +1104,6 @@ export class RiggedHand {
       this._lastPinnedAbd[finger] = 0;
     }
     this._sympApplied.fill(0);
-    this._crossingArchY = 0;
-    this._crossingPronation = 0;
-    this._crossingThumbTuck = 0;
     this._holdBreathY = 0;
     this._holdBreathPitch = 0;
     this._holdIdleRelax = 0;
@@ -1114,7 +1137,7 @@ export class RiggedHand {
     const idleHoverTarget = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
     if (dt > 0) {
       const [hy, hvy] = stepCriticallyDamped(
-        this._idleHoverY, this._idleHoverVy, idleHoverTarget, dt, WRIST_SPRING_OMEGA,
+        this._idleHoverY, this._idleHoverVy, idleHoverTarget, dt, WRIST_SPRING_OMEGA, this._hoverScratch,
       );
       this._idleHoverY = hy;
       this._idleHoverVy = hvy;
@@ -1481,7 +1504,7 @@ export class RiggedHand {
     // Phase 4: let the forearm roll follow its phrase-smoothed target with
     // inertia instead of snapping to it, so the wrist rocks organically.
     if (dt > 0) {
-      const [rp, rv] = stepCriticallyDamped(this._rollPos, this._rollVel, targetRoll, dt, FOREARM_ROLL_OMEGA);
+      const [rp, rv] = stepCriticallyDamped(this._rollPos, this._rollVel, targetRoll, dt, FOREARM_ROLL_OMEGA, this._rollScratch);
       this._rollPos = rp;
       this._rollVel = rv;
     } else {

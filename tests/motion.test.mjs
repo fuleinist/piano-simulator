@@ -1213,3 +1213,33 @@ test('Issue #204 Phase 2: RiggedHand ascending arpeggio stays under-shape despit
   assert.ok(peakHand._shapeY > 0 && peakHand._shapeZ < 0,
     `descent out of phrase peak G4 must over-shape (y=${peakHand._shapeY.toFixed(4)}, z=${peakHand._shapeZ.toFixed(4)})`);
 });
+
+test('Issue #204 Phase 2: a sub-semitone phrase peak is tagged and lifts on the approach', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const rh = new RiggedHand('R', { scene: root });
+  const dyad = (a, b, t) => [
+    { midi: a, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: 1 },
+    { midi: b, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: 3 },
+  ];
+  // Means are 62, 62.5 and 62: the middle chord exceeds both neighbours by 0.5 semitones only.
+  rh.load([...dyad(60, 64, 0), ...dyad(60, 65, 0.3), ...dyad(60, 64, 0.6)], 'R');
+  assert.equal(rh.chords.length, 3, 'three dyad chords loaded');
+  assert.deepEqual(rh.chords.map((c) => c.isPhrasePeak), [false, true, false], 'only the middle chord is a peak');
+  const out = new Float32Array(3);
+  wristShapingOffset(rh.chords[0], rh.chords[1], 0.5, 1, out);
+  assert.ok(out[1] > 0 && out[2] < 0, `the small-margin peak approach lifts (y=${out[1].toFixed(4)}, z=${out[2].toFixed(4)})`);
+});
