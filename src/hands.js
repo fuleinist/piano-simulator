@@ -862,6 +862,13 @@ export class RiggedHand {
       // Phase 4: filter the per-chord roll targets in song time so note-rate
       // alternations do not rock the wrist at the note rate.
       const stableRoll = smoothForearmRoll(rawRoll, rollTimes);
+      // Keep sustained / Z-pinned chords strictly flat (zero forearm roll);
+      // rawRoll[i] is already 0 for pinned chords so neighbours never inherit
+      // roll from them, and zeroing stableRoll[i] prevents neighbour roll from
+      // leaking back into a pinned chord.
+      for (let i = 0; i < this.chords.length; i++) {
+        if (pinZFlags[i]) stableRoll[i] = 0;
+      }
 
       const zDescriptors = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
@@ -931,6 +938,22 @@ export class RiggedHand {
         for (const f of Object.keys(c.sustained || {})) {
           const fn = Number(f);
           if (finalActiveAnchors.has(fn)) c.tipAnchors[fn] = finalActiveAnchors.get(fn);
+        }
+
+        // Store the mean unrolled active-finger tip offset once on load so
+        // _preparePose() can cancel any runtime forearm-roll follower lag in
+        // O(1) with zero per-frame allocations.
+        const nOff = c._unrolledOffsets ? c._unrolledOffsets.length : 0;
+        if (nOff > 0) {
+          let mx = 0, my = 0, mz = 0;
+          for (let k = 0; k < nOff; k++) {
+            mx += c._unrolledOffsets[k][0];
+            my += c._unrolledOffsets[k][1];
+            mz += c._unrolledOffsets[k][2];
+          }
+          c._tipMeanOff = [mx / nOff, my / nOff, mz / nOff];
+        } else {
+          c._tipMeanOff = null;
         }
 
         delete c._baseWrist;
@@ -1522,6 +1545,47 @@ export class RiggedHand {
     const pitchTo = tr.to.wristPitch || 0;
     const baseWristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
     this.wristPitch = baseWristPitch + this._holdBreathPitch;
+
+    // Cancel any runtime tip drift caused by the critically damped forearm
+    // roll follower lagging behind `targetRoll`. Because `c.wrist` is
+    // pre-compensated for `c.totalRoll` and rotation is linear, shifting
+    // `this.pos` by R(yaw, pitch, targetRoll)*mean - R(yaw, pitch, roll)*mean
+    // restores exact active-fingertip landing accuracy in O(1) with zero
+    // per-frame allocations.
+    const rollLag = targetRoll - (this.roll || 0);
+    if (Math.abs(rollLag) > 1e-6) {
+      const mFrom = tr.from._tipMeanOff;
+      const mTo = tr.to._tipMeanOff;
+      if (mFrom && mTo) {
+        const mx = mFrom[0] + (mTo[0] - mFrom[0]) * eased;
+        const my = mFrom[1] + (mTo[1] - mFrom[1]) * eased;
+        const sign = this.rig.rollSign;
+        const rTgt = targetRoll * sign;
+        const rAct = (this.roll || 0) * sign;
+        const ct = Math.cos(rTgt), st = Math.sin(rTgt);
+        const ca = Math.cos(rAct), sa = Math.sin(rAct);
+        let dx = mx * (ct - ca) - my * (st - sa);
+        let dy = mx * (st - sa) + my * (ct - ca);
+        let dz = 0;
+        if (baseWristPitch !== 0) {
+          const cp = Math.cos(baseWristPitch), sp = Math.sin(baseWristPitch);
+          const ny = dy * cp - dz * sp;
+          const nz = dy * sp + dz * cp;
+          dy = ny;
+          dz = nz;
+        }
+        if (this.wristYaw !== 0) {
+          const cy = Math.cos(this.wristYaw), sy = Math.sin(this.wristYaw);
+          const nx = dx * cy + dz * sy;
+          const nz = -dx * sy + dz * cy;
+          dx = nx;
+          dz = nz;
+        }
+        this.pos.x += dx;
+        this.pos.y += dy;
+        this.pos.z += dz;
+      }
+    }
 
     const relaxFrom = tr.from.solve?.palmRelax || 0;
     const relaxTo = tr.to.solve?.palmRelax || 0;
