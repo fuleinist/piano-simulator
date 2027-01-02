@@ -845,27 +845,6 @@ export class RiggedHand {
         }
       }
 
-      // Issue #204 Phase 2: tag phrase-peak chords (a chord whose mean pitch sits
-      // above both neighbours) so wristShapingOffset lifts INTO the peak instead
-      // of treating the approach as an ascending sweep.
-      const chordMeanPitch = (c) => {
-        let sum = 0;
-        let n = 0;
-        for (const e of c.entries || []) {
-          if (Number.isFinite(e.midi)) { sum += e.midi; n++; }
-        }
-        return n ? sum / n : NaN;
-      };
-      for (let i = 0; i < this.chords.length; i++) {
-        const c = this.chords[i];
-        if (i === 0 || i + 1 >= this.chords.length) { c.isPhrasePeak = false; continue; }
-        const pm = chordMeanPitch(this.chords[i - 1]);
-        const cm = chordMeanPitch(c);
-        const nm = chordMeanPitch(this.chords[i + 1]);
-        c.isPhrasePeak = Number.isFinite(pm) && Number.isFinite(cm) && Number.isFinite(nm)
-          && cm > pm + 0.5 && cm > nm + 0.5;
-      }
-
       const rawRoll = new Array(this.chords.length);
       const rollTimes = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
@@ -955,13 +934,32 @@ export class RiggedHand {
       }
     }
 
-    // Precompute carry-through wrist velocities and per-finger next-onset
-    // times once on load so update() and _curl() allocate nothing per frame.
+    // Precompute carry-through wrist velocities, phrase-peak flags, and
+    // per-finger next-onset times once on load so update() and _curl()
+    // allocate nothing per frame.
+    const chordMeanPitch = (ch) => {
+      if (!ch || !ch.fingers) return NaN;
+      let sum = 0;
+      let count = 0;
+      for (const f of [1, 2, 3, 4, 5]) {
+        const n = ch.fingers[f];
+        if (n && Number.isFinite(n.midi)) { sum += n.midi; count++; }
+      }
+      return count > 0 ? sum / count : NaN;
+    };
     for (let i = 0; i < this.chords.length; i++) {
       const prev = i > 0 ? this.chords[i - 1] : null;
       const cur = this.chords[i];
       const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
       cur.wristVel = chordWaypointVelocity(prev, cur, next);
+      const curMidi = chordMeanPitch(cur);
+      const prevMidi = chordMeanPitch(prev);
+      const nextMidi = chordMeanPitch(next);
+      cur.isPhrasePeak = Number.isFinite(curMidi)
+        && Number.isFinite(prevMidi)
+        && Number.isFinite(nextMidi)
+        && curMidi > prevMidi
+        && curMidi > nextMidi;
     }
     const nextOnset = { 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity, 5: Infinity };
     const nextSpread = { 1: null, 2: null, 3: null, 4: null, 5: null };
@@ -1059,8 +1057,16 @@ export class RiggedHand {
     const idleHover = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
     this._idleHoverY = idleHover;
     this._idleHoverVy = 0;
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover;
-    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+    if (tr.from !== tr.to && tr.s > 0 && tr.s < 1) {
+      wristShapingOffset(tr.from, tr.to, tr.s, this.side, this._shapeOut);
+      this._shapeY = this._shapeOut[1];
+      this._shapeZ = this._shapeOut[2];
+    } else {
+      this._shapeY = 0;
+      this._shapeZ = 0;
+    }
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._shapeY;
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
     this._tiltY = 0;
     this._tiltZ = 0;
