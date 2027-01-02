@@ -6,6 +6,12 @@ import assert from 'node:assert/strict';
 import {
   SHOULDER_X_OFFSET,
   MAX_WRIST_YAW,
+  CHORD_YAW_MAX_RAD,
+  ARPEGGIO_MAX_GAP_S,
+  ARPEGGIO_MAX_SPAN_KEYS,
+  chordGeometryWristYaw,
+  detectArpeggioFrames,
+  stabilizeArpeggioWrist,
   BLACK_KEY_WRIST_PITCH,
   FOREARM_FADE_START,
   FOREARM_FADE_END,
@@ -43,7 +49,7 @@ import {
   wristHoldFollowThrough,
   idleFingerHoldRelaxation,
 } from '../src/handpolicy.js';
-import { keyStrikeRange } from '../src/layout.js';
+import { keyX, keyStrikeRange } from '../src/layout.js';
 
 test('shoulderWristYaw is zero directly in front of each shoulder', () => {
   assert.equal(shoulderWristYaw(-SHOULDER_X_OFFSET, -1), 0);
@@ -444,4 +450,118 @@ test('Phase 3: idleFingerHoldRelaxation activates only on holds > 0.35 s and sta
     if (r > peak) peak = r;
   }
   assert.ok(peak > 0.02 && peak <= HOLD_IDLE_RELAX_MAX_RAD + 1e-9, `noticeable bounded idle relaxation (peak=${peak.toFixed(4)})`);
+});
+
+test('Issue #204 Phase 1: chordGeometryWristYaw is zero on neutral single notes, mirror-symmetric L/R, and clamped', () => {
+  assert.equal(CHORD_YAW_MAX_RAD, 0.14);
+  // Zero on neutral single notes and empty/invalid inputs.
+  assert.equal(chordGeometryWristYaw([{ midi: 60, finger: 1 }], 1), 0);
+  assert.equal(chordGeometryWristYaw([{ midi: 53, finger: 5 }], -1), 0);
+  assert.equal(chordGeometryWristYaw({ 3: { midi: 64 } }, 1), 0);
+  assert.equal(chordGeometryWristYaw([], 1), 0);
+  assert.equal(chordGeometryWristYaw(null, -1), 0);
+
+  // Exact keyboard mirror across D4 (62): LH F3-Ab3-C4 vs RH E4-G#4-B4.
+  const lhChord = [
+    { midi: 53, finger: 5 },
+    { midi: 56, finger: 3 },
+    { midi: 60, finger: 1 },
+  ];
+  const rhMirror = [
+    { midi: 64, finger: 1 },
+    { midi: 68, finger: 3 },
+    { midi: 71, finger: 5 },
+  ];
+  const yawL = chordGeometryWristYaw(lhChord, -1);
+  const yawR = chordGeometryWristYaw(rhMirror, 1);
+  assert.ok(yawL < -0.01, `LH F-Ab-C pivots clockwise (< 0), got ${yawL}`);
+  assert.ok(yawR > 0.01, `RH mirror pivots counter-clockwise (> 0), got ${yawR}`);
+  assert.ok(Math.abs(yawL + yawR) < 1e-12, `exact L/R sign symmetry (${yawL} vs ${yawR})`);
+
+  // Steep diagonal clamps cleanly to [-CHORD_YAW_MAX_RAD, CHORD_YAW_MAX_RAD].
+  const steepL = chordGeometryWristYaw([{ midi: 56, finger: 3 }, { midi: 57, finger: 1 }], -1);
+  const steepR = chordGeometryWristYaw([{ midi: 67, finger: 1 }, { midi: 68, finger: 3 }], 1);
+  assert.ok(Math.abs(steepL) <= CHORD_YAW_MAX_RAD + 1e-12, `clamped LH (${steepL})`);
+  assert.ok(Math.abs(steepR) <= CHORD_YAW_MAX_RAD + 1e-12, `clamped RH (${steepR})`);
+  assert.ok(Math.abs(steepL + steepR) < 1e-12, `clamped L/R symmetry (${steepL} vs ${steepR})`);
+});
+
+test('Issue #204 Phase 1: wristRotationCompensation keeps fingertip error < 1e-4 with chord yaw', () => {
+  const chord = [
+    { midi: 53, finger: 5 },
+    { midi: 56, finger: 3 },
+    { midi: 60, finger: 1 },
+  ];
+  const yawLimit = MAX_WRIST_YAW + 0.08;
+  const combinedYaw = Math.max(
+    -yawLimit,
+    Math.min(yawLimit, shoulderWristYaw(-4.5, -1) + chordGeometryWristYaw(chord, -1)),
+  );
+  const pitch = blackKeyWristPitch(1 / 3);
+  const roll = 0.08;
+
+  // Single-tip exact cancellation.
+  const tipOffset = [-1.4, -2.1, -5.8];
+  const rotated = rotateWristOffset(tipOffset, combinedYaw, pitch, roll);
+  const comp = wristRotationCompensation([tipOffset], [rotated]);
+  const err = Math.hypot(
+    (rotated[0] + comp[0]) - tipOffset[0],
+    (rotated[1] + comp[1]) - tipOffset[1],
+    (rotated[2] + comp[2]) - tipOffset[2],
+  );
+  assert.ok(err < 1e-4, `fingertip compensation error ${err} should be < 1e-4`);
+});
+
+test('Issue #204 Phase 1: detectArpeggioFrames & stabilizeArpeggioWrist reduce wristX jitter on F-Ab-C and C-Eb-G', () => {
+  assert.equal(ARPEGGIO_MAX_GAP_S, 0.55);
+  assert.equal(ARPEGGIO_MAX_SPAN_KEYS, 10);
+
+  // Two broken-chord phrases separated by a 0.9 s phrase break (> ARPEGGIO_MAX_GAP_S):
+  // Phrase 1: F3-Ab3-C4 (53, 56, 60), Phrase 2: C4-Eb4-G4 (60, 63, 67).
+  const spec = [
+    { time: 0.0, midi: 53, finger: 5 },
+    { time: 0.3, midi: 56, finger: 3 },
+    { time: 0.6, midi: 60, finger: 1 },
+    { time: 1.5, midi: 60, finger: 5 },
+    { time: 1.8, midi: 63, finger: 3 },
+    { time: 2.1, midi: 67, finger: 1 },
+  ];
+  const chords = spec.map((s) => {
+    const x = keyX(s.midi);
+    const [zLo, zHi] = keyStrikeRange(s.midi);
+    return {
+      time: s.time,
+      entries: [{ midi: s.midi, finger: s.finger }],
+      wristX: x,
+      wristZ: 4.5,
+      reachX: [x - 1.8, x + 1.8],
+      zRange: [zLo + 4.0, zHi + 4.0],
+    };
+  });
+
+  const frames = detectArpeggioFrames(chords, -1);
+  assert.equal(frames.length, 2, `expected 2 broken-chord frames, got ${frames.length}`);
+  assert.equal(frames[0].start, 0);
+  assert.equal(frames[0].end, 2);
+  assert.equal(frames[1].start, 3);
+  assert.equal(frames[1].end, 5);
+
+  const stabilized = stabilizeArpeggioWrist(chords, frames);
+  for (const [start, end, label] of [[0, 2, 'F-Ab-C'], [3, 5, 'C-Eb-G']]) {
+    const rawXs = chords.slice(start, end + 1).map((c) => c.wristX);
+    const stabXs = stabilized.slice(start, end + 1).map((s) => s.wristX);
+    const rawJitter = Math.max(...rawXs) - Math.min(...rawXs);
+    const stabJitter = Math.max(...stabXs) - Math.min(...stabXs);
+    assert.ok(
+      stabJitter < rawJitter * 0.75,
+      `${label}: stabilized peak-to-peak wristX (${stabJitter.toFixed(3)}) < raw (${rawJitter.toFixed(3)})`,
+    );
+    for (let i = start; i <= end; i++) {
+      const [xMin, xMax] = chords[i].reachX;
+      assert.ok(
+        stabilized[i].wristX >= xMin - 1e-9 && stabilized[i].wristX <= xMax + 1e-9,
+        `${label}[${i}]: wristX ${stabilized[i].wristX.toFixed(3)} stays within reach [${xMin.toFixed(3)}, ${xMax.toFixed(3)}]`,
+      );
+    }
+  }
 });

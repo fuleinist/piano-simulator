@@ -2,6 +2,8 @@
 // No Three.js imports so Node tests can verify symmetry, clamping, button
 // placement, and opacity invariants directly.
 
+import { keyX, keyStrikeZ, isBlack } from './layout.js';
+
 /** Half-shoulder width from keyboard centre, in white-key units (~176 mm). */
 export const SHOULDER_X_OFFSET = 7.5;
 
@@ -826,4 +828,298 @@ export function idleFingerHoldRelaxation(holdElapsed, holdDuration) {
   const rampIn = smoothstep(0.08, Math.min(0.28, holdDuration * 0.45), holdElapsed);
   const rampOut = 1 - smoothstep(Math.max(holdDuration - 0.12, holdDuration * 0.72), holdDuration, holdElapsed);
   return clamp(HOLD_IDLE_RELAX_MAX_RAD * durScale * rampIn * rampOut, 0, HOLD_IDLE_RELAX_MAX_RAD);
+}
+
+// --- Issue #204 Phase 1: Chord-geometry wrist yaw & arpeggio framing --------
+
+/** Maximum diagonal chord-geometry wrist yaw offset (radians, ~8 deg). */
+export const CHORD_YAW_MAX_RAD = 0.14;
+
+/** Fraction of chord diagonal slope transferred into wrist yaw. */
+const CHORD_YAW_GAIN = 0.42;
+
+/** Maximum inter-note gap (seconds) for notes in a broken-chord arpeggio frame. */
+export const ARPEGGIO_MAX_GAP_S = 0.55;
+
+/** Maximum white-key span across a broken-chord arpeggio frame. */
+export const ARPEGGIO_MAX_SPAN_KEYS = 10;
+
+const ARPEGGIO_MIN_NOTES = 3;
+const ARPEGGIO_MIN_SPAN_KEYS = 1.5;
+const ARPEGGIO_PULL_GAIN = 0.45;
+
+function extractChordEntries(chordOrEntries) {
+  if (!chordOrEntries) return [];
+  if (Array.isArray(chordOrEntries)) return chordOrEntries;
+  if (Array.isArray(chordOrEntries.entries)) return chordOrEntries.entries;
+  if (chordOrEntries.fingers && typeof chordOrEntries.fingers === 'object') {
+    const out = [];
+    for (const [k, n] of Object.entries(chordOrEntries.fingers)) {
+      if (n && Number.isFinite(n.midi)) {
+        out.push({ finger: Number(k), midi: n.midi });
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(chordOrEntries.midis)) {
+    return chordOrEntries.midis.map((midi) => ({ midi }));
+  }
+  return [];
+}
+
+/**
+ * Diagonal chord-geometry wrist yaw (radians around scene +Y) aligning the palm
+ * with black/white key depth geometry and wide thumb/outer-finger spans.
+ *
+ * Uses the same sign convention as `shoulderWristYaw`:
+ *  - Negative (`< 0`): clockwise from above (+X moves forward/+Z, -X deeper/-Z)
+ *  - Positive (`> 0`): counter-clockwise from above (+X deeper/-Z, -X forward/+Z)
+ *
+ * Returns `0` on neutral single notes or empty/invalid input, and is mirror-
+ * antisymmetric between left and right hands.
+ *
+ * @param {Array<{midi:number,finger?:number}>|object} entries
+ * @param {number|'L'|'R'} [side=1]
+ * @returns {number} yaw offset in `[-CHORD_YAW_MAX_RAD, CHORD_YAW_MAX_RAD]`
+ */
+export function chordGeometryWristYaw(entries, side = 1) {
+  void side;
+  const raw = extractChordEntries(entries);
+  if (raw.length < 2) return 0;
+
+  const pts = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let i = 0; i < raw.length; i++) {
+    const e = raw[i];
+    if (!e || !Number.isFinite(e.midi)) continue;
+    let x;
+    try {
+      x = keyX(e.midi);
+    } catch {
+      continue;
+    }
+    const z = keyStrikeZ(e.midi);
+    const finger = Number.isFinite(e.finger) ? Number(e.finger) : null;
+    pts.push({ x, z, finger });
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  if (pts.length < 2) return 0;
+
+  const spanX = maxX - minX;
+  if (spanX < 1e-4) return 0;
+
+  // On wide spans (>= 3 white keys), the shorter thumb anchors slightly closer
+  // to the front key edge (+Z), creating a natural diagonal palm alignment.
+  const thumbZBias = spanX >= 3.0 ? 0.35 : 0;
+  let sumX = 0;
+  let sumZ = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const zEff = pts[i].z + (pts[i].finger === 1 ? thumbZBias : 0);
+    pts[i].zEff = zEff;
+    sumX += pts[i].x;
+    sumZ += zEff;
+  }
+  const meanX = sumX / pts.length;
+  const meanZ = sumZ / pts.length;
+
+  let sxx = 0;
+  let sxz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const dx = pts[i].x - meanX;
+    const dz = pts[i].zEff - meanZ;
+    sxx += dx * dx;
+    sxz += dx * dz;
+  }
+  if (sxx < 1e-6 || Math.abs(sxz) < 1e-9) return 0;
+
+  const rawAngle = -Math.atan2(sxz, Math.max(sxx, 0.5)) * CHORD_YAW_GAIN;
+  return clamp(rawAngle, -CHORD_YAW_MAX_RAD, CHORD_YAW_MAX_RAD) || 0;
+}
+
+/**
+ * Detect contiguous broken-chord / arpeggio frames in a single hand's chord list.
+ *
+ * Groups runs of >= 3 consecutive single-note (or dyad) chords whose inter-note
+ * gaps stay within `ARPEGGIO_MAX_GAP_S` (0.55 s) and whose total lateral span
+ * stays within `ARPEGGIO_MAX_SPAN_KEYS` (10 white keys) while spanning at least
+ * 1.5 white keys (so repeated single pitches are excluded).
+ *
+ * @param {Array<object>} chords ordered chord list for one hand
+ * @param {number|'L'|'R'} [side=1]
+ * @returns {Array<{start:number,end:number,side:number,minX:number,maxX:number,spanKeys:number,centerX:number,hasBlack:boolean}>}
+ */
+export function detectArpeggioFrames(chords, side = 1) {
+  if (!Array.isArray(chords) || chords.length < ARPEGGIO_MIN_NOTES) return [];
+  const sideSign = side === 'L' || side === -1 ? -1 : 1;
+  const frames = [];
+
+  let runStart = -1;
+  let runEnd = -1;
+  let runMinX = Infinity;
+  let runMaxX = -Infinity;
+  let runHasBlack = false;
+
+  const flush = () => {
+    if (runStart >= 0 && (runEnd - runStart + 1) >= ARPEGGIO_MIN_NOTES) {
+      const spanKeys = runMaxX - runMinX;
+      if (spanKeys >= ARPEGGIO_MIN_SPAN_KEYS) {
+        frames.push({
+          start: runStart,
+          end: runEnd,
+          side: sideSign,
+          minX: runMinX,
+          maxX: runMaxX,
+          spanKeys,
+          centerX: (runMinX + runMaxX) * 0.5,
+          hasBlack: runHasBlack,
+        });
+      }
+    }
+    runStart = -1;
+    runEnd = -1;
+    runMinX = Infinity;
+    runMaxX = -Infinity;
+    runHasBlack = false;
+  };
+
+  for (let i = 0; i < chords.length; i++) {
+    const c = chords[i];
+    const entries = extractChordEntries(c);
+    const eligible = c && Number.isFinite(c.time) && entries.length >= 1 && entries.length <= 2;
+    if (!eligible) {
+      flush();
+      continue;
+    }
+
+    let cMinX = Infinity;
+    let cMaxX = -Infinity;
+    let cHasBlack = false;
+    let valid = true;
+    for (let k = 0; k < entries.length; k++) {
+      const m = entries[k]?.midi;
+      if (!Number.isFinite(m)) { valid = false; break; }
+      let x;
+      try {
+        x = keyX(m);
+      } catch {
+        valid = false;
+        break;
+      }
+      if (x < cMinX) cMinX = x;
+      if (x > cMaxX) cMaxX = x;
+      if (isBlack(m)) cHasBlack = true;
+    }
+    if (!valid || !Number.isFinite(cMinX)) {
+      flush();
+      continue;
+    }
+
+    if (runStart < 0) {
+      runStart = i;
+      runEnd = i;
+      runMinX = cMinX;
+      runMaxX = cMaxX;
+      runHasBlack = cHasBlack;
+      continue;
+    }
+
+    const dt = c.time - chords[runEnd].time;
+    const nextMinX = Math.min(runMinX, cMinX);
+    const nextMaxX = Math.max(runMaxX, cMaxX);
+    const nextSpan = nextMaxX - nextMinX;
+
+    if (dt > 0 && dt <= ARPEGGIO_MAX_GAP_S && nextSpan <= ARPEGGIO_MAX_SPAN_KEYS) {
+      runEnd = i;
+      runMinX = nextMinX;
+      runMaxX = nextMaxX;
+      runHasBlack = runHasBlack || cHasBlack;
+    } else {
+      flush();
+      runStart = i;
+      runEnd = i;
+      runMinX = cMinX;
+      runMaxX = cMaxX;
+      runHasBlack = cHasBlack;
+    }
+  }
+  flush();
+  return frames;
+}
+
+function readChordWristXZ(chord) {
+  let x = 0;
+  let z = 0;
+  if (chord) {
+    if (Array.isArray(chord.wrist)) {
+      if (Number.isFinite(chord.wrist[0])) x = chord.wrist[0];
+      if (Number.isFinite(chord.wrist[2])) z = chord.wrist[2];
+    } else if (chord.wrist && typeof chord.wrist === 'object') {
+      if (Number.isFinite(chord.wrist.x)) x = chord.wrist.x;
+      if (Number.isFinite(chord.wrist.z)) z = chord.wrist.z;
+    } else {
+      if (Number.isFinite(chord.wristX)) x = chord.wristX;
+      if (Number.isFinite(chord.wristZ)) z = chord.wristZ;
+    }
+  }
+  return { wristX: x, wristZ: z };
+}
+
+/**
+ * Stabilize wrist X/Z across detected broken-chord arpeggio frames by pulling
+ * each chord toward its frame centroid while clamping strictly within per-chord
+ * reach and strike-depth bounds. Pure function: does not mutate `chords`.
+ *
+ * @param {Array<object>} chords chord list or descriptors
+ * @param {Array<{start:number,end:number}>} frames output of `detectArpeggioFrames`
+ * @param {(chord:object, index:number) => {xMin?:number,xMax?:number,zMin?:number,zMax?:number}|null} [boundsFn]
+ * @returns {Array<{wristX:number,wristZ:number}>}
+ */
+export function stabilizeArpeggioWrist(chords, frames, boundsFn = null) {
+  if (!Array.isArray(chords) || chords.length === 0) return [];
+  const out = chords.map((c) => readChordWristXZ(c));
+  if (!Array.isArray(frames) || frames.length === 0) return out;
+
+  for (let f = 0; f < frames.length; f++) {
+    const fr = frames[f];
+    if (!fr) continue;
+    const start = Math.max(0, Math.floor(fr.start));
+    const end = Math.min(chords.length - 1, Math.floor(fr.end));
+    if (end <= start) continue;
+
+    let sumX = 0;
+    let sumZ = 0;
+    let count = 0;
+    for (let i = start; i <= end; i++) {
+      sumX += out[i].wristX;
+      sumZ += out[i].wristZ;
+      count++;
+    }
+    if (count === 0) continue;
+    const meanX = sumX / count;
+    const meanZ = sumZ / count;
+
+    for (let i = start; i <= end; i++) {
+      const c = chords[i];
+      if (c?.pinZ) continue;
+      let tx = out[i].wristX + (meanX - out[i].wristX) * ARPEGGIO_PULL_GAIN;
+      let tz = out[i].wristZ + (meanZ - out[i].wristZ) * ARPEGGIO_PULL_GAIN;
+
+      const b = typeof boundsFn === 'function' ? boundsFn(c, i) : null;
+      const xMin = Number.isFinite(b?.xMin) ? b.xMin : (Array.isArray(c?.reachX) ? c.reachX[0] : -Infinity);
+      const xMax = Number.isFinite(b?.xMax) ? b.xMax : (Array.isArray(c?.reachX) ? c.reachX[1] : Infinity);
+      const zMin = Number.isFinite(b?.zMin) ? b.zMin : (Array.isArray(c?.zRange) ? c.zRange[0] : -Infinity);
+      const zMax = Number.isFinite(b?.zMax) ? b.zMax : (Array.isArray(c?.zRange) ? c.zRange[1] : Infinity);
+
+      if (Number.isFinite(xMin) && Number.isFinite(xMax) && xMin <= xMax) {
+        tx = clamp(tx, xMin, xMax);
+      }
+      if (Number.isFinite(zMin) && Number.isFinite(zMax) && zMin <= zMax) {
+        tz = clamp(tz, zMin, zMax);
+      }
+      out[i] = { wristX: tx, wristZ: tz };
+    }
+  }
+  return out;
 }
