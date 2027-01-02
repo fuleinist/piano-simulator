@@ -1091,7 +1091,8 @@ export class RiggedHand {
       this._crossingPronation = 0;
       this._crossingThumbTuck = 0;
     }
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._shapeY + this._crossingArchY;
+    // Same addition order as update() so seek(t) and update(t, 0) agree bit-for-bit.
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._crossingArchY + this._shapeY;
     this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
     this._tiltY = 0;
