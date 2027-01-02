@@ -845,6 +845,27 @@ export class RiggedHand {
         }
       }
 
+      // Issue #204 Phase 2: tag phrase-peak chords (a chord whose mean pitch sits
+      // above both neighbours) so wristShapingOffset lifts INTO the peak instead
+      // of treating the approach as an ascending sweep.
+      const chordMeanPitch = (c) => {
+        let sum = 0;
+        let n = 0;
+        for (const e of c.entries || []) {
+          if (Number.isFinite(e.midi)) { sum += e.midi; n++; }
+        }
+        return n ? sum / n : NaN;
+      };
+      for (let i = 0; i < this.chords.length; i++) {
+        const c = this.chords[i];
+        if (i === 0 || i + 1 >= this.chords.length) { c.isPhrasePeak = false; continue; }
+        const pm = chordMeanPitch(this.chords[i - 1]);
+        const cm = chordMeanPitch(c);
+        const nm = chordMeanPitch(this.chords[i + 1]);
+        c.isPhrasePeak = Number.isFinite(pm) && Number.isFinite(cm) && Number.isFinite(nm)
+          && cm > pm + 0.5 && cm > nm + 0.5;
+      }
+
       const rawRoll = new Array(this.chords.length);
       const rollTimes = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {

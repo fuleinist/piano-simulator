@@ -1121,4 +1121,36 @@ test('Issue #204 Phase 2: wristShapingOffset writes bounded U / inverted-U ellip
   assert.deepEqual([...wristShapingOffset(whiteC, whiteC, 0.5, 1, out)], [0, 0, 0]);
   assert.equal(wristShapingOffset(null, whiteG, 0.5, 1, out), out);
   assert.deepEqual([...out], [0, 0, 0], 'a reused buffer is cleared on the zero path');
+
+  // Phrase-peak destination -> over-shape even on an ascending sweep.
+  const peak = [...wristShapingOffset(whiteC, { ...whiteG, isPhrasePeak: true }, 0.5, 1, new Float32Array(3))];
+  assert.ok(peak[1] > 0 && peak[2] < 0, `a phrase-peak destination lifts and glides forward (${peak.map((v) => v.toFixed(3))})`);
+});
+
+test('Issue #204 Phase 2: RiggedHand.load tags phrase peaks so the approach lifts', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const bonesByName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    bonesByName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = bonesByName.get(j.name);
+    if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const rh = new RiggedHand('R', { scene: root });
+  const mk = (midi, time, finger) => ({ midi, time, duration: 0.25, end: time + 0.25, velocity: 0.8, hand: 'R', finger });
+  rh.load([mk(60, 0.0, 1), mk(67, 0.3, 5), mk(60, 0.6, 1)], 'R');
+  assert.equal(rh.chords.length, 3);
+  assert.equal(rh.chords[1].isPhrasePeak, true, 'the G4 chord is a phrase peak');
+  assert.equal(rh.chords[0].isPhrasePeak, false, 'the first chord is not a peak');
+  assert.equal(rh.chords[2].isPhrasePeak, false, 'the last chord is not a peak');
+  const out = new Float32Array(3);
+  wristShapingOffset(rh.chords[0], rh.chords[1], 0.5, 1, out);
+  assert.ok(out[1] > 0 && out[2] < 0, `the approach into the peak lifts and glides forward (y=${out[1].toFixed(4)}, z=${out[2].toFixed(4)})`);
 });
