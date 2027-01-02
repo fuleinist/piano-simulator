@@ -1423,21 +1423,45 @@ export class RiggedHand {
           base[i] = curBase + (rest[i] - curBase) * rate;
         }
 
-        // Phase 3: ensure an idle, non-anchored finger never clips a raised black key
-        // while unwinding from a prior strike or traversing across spans.
+        // Phase 3: ensure an idle, non-anchored finger never clips a key
+        // while unwinding from a prior strike or during key-dip across spans.
         if (this._anchorWeight[finger] <= 0) {
           this._worldTip(finger, base, abd, tipVec);
           const surfY = keyTopAtX(tipVec.x, tipVec.z);
           if (tipVec.y < surfY + SYMPATHETIC_MIN_CLEARANCE) {
-            let lo = 0, hi = 1;
-            for (let k = 0; k < 8; k++) {
-              const mid = (lo + hi) * 0.5;
-              for (let i = 0; i < curCurls.length; i++) cand[i] = base[i] * mid;
+            // Check zero-curl (straight) first; if straight clears, bisect curl scale
+            // in [0, 1]; otherwise extend gently at MCP/CMC (distal joints at 0) so
+            // straight fingers (such as a low idle thumb during key-dip) still clear.
+            for (let i = 0; i < curCurls.length; i++) cand[i] = 0;
+            this._worldTip(finger, cand, abd, tipVec);
+            if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) {
+              let lo = 0, hi = 1;
+              for (let k = 0; k < 8; k++) {
+                const mid = (lo + hi) * 0.5;
+                for (let i = 0; i < curCurls.length; i++) cand[i] = base[i] * mid;
+                this._worldTip(finger, cand, abd, tipVec);
+                if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) lo = mid;
+                else hi = mid;
+              }
+              for (let i = 0; i < curCurls.length; i++) base[i] *= lo;
+            } else {
+              for (let i = 1; i < curCurls.length; i++) cand[i] = 0;
+              let lo = 0;
+              let hi = -0.35;
+              cand[0] = hi;
               this._worldTip(finger, cand, abd, tipVec);
-              if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) lo = mid;
-              else hi = mid;
+              if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) {
+                for (let k = 0; k < 8; k++) {
+                  const mid = (lo + hi) * 0.5;
+                  cand[0] = mid;
+                  this._worldTip(finger, cand, abd, tipVec);
+                  if (tipVec.y >= keyTopAtX(tipVec.x, tipVec.z) + SYMPATHETIC_MIN_CLEARANCE) hi = mid;
+                  else lo = mid;
+                }
+              }
+              base[0] = hi;
+              for (let i = 1; i < curCurls.length; i++) base[i] = 0;
             }
-            for (let i = 0; i < curCurls.length; i++) base[i] *= lo;
             if (symp > 0) symp = 0;
           }
         }
@@ -1509,6 +1533,19 @@ export class RiggedHand {
           }
         }
 
+        if (this._anchorWeight[finger] > 0) {
+          symp = 0;
+        } else if (symp !== 0) {
+          for (let i = 0; i < curCurls.length; i++) {
+            const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
+            cand[i] = base[i] + symp * SYMPATHETIC_PHALANX_WEIGHTS[pIdx];
+          }
+          this._worldTip(finger, cand, abd, tipVec);
+          const minClear = SYMPATHETIC_MIN_CLEARANCE + Math.abs(this._crossingPronation) * 2.2;
+          if (tipVec.y < keyTopAtX(tipVec.x, tipVec.z) + minClear) {
+            symp = 0;
+          }
+        }
         this._sympApplied[fIdx] = symp;
         for (let i = 0; i < curCurls.length; i++) {
           const pIdx = (curCurls.length === 2 && i === 1) ? 2 : i;
