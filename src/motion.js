@@ -808,7 +808,10 @@ function chordMeanMidi(chord) {
  * @param {number[]|Float32Array} [out] caller-owned 3-element output buffer
  * @returns {number[]|Float32Array} `out`
  */
-export function wristShapingOffset(fromChord, toChord, u, side = 1, out = [0, 0, 0]) {
+const _shapeScratch = [0, 0, 0];
+
+export function wristShapingOffset(fromChord, toChord, u, side = 1, out = _shapeScratch) {
+  if (!out) out = _shapeScratch;
   out[0] = 0;
   out[1] = 0;
   out[2] = 0;
@@ -826,13 +829,19 @@ export function wristShapingOffset(fromChord, toChord, u, side = 1, out = [0, 0,
 
   const sustainScale = (fromChord.hasSustained || toChord.hasSustained) ? 0.25 : 1.0;
 
-  const fx = readChordX(fromChord);
-  const tx = readChordX(toChord);
+  // Classify sweep direction from pitch first (stabilizeArpeggioWrist can pull
+  // wrist.x toward the frame centroid on ascending RH / descending LH sweeps),
+  // falling back to wrist X only when pitch is unavailable.
   const fm = chordMeanMidi(fromChord);
   const tm = chordMeanMidi(toChord);
-  const dx = (Number.isFinite(fx) && Number.isFinite(tx))
-    ? (tx - fx)
-    : ((Number.isFinite(fm) && Number.isFinite(tm)) ? (tm - fm) * 0.58 : 0);
+  let dx = 0;
+  if (Number.isFinite(fm) && Number.isFinite(tm)) {
+    dx = (tm - fm) * 0.58;
+  } else {
+    const fx = readChordX(fromChord);
+    const tx = readChordX(toChord);
+    if (Number.isFinite(fx) && Number.isFinite(tx)) dx = tx - fx;
+  }
 
   const fromF = chordMeanFinger(fromChord);
   const toF = chordMeanFinger(toChord);
@@ -841,6 +850,7 @@ export function wristShapingOffset(fromChord, toChord, u, side = 1, out = [0, 0,
   const fromBlack = chordHasBlack(fromChord);
   const toBlack = chordHasBlack(toChord);
   const whiteToBlack = !fromBlack && toBlack;
+  const isPeak = toChord.isPhrasePeak === true;
 
   const sideSign = (side === 'L' || side === -1) ? -1 : 1;
   const sweepDir = dx * sideSign;
@@ -849,18 +859,22 @@ export function wristShapingOffset(fromChord, toChord, u, side = 1, out = [0, 0,
 
   // Classify transition shape: +1 = over-shape (inverted U), -1 = under-shape (U-curve), 0 = none.
   let shape = 0;
-  if (whiteToBlack) {
+  if (whiteToBlack || isPeak) {
     shape = 1;
-  } else if (sweepDir > 0.25 || outerToInner) {
+  } else if (sweepDir > 0.25) {
     shape = -1;
-  } else if (sweepDir < -0.25 || innerToOuter) {
+  } else if (sweepDir < -0.25) {
+    shape = 1;
+  } else if (outerToInner) {
+    shape = -1;
+  } else if (innerToOuter) {
     shape = 1;
   } else {
     return out;
   }
 
   const dist = Math.max(Math.abs(dx), Math.abs(df) * 0.5);
-  const magScale = Math.min(1, Math.max(whiteToBlack ? 0.5 : 0.35, dist / 4.0));
+  const magScale = Math.min(1, Math.max((whiteToBlack || isPeak) ? 0.5 : 0.35, dist / 4.0));
   const env = Math.sin(Math.PI * u);
   const amp = magScale * gapScale * sustainScale * env;
 
