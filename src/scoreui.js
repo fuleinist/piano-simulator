@@ -147,6 +147,7 @@ export class ScoreView {
     this.marks = new Map();
     this.visible = false;
     this.recording = false;
+    this.solidPaper = false;
     this.time = 0;
     this.paintedAt = NaN;
     this.modeBar = null;
@@ -211,6 +212,21 @@ export class ScoreView {
   setRecording(on) {
     this.recording = Boolean(on);
     if (this.root) this.root.hidden = !this.visible || this.recording;
+  }
+
+  /**
+   * Opaque paper: `--paper` is rgba(252,252,250,.4) by default so the falling
+   * bars stay visible behind the staff, which also greys the sheet on camera.
+   * `on` swaps the band to an opaque sheet for a clean on-screen read.
+   */
+  setSolidPaper(on) {
+    this.solidPaper = Boolean(on);
+    if (this.root?.dataset) this.root.dataset.paper = this.solidPaper ? 'solid' : '';
+  }
+
+  /** Whether the paper is currently opaque. */
+  getSolidPaper() {
+    return Boolean(this.solidPaper);
   }
 
   resize() {

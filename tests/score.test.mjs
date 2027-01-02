@@ -781,3 +781,21 @@ test('ScoreView supports live switching between 五线谱 and 简谱', () => {
   assert.match(view, /_chunkJianpu\(/, 'ScoreView renders Jianpu scroll chunks');
   assert.match(view, /data-score-mode/, 'ScoreView wires data-score-mode buttons');
 });
+
+test('solid paper swaps the translucent sheet for an opaque one', () => {
+  // The default paper is 60% transparent so the falling bars show through; on
+  // camera that greys the staff. Solid paper keeps the same band but opaque.
+  assert.match(css, /#score\[data-paper="solid"\]\s*\{[^}]*--paper:\s*rgb\(252,\s*252,\s*250\)/, 'no opaque paper rule');
+  const toggle = html.match(/<input\b[^>]*\bid="solidPaperToggle"[^>]*>/);
+  assert.ok(toggle, 'index.html carries no #solidPaperToggle');
+  assert.ok(!/\bchecked\b/.test(toggle[0]), 'solid paper must start off: the default sheet is translucent');
+  assert.match(main, /solidPaperToggle/, 'main.js never wires the solid paper toggle');
+  assert.match(main, /score\.setSolidPaper\(/, 'main.js never applies the solid paper setting');
+  assert.match(view, /setSolidPaper\(/, 'ScoreView has no solid paper setter');
+  const scoreView = new ScoreView({ root: null, svg: null });
+  assert.equal(scoreView.getSolidPaper(), false);
+  scoreView.setSolidPaper(true);
+  assert.equal(scoreView.getSolidPaper(), true);
+  scoreView.setSolidPaper(false);
+  assert.equal(scoreView.getSolidPaper(), false);
+});
