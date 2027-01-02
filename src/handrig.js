@@ -60,6 +60,55 @@ function cmcOppositionAngle(rig, finger, palmRelax) {
 }
 
 /**
+ * Per-finger maximum PIP/DIP (or thumb IP) flexion flattening fraction when
+ * |abduction| reaches MAX_ABDUCTION (0.55 rad). Outer/index digits (1, 2, 5)
+ * elongate more noticeably under wide lateral stretch (22-26%), while middle
+ * and ring flatten modestly (8%).
+ */
+export const ABDUCTION_FLATTEN_MAX = Object.freeze({
+  1: 0.24,
+  2: 0.22,
+  3: 0.08,
+  4: 0.08,
+  5: 0.26,
+});
+
+/** Maximum bounded outer-finger sympathetic splay offset in radians. */
+export const OUTER_SPLAY_MAX_RAD = 0.08;
+
+/** Adjacent-digit |abduction| threshold (rad) above which outer sympathetic splay engages. */
+export const OUTER_SPLAY_THRESHOLD = 0.20;
+
+/**
+ * Pure, zero-allocation helper that flattens PIP/DIP (or thumb IP) flexion as
+ * |abduction| approaches MAX_ABDUCTION (0.55 rad), bounded at >= 0 so phalanges
+ * never hyperextend past anatomical limits. Writes into `out` when provided.
+ *
+ * @param {number} finger 1..5
+ * @param {number} abduction abduction angle in radians
+ * @param {number[]|Float32Array} curls input per-joint curls ([MCP, IP] or [MCP, PIP, DIP])
+ * @param {number[]|Float32Array} [out] optional caller-owned output buffer
+ * @returns {number[]|Float32Array}
+ */
+export function abductionCurlFlattening(finger, abduction, curls, out = null) {
+  const len = curls.length;
+  const target = out || new Array(len);
+  const absAbd = Number.isFinite(abduction) ? Math.abs(abduction) : 0;
+  const u = Math.min(1, Math.max(0, absAbd / MAX_ABDUCTION));
+  const maxFrac = ABDUCTION_FLATTEN_MAX[finger] ?? 0.20;
+  const scale = 1 - maxFrac * u * u;
+  for (let i = 0; i < len; i++) {
+    const v = curls[i];
+    if (i === 0) {
+      target[i] = v;
+    } else {
+      target[i] = Math.max(0, v * scale);
+    }
+  }
+  return target;
+}
+
+/**
  * True when a finger fans from its knuckle (the MCP) instead of from the base
  * of its metacarpal (the CMC).
  *
@@ -116,13 +165,14 @@ export const CHAINS = {
   5: ['pinky-finger-metacarpal', 'pinky-finger-phalanx-proximal', 'pinky-finger-phalanx-intermediate', 'pinky-finger-phalanx-distal', 'pinky-finger-tip'],
 };
 
-// A relaxed playing hand: rounded knuckle, curved fingers. Radians.
+// A relaxed playing hand: anatomical idle cascade from a slightly more open
+// index through progressive middle/ring arch to a softer relaxed pinky. Radians.
 export const REST_CURLS = {
   1: [0.05, 0.05],
-  2: [0.35, 0.45, 0.20],
+  2: [0.31, 0.40, 0.18],
   3: [0.35, 0.45, 0.20],
-  4: [0.35, 0.45, 0.20],
-  5: [0.30, 0.35, 0.20],
+  4: [0.37, 0.47, 0.21],
+  5: [0.28, 0.34, 0.18],
 };
 
 // --- vector helpers -------------------------------------------------------
@@ -640,11 +690,14 @@ function ternaryMin(fn, lo, hi, iterations = 18) {
  * Returns { abduction, lateral } keyed by finger number. Lateral positions are
  * scene units measured from the wrist, positive from thumb towards pinky.
  */
-export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0) {
+const _placeBaseAbd = new Float64Array(6);
+const OUTER_SPLAY_FINGERS = [1, 2, 4, 5];
+
+export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0, idleCurls = null) {
   const sign = rig.thumbSign;
   const lateralOf = (x) => -sign * x;
   const playing = new Map(items.map((it) => [it.finger, it]));
-  const curlsOf = (f) => (playing.has(f) ? playing.get(f).curls : REST_CURLS[f]);
+  const curlsOf = (f) => (playing.has(f) ? playing.get(f).curls : ((idleCurls && idleCurls[f]) || REST_CURLS[f]));
 
   // Lateral position at a given abduction, relative to the wrist. Monotonic,
   // so bisection finds the abduction for any reachable position.
@@ -725,6 +778,44 @@ export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0) {
   const abduction = {};
   for (const f of FINGERS) abduction[f] = abductionFor(f, u[f]);
 
+  // Phase 3: bounded outer-finger sympathetic splay (<= OUTER_SPLAY_MAX_RAD)
+  // when an adjacent digit abducts widely, clamped against MIN_TIP_GAP before
+  // shaft-gap relaxation runs.
+  if (playing.size > 0) {
+    for (let f = 1; f <= 5; f++) _placeBaseAbd[f] = abduction[f];
+    const splaySpan = MAX_ABDUCTION - OUTER_SPLAY_THRESHOLD;
+    for (let oi = 0; oi < OUTER_SPLAY_FINGERS.length; oi++) {
+      const f = OUTER_SPLAY_FINGERS[oi];
+      if (playing.has(f)) continue;
+      let driverAbd = 0;
+      const prevF = f - 1;
+      const nextF = f + 1;
+      if (prevF >= 1 && Math.abs(_placeBaseAbd[prevF]) > Math.abs(driverAbd)) driverAbd = _placeBaseAbd[prevF];
+      if (nextF <= 5 && Math.abs(_placeBaseAbd[nextF]) > Math.abs(driverAbd)) driverAbd = _placeBaseAbd[nextF];
+      const absDriver = Math.abs(driverAbd);
+      if (absDriver <= OUTER_SPLAY_THRESHOLD) continue;
+      const frac = Math.min(1, (absDriver - OUTER_SPLAY_THRESHOLD) / splaySpan);
+      const gain = (f === 1 || f === 5) ? 1.0 : 0.65;
+      const delta = Math.sign(driverAbd) * Math.min(OUTER_SPLAY_MAX_RAD, OUTER_SPLAY_MAX_RAD * gain * frac);
+      let candAbd = Math.max(-MAX_ABDUCTION, Math.min(MAX_ABDUCTION, _placeBaseAbd[f] + delta));
+      const candU = lateralAt(f, candAbd);
+      const loU = f > 1 ? lateralAt(f - 1, abduction[f - 1]) + MIN_TIP_GAP : -Infinity;
+      const hiU = f < 5 ? lateralAt(f + 1, abduction[f + 1]) - MIN_TIP_GAP : Infinity;
+      if (loU <= hiU) {
+        const clampedU = Math.min(hiU, Math.max(loU, candU));
+        if (Math.abs(clampedU - candU) > 1e-6) {
+          candAbd = abductionFor(f, clampedU);
+        }
+        const applied = Math.max(-OUTER_SPLAY_MAX_RAD, Math.min(OUTER_SPLAY_MAX_RAD, candAbd - _placeBaseAbd[f]));
+        const finalAbd = Math.max(-MAX_ABDUCTION, Math.min(MAX_ABDUCTION, _placeBaseAbd[f] + applied));
+        const finalU = lateralAt(f, finalAbd);
+        if (finalU >= loU - 1e-6 && finalU <= hiU + 1e-6) {
+          abduction[f] = finalAbd;
+        }
+      }
+    }
+  }
+
   // Relaxation: push apart shafts that still come closer than a finger width.
   for (let pass = 0; pass < 5; pass++) {
     let moved = false;
@@ -746,12 +837,14 @@ export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0) {
       const roomA = a > 1 ? ua - (lateralAt(a - 1, abduction[a - 1]) + MIN_TIP_GAP) : Infinity;
       const push = (MIN_SHAFT_GAP - closest) * 0.9;
       const aIdle = !playing.has(a), bIdle = !playing.has(b);
+      let movedB = 0;
       if (bIdle || !aIdle) {
         const step = Math.min(push, Math.max(0, roomB));
-        if (step > 1e-4) { abduction[b] = abductionFor(b, ub + step); moved = true; }
+        if (step > 1e-4) { abduction[b] = abductionFor(b, ub + step); movedB = step; moved = true; }
       }
-      if (aIdle && !bIdle) {
-        const step = Math.min(push, Math.max(0, roomA));
+      if (aIdle && (!bIdle || movedB < push - 1e-4)) {
+        const rem = bIdle ? (push - movedB) : push;
+        const step = Math.min(rem, Math.max(0, roomA));
         if (step > 1e-4) { abduction[a] = abductionFor(a, ua - step); moved = true; }
       }
     }
@@ -783,6 +876,13 @@ export function placeFingers(rig, items, roll = 0, wristX = 0, palmRelax = 0) {
  * @returns {{wrist: number[], tips: number[][], residuals: number[], maxResidual: number, abductions: number[], spread: object, curls: object, roll: number}}
  *   tips are absolute scene positions; residuals are millimetres of miss.
  */
+// Pre-allocated scratch buffers for solveContact() inner bisection loops.
+const _solveRaw2 = [0, 0];
+const _solveRaw3 = [0, 0, 0];
+const _solveFlat2 = [0, 0];
+const _solveFlat3 = [0, 0, 0];
+const _solveTipBuf = [0, 0, 0];
+
 export function solveContact(rig, notes) {
   const items = notes.map((note) => {
     const rest = REST_CURLS[note.finger];
@@ -820,19 +920,33 @@ export function solveContact(rig, notes) {
   // lowers the tip, so bisection on the strike delta finds the pose. The delta
   // stays bounded: past the fold a fingertip curls back up toward the palm,
   // and bisection would pick the wrong branch.
-  const trimToHeight = (it, abduction, roll, wristY, wantY) => {
+  const trimToHeight = (it, abduction, roll, wristY, wantY, outCurls) => {
     const rest = REST_CURLS[it.finger];
-    const at = (s) => wristY + fingerTip(
-      rig, it.finger, rest.map((v, i) => v + s * it.delta[i]), abduction, roll, palmRelax)[1];
-    let lo = 0.2, hi = 1.9;
-    if (at(lo) <= wantY) return rest.map((v, i) => v + lo * it.delta[i]);
-    if (at(hi) >= wantY) return rest.map((v, i) => v + hi * it.delta[i]);
-    for (let k = 0; k < 14; k++) {
-      const mid = (lo + hi) / 2;
-      if (at(mid) > wantY) lo = mid; else hi = mid;
+    const len = rest.length;
+    const rawBuf = len === 2 ? _solveRaw2 : _solveRaw3;
+    const flatBuf = len === 2 ? _solveFlat2 : _solveFlat3;
+    const fill = (s, dest) => {
+      for (let i = 0; i < len; i++) rawBuf[i] = rest[i] + s * it.delta[i];
+      return abductionCurlFlattening(it.finger, abduction, rawBuf, dest);
+    };
+    const at = (s) => {
+      fill(s, flatBuf);
+      return wristY + fingerTipInto(
+        rig, it.finger, flatBuf, abduction, roll, _solveTipBuf, palmRelax,
+      )[1];
+    };
+    let lo = it.finger === 1 ? 0.2 : 0, hi = 2.6;
+    let s;
+    if (at(lo) <= wantY) s = lo;
+    else if (at(hi) >= wantY) s = hi;
+    else {
+      for (let k = 0; k < 14; k++) {
+        const mid = (lo + hi) / 2;
+        if (at(mid) > wantY) lo = mid; else hi = mid;
+      }
+      s = (lo + hi) / 2;
     }
-    const s = (lo + hi) / 2;
-    return rest.map((v, i) => v + s * it.delta[i]);
+    return fill(s, outCurls);
   };
 
   const evaluate = (roll) => {
@@ -884,11 +998,39 @@ export function solveContact(rig, notes) {
       const zMean = mean(targets.map((t, i) => t[2] - offsets[i][2]));
       wrist[2] = zLo <= zHi ? Math.min(zHi, Math.max(zLo, zMean)) : (zLo + zHi) / 2;
 
-      // Height: the wrist clears the highest key of the chord, and every
-      // resting finger hovers above the keys instead of poking through them.
-      wrist[1] = Math.max(
-        mean(targets.map((t, i) => t[1] - offsets[i][1])),
-        topY + MIN_WRIST_HEIGHT);
+      // Height: compute each playing finger's feasible wrist-height interval
+      // with its abduction-flattened strike range [sLo, sHi], and clamp the
+      // mean wrist height into the intersection (above topY + MIN_WRIST_HEIGHT).
+      let yMeanSum = 0;
+      let yLo = topY + MIN_WRIST_HEIGHT;
+      let yHi = Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const abd = spread.abduction[it.finger];
+        const rest = REST_CURLS[it.finger];
+        const len = rest.length;
+        const rawBuf = len === 2 ? _solveRaw2 : _solveRaw3;
+        const flatBuf = len === 2 ? _solveFlat2 : _solveFlat3;
+        const sLo = it.finger === 1 ? 0.2 : 0;
+        const sHi = 2.6;
+        for (let j = 0; j < len; j++) rawBuf[j] = rest[j] + sLo * it.delta[j];
+        abductionCurlFlattening(it.finger, abd, rawBuf, flatBuf);
+        const yAtLo = fingerTipInto(rig, it.finger, flatBuf, abd, roll, _solveTipBuf, palmRelax)[1];
+        for (let j = 0; j < len; j++) rawBuf[j] = rest[j] + sHi * it.delta[j];
+        abductionCurlFlattening(it.finger, abd, rawBuf, flatBuf);
+        const yAtHi = fingerTipInto(rig, it.finger, flatBuf, abd, roll, _solveTipBuf, palmRelax)[1];
+        const fyLo = targets[i][1] - yAtLo;
+        const fyHi = targets[i][1] - yAtHi;
+        if (fyLo > yLo) yLo = fyLo;
+        if (fyHi < yHi) yHi = fyHi;
+        yMeanSum += targets[i][1] - offsets[i][1];
+      }
+      const meanY = Math.max(yMeanSum / items.length, topY + MIN_WRIST_HEIGHT);
+      if (yLo <= yHi) {
+        wrist[1] = Math.min(yHi, Math.max(yLo, meanY));
+      } else {
+        wrist[1] = meanY;
+      }
       // Resting fingers straighten to hover above the keys. Lifting the whole
       // wrist instead would pull the playing fingers off their own keys, so
       // contact wins: a finger that cannot straighten clear stays as high as
@@ -896,33 +1038,46 @@ export function solveContact(rig, notes) {
       for (const f of FINGERS) {
         if (items.some((it) => it.finger === f)) continue;
         const rest = REST_CURLS[f];
-        const at = (s) => wrist[1] + fingerTip(
-          rig, f, rest.map((v) => v * s), spread.abduction[f], roll, palmRelax)[1];
-        const restTip = fingerTip(rig, f, rest, spread.abduction[f], roll, palmRelax);
-        const under = keyTopAtX(wrist[0] + restTip[0], wrist[2] + restTip[2]);
-        const want = under + IDLE_HOVER;
-        if (at(0) <= want) {
+        const len = rest.length;
+        const buf = len === 2 ? _solveRaw2 : _solveRaw3;
+        const clearAt = (s) => {
+          for (let j = 0; j < len; j++) buf[j] = rest[j] * s;
+          const tip = fingerTipInto(rig, f, buf, spread.abduction[f], roll, _solveTipBuf, palmRelax);
+          return wrist[1] + tip[1] - keyTopAtX(wrist[0] + tip[0], wrist[2] + tip[2]);
+        };
+        if (clearAt(0) <= IDLE_HOVER) {
           idleCurls[f] = rest.map(() => 0);
-        } else if (at(1) >= want) {
+        } else if (clearAt(1) >= IDLE_HOVER) {
           idleCurls[f] = rest.slice();
         } else {
           let lo = 0, hi = 1;
           for (let k = 0; k < 12; k++) {
             const mid = (lo + hi) / 2;
-            if (at(mid) > want) lo = mid; else hi = mid;
+            if (clearAt(mid) >= IDLE_HOVER) lo = mid; else hi = mid;
           }
-          const s = (lo + hi) / 2;
-          idleCurls[f] = rest.map((v) => v * s);
+          idleCurls[f] = rest.map((v) => v * lo);
         }
       }
 
       // Each finger then trims its own curl onto its own key.
       for (let i = 0; i < items.length; i++) {
-        items[i].curls = trimToHeight(
-          items[i], spread.abduction[items[i].finger], roll, wrist[1], targets[i][1]);
+        trimToHeight(
+          items[i], spread.abduction[items[i].finger], roll, wrist[1], targets[i][1], items[i].curls);
       }
       offsets = items.map((it) =>
         fingerTip(rig, it.finger, it.curls, spread.abduction[it.finger], roll, palmRelax));
+      // Re-clamp wrist depth with the post-trim offsets so curl changes never
+      // pull a tip off a black key's strike range.
+      zLo = -Infinity;
+      zHi = Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const loZ = ranges[i][0] - offsets[i][2];
+        const hiZ = ranges[i][1] - offsets[i][2];
+        if (loZ > zLo) zLo = loZ;
+        if (hiZ < zHi) zHi = hiZ;
+      }
+      if (zLo <= zHi) wrist[2] = Math.min(zHi, Math.max(zLo, wrist[2]));
+      else wrist[2] = (zLo + zHi) * 0.5;
     }
 
     let error = 0;
@@ -954,15 +1109,24 @@ export function solveContact(rig, notes) {
   }
 
   const { wrist, roll, spread, curls, idleCurls } = best;
+  for (let i = 0; i < items.length; i++) {
+    const bestC = curls[items[i].finger];
+    if (bestC) for (let j = 0; j < bestC.length; j++) items[i].curls[j] = bestC[j];
+  }
 
   // A resting finger that cannot straighten clear of the keys lifts the wrist,
   // but only as far as the playing fingers can curl back onto their own keys:
   // contact is the hard requirement, hover is the soft one.
   const retrim = () => {
     for (let i = 0; i < items.length; i++) {
-      items[i].curls = trimToHeight(
-        items[i], spread.abduction[items[i].finger], roll, wrist[1], targets[i][1]);
-      curls[items[i].finger] = items[i].curls.slice();
+      trimToHeight(
+        items[i], spread.abduction[items[i].finger], roll, wrist[1], targets[i][1], items[i].curls);
+      const dst = curls[items[i].finger];
+      if (dst && dst.length === items[i].curls.length) {
+        for (let j = 0; j < dst.length; j++) dst[j] = items[i].curls[j];
+      } else {
+        curls[items[i].finger] = items[i].curls.slice();
+      }
     }
   };
   const tipOf = (i) => fingerTip(
@@ -979,39 +1143,117 @@ export function solveContact(rig, notes) {
     for (const f of FINGERS) {
       if (items.some((it) => it.finger === f)) continue;
       const rest = REST_CURLS[f];
-      const at = (s) => wrist[1] + fingerTip(
-        rig, f, rest.map((v) => v * s), spread.abduction[f], roll, palmRelax)[1];
-      const straight = fingerTip(rig, f, rest.map(() => 0), spread.abduction[f], roll, palmRelax);
-      const under = keyTopAtX(wrist[0] + straight[0], wrist[2] + straight[2]);
-      const want = under + IDLE_HOVER;
-      deficit = Math.max(deficit, want - at(0));
-      if (at(0) <= want) idleCurls[f] = rest.map(() => 0);
-      else if (at(1) >= want) idleCurls[f] = rest.slice();
+      const len = rest.length;
+      const buf = len === 2 ? _solveRaw2 : _solveRaw3;
+      const clearAt = (s) => {
+        for (let j = 0; j < len; j++) buf[j] = rest[j] * s;
+        const tip = fingerTipInto(rig, f, buf, spread.abduction[f], roll, _solveTipBuf, palmRelax);
+        return wrist[1] + tip[1] - keyTopAtX(wrist[0] + tip[0], wrist[2] + tip[2]);
+      };
+      const c0 = clearAt(0);
+      deficit = Math.max(deficit, IDLE_HOVER - c0);
+      if (c0 <= IDLE_HOVER) idleCurls[f] = rest.map(() => 0);
+      else if (clearAt(1) >= IDLE_HOVER) idleCurls[f] = rest.slice();
       else {
         let lo = 0, hi = 1;
         for (let k = 0; k < 12; k++) {
           const mid = (lo + hi) / 2;
-          if (at(mid) > want) lo = mid; else hi = mid;
+          if (clearAt(mid) >= IDLE_HOVER) lo = mid; else hi = mid;
         }
-        idleCurls[f] = rest.map((v) => v * ((lo + hi) / 2));
+        idleCurls[f] = rest.map((v) => v * lo);
       }
     }
     return deficit;
   };
 
-  const deficit = settleIdle();
-  if (deficit > 0) {
-    const baseY = wrist[1];
-    let lo = 0, hi = deficit;
-    for (let k = 0; k < 10; k++) {
-      const mid = (lo + hi) / 2;
-      wrist[1] = baseY + mid;
-      retrim();
-      if (Math.max(...items.map((_, i) => missOf(i, tipOf(i)))) <= 0.5) lo = mid; else hi = mid;
+  const maxMiss = () => {
+    let m = 0;
+    for (let i = 0; i < items.length; i++) {
+      const off = fingerTipInto(
+        rig, items[i].finger, items[i].curls, spread.abduction[items[i].finger], roll, _solveTipBuf, palmRelax,
+      );
+      const d = missOf(i, off);
+      if (d > m) m = d;
     }
-    wrist[1] = baseY + lo;
-    retrim();
-    settleIdle();
+    return m;
+  };
+  const recenterWristX = () => {
+    let xLo = -Infinity;
+    let xHi = Infinity;
+    let meanSum = 0;
+    for (let i = 0; i < items.length; i++) {
+      const f = items[i].finger;
+      const c = items[i].curls;
+      const ax = fingerTipInto(rig, f, c, -MAX_ABDUCTION, roll, _solveTipBuf, palmRelax)[0];
+      const bx = fingerTipInto(rig, f, c, MAX_ABDUCTION, roll, _solveTipBuf, palmRelax)[0];
+      const rlo = targets[i][0] - Math.max(ax, bx);
+      const rhi = targets[i][0] - Math.min(ax, bx);
+      if (rlo > xLo) xLo = rlo;
+      if (rhi < xHi) xHi = rhi;
+      const curX = fingerTipInto(rig, f, c, spread.abduction[f], roll, _solveTipBuf, palmRelax)[0];
+      meanSum += targets[i][0] - curX;
+    }
+    const avgX = meanSum / items.length;
+    if (xLo <= xHi) {
+      wrist[0] = Math.min(xHi, Math.max(xLo, avgX));
+    } else {
+      wrist[0] = (xLo + xHi) * 0.5;
+    }
+  };
+  const syncSpread = () => {
+    const nextSpread = placeFingers(rig, items, roll, wrist[0], palmRelax, idleCurls);
+    let changed = false;
+    for (let f = 1; f <= 5; f++) {
+      if (Math.abs(nextSpread.abduction[f] - spread.abduction[f]) > 1e-4) changed = true;
+      spread.abduction[f] = nextSpread.abduction[f];
+    }
+    return changed;
+  };
+
+  let deficit = settleIdle();
+  for (let iter = 0; iter < 3; iter++) {
+    if (deficit > 1e-4) {
+      const baseY = wrist[1];
+      const baseX = wrist[0];
+      const baseMaxMiss = maxMiss();
+      // Allow enough miss headroom to lift the wrist clear of IDLE_HOVER when
+      // a wide reach already has lateral residual, while keeping exact-contact
+      // chords tightly bounded.
+      const missBudget = Math.max(0.5, baseMaxMiss + (baseMaxMiss > 1.0 ? 1.0 : 0.15));
+      let lo = 0;
+      let hi = deficit;
+      wrist[1] = baseY + hi;
+      retrim();
+      recenterWristX();
+      syncSpread();
+      retrim();
+      if (maxMiss() <= missBudget) {
+        lo = hi;
+      } else {
+        for (let k = 0; k < 10; k++) {
+          const mid = (lo + hi) * 0.5;
+          wrist[1] = baseY + mid;
+          retrim();
+          recenterWristX();
+          syncSpread();
+          retrim();
+          if (maxMiss() <= missBudget) lo = mid; else hi = mid;
+        }
+      }
+      wrist[1] = baseY + lo;
+      if (lo === 0) wrist[0] = baseX;
+      retrim();
+      recenterWristX();
+      syncSpread();
+      retrim();
+      deficit = settleIdle();
+    }
+    const moved = syncSpread();
+    if (moved) {
+      retrim();
+      deficit = settleIdle();
+    }
+    if (!moved && deficit <= 1e-4) break;
   }
 
   const offsets = items.map((_, i) => tipOf(i));
