@@ -24,6 +24,8 @@ import {
   WRIST_Z_LOOKAHEAD_S,
   FOREARM_ROT_MAX_RAD,
   FOREARM_ROT_FAST_GAP_S,
+  FOREARM_ROT_LYRICAL_GAP_S,
+  FOREARM_ROT_LYRICAL_GAIN,
   stabilizePhraseWristZ,
   forearmRotation,
   smoothForearmRoll,
@@ -176,13 +178,39 @@ test('Phase 3: forearmRotation pronates on brisk thumb strikes, supinates on pin
   assert.ok(toPinky < -0.08 && toPinky >= -FOREARM_ROT_MAX_RAD, `rocking 1->5 supinates negatively (${toPinky.toFixed(4)})`);
   assert.ok(Math.abs(toThumb + toPinky) < 1e-12, 'thumb/pinky alternation is symmetric');
 
-  // Slow or sustained passages return 0.
-  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, FOREARM_ROT_FAST_GAP_S, false), 0);
-  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.5, false), 0);
+  // Slow or sustained passages return 0. Issue #204 Phase 2 moved the fade-out
+  // from 0.26 s to 0.55 s, so the 0.26 s knee keeps a partial lyrical weight
+  // and 0.5 s keeps only a residual.
+  const knee = forearmRotation({ 1: {} }, { 5: {} }, FOREARM_ROT_FAST_GAP_S, false);
+  assert.ok(knee > 0.05 && knee < 0.15, `the 0.26 s knee keeps partial lyrical weight (${knee.toFixed(4)})`);
+  assert.ok(forearmRotation({ 1: {} }, { 5: {} }, 0.5, false) < 0.02, 'the 0.5 s fade leaves a residual only');
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, FOREARM_ROT_LYRICAL_GAP_S, false), 0);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.6, false), 0);
   assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.09, true), 0);
 
   // Middle finger alone with no prior swing is neutral.
   assert.equal(forearmRotation({ 3: {} }, { 3: {} }, 0.09, false), 0);
+});
+
+test('Issue #204 Phase 2: two-stage lyrical forearm rotation curve', () => {
+  assert.equal(FOREARM_ROT_LYRICAL_GAP_S, 0.55);
+  assert.ok(FOREARM_ROT_LYRICAL_GAIN > 0 && FOREARM_ROT_LYRICAL_GAIN < 1);
+
+  // 300-450 ms arpeggios keep a non-zero, bounded, antisymmetric roll.
+  const r300 = forearmRotation({ 1: {} }, { 5: {} }, 0.3, false);
+  const r450 = forearmRotation({ 1: {} }, { 5: {} }, 0.45, false);
+  const r300Mirror = forearmRotation({ 5: {} }, { 1: {} }, 0.3, false);
+  assert.ok(r300 > 0, `a 300 ms arpeggio keeps the lyrical roll (${r300.toFixed(4)})`);
+  assert.ok(r450 > 0 && r450 < r300, `a 450 ms arpeggio fades monotonically (${r450.toFixed(4)})`);
+  assert.ok(Math.abs(r300 + r300Mirror) < 1e-12, 'the lyrical roll is antisymmetric with respect to sweep direction');
+  assert.ok(r300 <= FOREARM_ROT_MAX_RAD * FOREARM_ROT_LYRICAL_GAIN + 1e-9,
+    `the taper never exceeds the lyrical gain share (${r300.toFixed(4)})`);
+
+  // Full weight is kept below 0.14 s, and the hasSustained guard still zeroes it.
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.09, false), FOREARM_ROT_MAX_RAD);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.3, true), 0);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, FOREARM_ROT_LYRICAL_GAP_S, false), 0);
+  assert.equal(forearmRotation({ 1: {} }, { 5: {} }, 0.7, false), 0);
 });
 
 test('Phase 4: smoothForearmRoll damps note-rate roll flips and keeps slow phrase rocking', () => {

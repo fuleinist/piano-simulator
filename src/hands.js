@@ -26,6 +26,7 @@ import {
   stepCriticallyDamped, phalanxStrikeWeights,
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
+  wristShapingOffset,
 } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
@@ -493,6 +494,11 @@ export class RiggedHand {
     this._hermiteVel = [0, 0, 0];
     this._idleHoverY = 0;
     this._idleHoverVy = 0;
+    // Issue #204 Phase 2: scratch state for the inter-chord curvilinear wrist
+    // shaping so RiggedHand.update() allocates nothing per frame.
+    this._shapeOut = new Float32Array(3);
+    this._shapeY = 0;
+    this._shapeZ = 0;
     // Phase 1 natural-finger scratch buffers (zero hot-path allocations).
     this._fingerWeights = new Float32Array(5);
     this._fingerPreLifts = new Float32Array(5);
@@ -1145,13 +1151,26 @@ export class RiggedHand {
       this._forteDropY = 0;
       this._staccatoReboundY = 0;
     }
+    // Issue #204 Phase 2: curvilinear wrist shaping (U / inverted-U) over the
+    // inter-chord travel. The offset is exactly 0 at s = 0 and s = 1, so the
+    // fingertip landing error stays 0; the caller-owned buffer keeps the
+    // hot path allocation-free.
+    if (tr.from !== tr.to && tr.s > 0 && tr.s < 1) {
+      wristShapingOffset(tr.from, tr.to, tr.s, this.side, this._shapeOut);
+      this._shapeY = this._shapeOut[1];
+      this._shapeZ = this._shapeOut[2];
+    } else {
+      this._shapeY = 0;
+      this._shapeZ = 0;
+    }
     const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead)
       + this._idleHoverY
       + this._crossingArchY
       + this._holdBreathY
       - this._forteDropY
-      + this._staccatoReboundY;
-    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+      + this._staccatoReboundY
+      + this._shapeY;
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
 
     // Smoothly bank the wrist off analytical travel velocity and ease gently

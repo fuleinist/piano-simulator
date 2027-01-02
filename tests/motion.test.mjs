@@ -20,6 +20,9 @@ import {
   velocityStrikeScale, isFingerSustaining, isChordSustaining,
   chordSustainEnd, transitionProgress, solveFingerAnchor, anchorReachWeight,
   chordWaypointVelocity, sampleWristHermite, fingerStrikeEnvelope,
+  wristShapingOffset,
+  WRIST_SHAPE_UNDER_MAX_Y, WRIST_SHAPE_UNDER_MAX_Z,
+  WRIST_SHAPE_OVER_MAX_Y, WRIST_SHAPE_OVER_MAX_Z,
 } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import {
@@ -1065,4 +1068,57 @@ test('Phase 3: sustained chord (mond_1.mid pattern) breathes wrist while pinned 
     maxTipDrift < maxAllowedDriftUnits,
     `pinned fingertip drift must stay < 0.5 mm (${maxAllowedDriftUnits.toFixed(4)} u), measured ${(maxTipDrift / SCALE * 1000).toFixed(3)} mm (${maxTipDrift.toFixed(4)} u)`,
   );
+});
+
+test('Issue #204 Phase 2: wristShapingOffset writes bounded U / inverted-U ellipses and vanishes at the ends', () => {
+  const out = new Float32Array(3);
+  const whiteC = { time: 1.0, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const whiteG = { time: 1.3, wrist: [6, 0, 0], entries: [{ midi: 67, finger: 5 }] };
+
+  // Identically zero at u = 0 and u = 1 (fingertip landing error stays 0).
+  for (const u of [0, 1]) {
+    const r = wristShapingOffset(whiteC, whiteG, u, 1, out);
+    assert.equal(r, out, 'must write into the caller-owned buffer');
+    assert.deepEqual([...out], [0, 0, 0], `offset must be exactly 0 at u = ${u}`);
+  }
+
+  // Ascending RH arpeggio sweep -> U-curve under-shape (dip Y, pull +Z).
+  const up = [...wristShapingOffset(whiteC, whiteG, 0.5, 1, out)];
+  assert.ok(up[1] < 0 && up[2] > 0, `ascending RH sweep dips and pulls back (${up.map((v) => v.toFixed(3))})`);
+  assert.ok(Math.abs(up[1]) <= WRIST_SHAPE_UNDER_MAX_Y + 1e-6, 'under-shape Y dip within bound');
+  assert.ok(Math.abs(up[2]) <= WRIST_SHAPE_UNDER_MAX_Z + 1e-6, 'under-shape Z pull-back within bound');
+  assert.ok(Math.abs(up[1]) > 0.05 && Math.abs(up[2]) > 0.05, 'the ellipse is visible at mid-shift');
+
+  // Descending LH arpeggio sweep -> the same under-shape family (side-aware sign).
+  const lhDown = [...wristShapingOffset(
+    { time: 1.0, wrist: [6, 0, 0], entries: [{ midi: 67, finger: 2 }] },
+    { time: 1.3, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 5 }] },
+    0.5, -1, new Float32Array(3),
+  )];
+  assert.ok(lhDown[1] < 0 && lhDown[2] > 0, 'descending LH sweep is an under-shape too');
+
+  // White -> black cluster entry -> inverted-U over-shape (lift Y, glide -Z).
+  const over = [...wristShapingOffset(
+    { time: 1.0, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 1 }] },
+    { time: 1.3, wrist: [4, 0, 0], entries: [{ midi: 61, finger: 3 }] },
+    0.5, 1, new Float32Array(3),
+  )];
+  assert.ok(over[1] > 0 && over[2] < 0, `white-to-black entry lifts and glides forward (${over.map((v) => v.toFixed(3))})`);
+  assert.ok(over[1] <= WRIST_SHAPE_OVER_MAX_Y + 1e-6 && Math.abs(over[2]) <= WRIST_SHAPE_OVER_MAX_Z + 1e-6, 'over-shape within bounds');
+
+  // Sustained chords scale the ellipse down; tight gaps (< 0.08 s) shrink it further.
+  const sustained = [...wristShapingOffset({ ...whiteC, hasSustained: true }, whiteG, 0.5, 1, new Float32Array(3))];
+  assert.ok(Math.abs(sustained[1]) > 0 && Math.abs(sustained[1]) < Math.abs(up[1]) * 0.5, `sustained chords shrink the ellipse (${sustained[1].toFixed(3)})`);
+  const tight = [...wristShapingOffset({ ...whiteC, time: 1.0 }, { ...whiteG, time: 1.03 }, 0.5, 1, new Float32Array(3))];
+  assert.ok(Math.abs(tight[1]) < Math.abs(up[1]) * 0.25, 'tight gaps scale the ellipse down');
+
+  // The sin(pi*u) envelope is symmetric around u = 0.5.
+  const q1 = [...wristShapingOffset(whiteC, whiteG, 0.25, 1, new Float32Array(3))];
+  const q3 = [...wristShapingOffset(whiteC, whiteG, 0.75, 1, new Float32Array(3))];
+  assert.ok(Math.abs(q1[1] - q3[1]) < 1e-9, 'the shaping envelope is symmetric around u = 0.5');
+
+  // Same chord or missing input -> exact zero, and the reused buffer is cleared.
+  assert.deepEqual([...wristShapingOffset(whiteC, whiteC, 0.5, 1, out)], [0, 0, 0]);
+  assert.equal(wristShapingOffset(null, whiteG, 0.5, 1, out), out);
+  assert.deepEqual([...out], [0, 0, 0], 'a reused buffer is cleared on the zero path');
 });
