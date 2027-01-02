@@ -9,8 +9,16 @@ const { Midi } = MidiPkg;
 
 import { phalanxStrikeWeights, fingerTouchProfile } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
-import { SYMPATHETIC_MIN_CLEARANCE } from '../src/handpolicy.js';
-import { CHAINS, REST_CURLS, fingerTip, fingerTipInto } from '../src/handrig.js';
+import {
+  SYMPATHETIC_MIN_CLEARANCE,
+  MAX_WRIST_YAW,
+  CHORD_YAW_MAX_RAD,
+  shoulderWristYaw,
+  chordGeometryWristYaw,
+  rotateWristOffset,
+  wristRotationCompensation,
+} from '../src/handpolicy.js';
+import { CHAINS, REST_CURLS, fingerTip, fingerTipInto, reachRange } from '../src/handrig.js';
 import { keyX, keyTopAtX } from '../src/layout.js';
 import { RiggedHand } from '../src/hands.js';
 
@@ -271,5 +279,118 @@ test('Phase 3: phalanxStrikeWeights applies articulation touch profiles and stil
       if (s < minSum) minSum = s;
     }
     assert.equal(minSum, 0, `rapid 75 ms repeat rebounds to 0 under profile (minSum=${minSum})`);
+  }
+});
+
+test('Issue #204 Phase 1: RiggedHand combines shoulder + chord-geometry yaw with < 1e-4 compensation error', () => {
+  const lh = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+  const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+
+  // Neutral single note: chord-geometry yaw adds 0.
+  lh.load([{ time: 0.0, duration: 0.4, end: 0.4, midi: 60, velocity: 0.7, hand: 'L', finger: 1 }], 'L');
+  const singleChord = lh.chords[0];
+  assert.equal(chordGeometryWristYaw(singleChord.entries, -1), 0);
+
+  // Mirror chords across D4 (62): LH F3-Ab3-C4 vs RH E4-G#4-B4.
+  const lhNotes = [
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 53, velocity: 0.75, hand: 'L', finger: 5 },
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 56, velocity: 0.75, hand: 'L', finger: 3 },
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 60, velocity: 0.75, hand: 'L', finger: 1 },
+  ];
+  const rhNotes = [
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 64, velocity: 0.75, hand: 'R', finger: 1 },
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 68, velocity: 0.75, hand: 'R', finger: 3 },
+    { time: 0.0, duration: 0.5, end: 0.5, midi: 71, velocity: 0.75, hand: 'R', finger: 5 },
+  ];
+  lh.load(lhNotes, 'L');
+  rh.load(rhNotes, 'R');
+
+  const cL = lh.chords[0];
+  const cR = rh.chords[0];
+  const yawLimit = MAX_WRIST_YAW + 0.08;
+  assert.ok(Math.abs(cL.wristYaw) <= yawLimit + 1e-9, `LH yaw within clamp (${cL.wristYaw})`);
+  assert.ok(Math.abs(cR.wristYaw) <= yawLimit + 1e-9, `RH yaw within clamp (${cR.wristYaw})`);
+
+  const geoL = chordGeometryWristYaw(cL.entries, -1);
+  const geoR = chordGeometryWristYaw(cR.entries, 1);
+  assert.ok(Math.abs(geoL) > 0.01 && Math.abs(geoL) <= CHORD_YAW_MAX_RAD + 1e-9);
+  assert.ok(Math.abs(geoL + geoR) < 1e-12, `L/R chord-geometry yaw symmetry (${geoL} vs ${geoR})`);
+
+  // Verify wristRotationCompensation cancels mean fingertip drift to < 1e-4 under combined yaw.
+  const unrolled = cL.entries.map((e) => {
+    const curls = (cL.strikeCurls && cL.strikeCurls[e.finger]) || e.curls;
+    return fingerTip(lh.rig, e.finger, curls, cL.solve.spread[e.finger] || 0, 0);
+  });
+  const solved = cL.entries.map((e) => {
+    const curls = (cL.strikeCurls && cL.strikeCurls[e.finger]) || e.curls;
+    return fingerTip(lh.rig, e.finger, curls, cL.solve.spread[e.finger] || 0, cL.solve.roll || 0);
+  });
+  const rotated = unrolled.map((off) =>
+    rotateWristOffset(off, cL.wristYaw, cL.wristPitch, (cL.totalRoll || 0) * lh.rig.rollSign),
+  );
+  const comp = wristRotationCompensation(solved, rotated);
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  for (let i = 0; i < solved.length; i++) {
+    dx += (rotated[i][0] + comp[0]) - solved[i][0];
+    dy += (rotated[i][1] + comp[1]) - solved[i][1];
+    dz += (rotated[i][2] + comp[2]) - solved[i][2];
+  }
+  const meanErr = Math.hypot(dx / solved.length, dy / solved.length, dz / solved.length);
+  assert.ok(meanErr < 1e-4, `mean fingertip compensation error (${meanErr}) < 1e-4`);
+});
+
+test('Issue #204 Phase 1: RiggedHand arpeggio framing reduces wristX jitter on F-Ab-C and C-Eb-G while staying in reach', () => {
+  const lhArp = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+  const lhIsolated = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+
+  // F3-Ab3-C4 followed by C4-Eb4-G4 at 0.30 s arpeggio spacing vs 1.0 s isolated spacing.
+  const arpNotes = [
+    { time: 0.0, duration: 0.28, end: 0.28, midi: 53, velocity: 0.72, hand: 'L', finger: 5 },
+    { time: 0.3, duration: 0.28, end: 0.58, midi: 56, velocity: 0.72, hand: 'L', finger: 3 },
+    { time: 0.6, duration: 0.28, end: 0.88, midi: 60, velocity: 0.72, hand: 'L', finger: 1 },
+    { time: 1.5, duration: 0.28, end: 1.78, midi: 60, velocity: 0.72, hand: 'L', finger: 5 },
+    { time: 1.8, duration: 0.28, end: 2.08, midi: 63, velocity: 0.72, hand: 'L', finger: 3 },
+    { time: 2.1, duration: 0.28, end: 2.38, midi: 67, velocity: 0.72, hand: 'L', finger: 1 },
+  ];
+  const isolatedNotes = arpNotes.map((n, idx) => ({
+    ...n,
+    time: idx * 1.0,
+    end: idx * 1.0 + 0.28,
+  }));
+
+  lhArp.load(arpNotes, 'L');
+  lhIsolated.load(isolatedNotes, 'L');
+
+  for (const [start, end, label] of [[0, 2, 'F-Ab-C'], [3, 5, 'C-Eb-G']]) {
+    const arpXs = lhArp.chords.slice(start, end + 1).map((c) => c.wrist.x);
+    const isoXs = lhIsolated.chords.slice(start, end + 1).map((c) => c.wrist.x);
+    const arpSpan = Math.max(...arpXs) - Math.min(...arpXs);
+    const isoSpan = Math.max(...isoXs) - Math.min(...isoXs);
+    assert.ok(
+      arpSpan < isoSpan,
+      `${label}: arpeggio wristX peak-to-peak (${arpSpan.toFixed(3)}) < isolated (${isoSpan.toFixed(3)})`,
+    );
+  }
+
+  // Every note in the arpeggio stays in reach and its fingertip lands on the key.
+  const tipWorld = new THREE.Vector3();
+  for (const c of lhArp.chords) {
+    const midis = c.entries.map((e) => e.midi);
+    const fingers = c.entries.map((e) => e.finger);
+    const r = reachRange(lhArp.rig, midis, fingers);
+    assert.ok(r.lo <= r.hi, 'valid reachRange');
+    lhArp.seek(c.time);
+    lhArp.update(c.time, 0);
+    lhArp.root.updateMatrixWorld(true);
+    for (const e of c.entries) {
+      const tipName = CHAINS[e.finger][CHAINS[e.finger].length - 1];
+      lhArp.bones[tipName].getWorldPosition(tipWorld);
+      assert.ok(
+        Math.abs(tipWorld.x - keyX(e.midi)) < 0.25,
+        `midi ${e.midi} fingertip stays on key (|dx|=${Math.abs(tipWorld.x - keyX(e.midi)).toFixed(3)})`,
+      );
+    }
   }
 });
