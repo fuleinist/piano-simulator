@@ -16,7 +16,8 @@ import { buildChords } from './chords.js';
 import { buildHand, SKIN, NAIL, FAN_PER_UNIT, MAX_FAN } from './handprocedural.js';
 import { createHandSkinMaterial } from './handmaterial.js';
 import {
-  SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact, fingerTip, fingerTipInto, chooseFingers,
+  SCALE, REST_CURLS, STRIKE_CURLS, TIP_PAD, buildRig, poseChain, solveContact,
+  fingerTip, fingerTipInto, chooseFingers, placeFingers, reachRange,
 } from './handrig.js';
 import {
   travelLead, easeInOut, blendPose,
@@ -30,7 +31,9 @@ import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
   FOREARM_OVAL_X, FOREARM_OVAL_Y,
   SUIT_SLEEVE_PALETTE, SUIT_BUTTON_RADIUS_M, SUIT_BUTTON_THICKNESS_M,
-  shoulderWristYaw, blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
+  MAX_WRIST_YAW, shoulderWristYaw, chordGeometryWristYaw,
+  detectArpeggioFrames, stabilizeArpeggioWrist,
+  blackKeyWristPitch, forearmFadeAlpha, suitButtonTransforms,
   stabilizePhraseWristZ, forearmRotation, smoothForearmRoll, FOREARM_ROLL_OMEGA,
   rotateWristOffset, wristRotationCompensation,
   SYMPATHETIC_PHALANX_WEIGHTS, SYMPATHETIC_MIN_CLEARANCE,
@@ -692,8 +695,12 @@ export class RiggedHand {
       c.strikeCurls = solve.curls;
       // Resting fingers straighten to hover above the keys beneath them.
       c.idleCurls = solve.idleCurls;
-      // Shoulder-anchored radial/ulnar wrist yaw and subtle black-key pitch.
-      c.wristYaw = shoulderWristYaw(baseWrist[0], this.side);
+      // Shoulder-anchored radial/ulnar wrist yaw + diagonal chord-geometry yaw
+      // (clamped to ±(MAX_WRIST_YAW + 0.08)) and subtle black-key pitch.
+      const yawLimit = MAX_WRIST_YAW + 0.08;
+      const combinedYaw = shoulderWristYaw(baseWrist[0], this.side)
+        + chordGeometryWristYaw(entries, this.side);
+      c.wristYaw = Math.max(-yawLimit, Math.min(yawLimit, combinedYaw)) || 0;
       let blackCount = 0;
       for (const e of entries) if (isBlack(e.midi)) blackCount++;
       c.wristPitch = blackKeyWristPitch(entries.length ? blackCount / entries.length : 0);
@@ -765,6 +772,72 @@ export class RiggedHand {
         }
         return Object.keys(c.sustained || {}).length > 0 || sustainsNext;
       });
+
+      // Phase 1 (#204): broken-chord / arpeggio hand-frame stabilization.
+      // Pulls wrist X/Z toward the arpeggio frame centroid while clamping strictly
+      // inside each chord's reachRange() and keyStrikeRange(), then re-places
+      // finger abductions so fingertips stay locked on their key strike points.
+      const arpeggioFrames = detectArpeggioFrames(this.chords, this.side);
+      if (arpeggioFrames.length) {
+        const arpInput = this.chords.map((c, i) => ({
+          wristX: c._baseWrist[0],
+          wristZ: c._baseWrist[2],
+          pinZ: pinZFlags[i],
+          entries: c.entries,
+        }));
+        const arpStable = stabilizeArpeggioWrist(arpInput, arpeggioFrames, (_desc, i) => {
+          const c = this.chords[i];
+          const midis = c.entries.map((e) => e.midi);
+          const fingers = c.entries.map((e) => e.finger);
+          const r = reachRange(this.rig, midis, fingers);
+          let zMin = -Infinity;
+          let zMax = Infinity;
+          for (let k = 0; k < c.entries.length; k++) {
+            const [rMin, rMax] = keyStrikeRange(c.entries[k].midi);
+            const tipZ = c._baseWrist[2] + c._solvedOffsets[k][2];
+            const dzMin = (rMin - 0.35) - tipZ;
+            const dzMax = (rMax + 0.25) - tipZ;
+            if (c._baseWrist[2] + dzMin > zMin) zMin = c._baseWrist[2] + dzMin;
+            if (c._baseWrist[2] + dzMax < zMax) zMax = c._baseWrist[2] + dzMax;
+          }
+          return {
+            xMin: r.lo <= r.hi ? r.lo : c._baseWrist[0],
+            xMax: r.lo <= r.hi ? r.hi : c._baseWrist[0],
+            zMin: zMin <= zMax ? zMin : c._baseWrist[2],
+            zMax: zMin <= zMax ? zMax : c._baseWrist[2],
+          };
+        });
+        const yawLimit = MAX_WRIST_YAW + 0.08;
+        for (let i = 0; i < this.chords.length; i++) {
+          const c = this.chords[i];
+          const nextX = arpStable[i].wristX;
+          const nextZ = arpStable[i].wristZ;
+          if (Math.abs(nextX - c._baseWrist[0]) > 1e-5 || Math.abs(nextZ - c._baseWrist[2]) > 1e-5) {
+            c._baseWrist[0] = nextX;
+            c._baseWrist[2] = nextZ;
+            const items = c.entries.map((e) => ({
+              finger: e.finger,
+              midi: e.midi,
+              curls: (c.strikeCurls && c.strikeCurls[e.finger]) || e.curls,
+            }));
+            const spread = placeFingers(
+              this.rig, items, c.solve.roll || 0, c._baseWrist[0], c.solve.palmRelax || 0,
+            );
+            c.solve.spread = spread.abduction;
+            const combinedYaw = shoulderWristYaw(c._baseWrist[0], this.side)
+              + chordGeometryWristYaw(c.entries, this.side);
+            c.wristYaw = Math.max(-yawLimit, Math.min(yawLimit, combinedYaw)) || 0;
+            c._unrolledOffsets = c.entries.map((e) => {
+              const curls = (c.strikeCurls && c.strikeCurls[e.finger]) || e.curls;
+              return fingerTip(this.rig, e.finger, curls, c.solve.spread[e.finger] || 0, 0);
+            });
+            c._solvedOffsets = c.entries.map((e) => {
+              const curls = (c.strikeCurls && c.strikeCurls[e.finger]) || e.curls;
+              return fingerTip(this.rig, e.finger, curls, c.solve.spread[e.finger] || 0, c.solve.roll || 0);
+            });
+          }
+        }
+      }
 
       const rawRoll = new Array(this.chords.length);
       const rollTimes = new Array(this.chords.length);
