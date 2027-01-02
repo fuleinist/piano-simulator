@@ -394,3 +394,60 @@ test('Issue #204 Phase 1: RiggedHand arpeggio framing reduces wristX jitter on F
     }
   }
 });
+
+
+test('Issue #204 Phase 3: RiggedHand keeps idle fingers >= SYMPATHETIC_MIN_CLEARANCE above white and black keys across all spans', () => {
+  const rh = new RiggedHand('R', buildFixtureGltf('./fixtures/hand-right.json'));
+  const lh = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+  const rhNotes = [
+    // Narrow white + black chords, then wide octave / 9th / 10th spans.
+    { midi: 60, time: 0.2, duration: 0.35, end: 0.55, velocity: 0.85, hand: 'R', finger: 1 },
+    { midi: 64, time: 0.2, duration: 0.35, end: 0.55, velocity: 0.85, hand: 'R', finger: 3 },
+    { midi: 66, time: 0.7, duration: 0.35, end: 1.05, velocity: 0.85, hand: 'R', finger: 2 },
+    { midi: 70, time: 0.7, duration: 0.35, end: 1.05, velocity: 0.85, hand: 'R', finger: 4 },
+    { midi: 60, time: 1.2, duration: 0.4, end: 1.6, velocity: 0.9, hand: 'R', finger: 1 },
+    { midi: 72, time: 1.2, duration: 0.4, end: 1.6, velocity: 0.9, hand: 'R', finger: 5 },
+    { midi: 60, time: 1.8, duration: 0.4, end: 2.2, velocity: 0.9, hand: 'R', finger: 1 },
+    { midi: 74, time: 1.8, duration: 0.4, end: 2.2, velocity: 0.9, hand: 'R', finger: 5 },
+    { midi: 60, time: 2.4, duration: 0.4, end: 2.8, velocity: 0.9, hand: 'R', finger: 1 },
+    { midi: 76, time: 2.4, duration: 0.4, end: 2.8, velocity: 0.9, hand: 'R', finger: 5 },
+  ];
+  const lhNotes = [
+    { midi: 48, time: 0.2, duration: 0.35, end: 0.55, velocity: 0.85, hand: 'L', finger: 5 },
+    { midi: 55, time: 0.2, duration: 0.35, end: 0.55, velocity: 0.85, hand: 'L', finger: 1 },
+    { midi: 48, time: 0.8, duration: 0.4, end: 1.2, velocity: 0.9, hand: 'L', finger: 5 },
+    { midi: 60, time: 0.8, duration: 0.4, end: 1.2, velocity: 0.9, hand: 'L', finger: 1 },
+    { midi: 48, time: 1.4, duration: 0.4, end: 1.8, velocity: 0.9, hand: 'L', finger: 5 },
+    { midi: 62, time: 1.4, duration: 0.4, end: 1.8, velocity: 0.9, hand: 'L', finger: 1 },
+    { midi: 48, time: 2.0, duration: 0.4, end: 2.4, velocity: 0.9, hand: 'L', finger: 5 },
+    { midi: 64, time: 2.0, duration: 0.4, end: 2.4, velocity: 0.9, hand: 'L', finger: 1 },
+  ];
+  rh.load(rhNotes, 'R');
+  lh.load(lhNotes, 'L');
+  rh.seek(0);
+  lh.seek(0);
+
+  const dt = 1 / 60;
+  const tipWorld = new THREE.Vector3();
+  let checkedIdle = 0;
+  let worstMargin = Infinity;
+
+  for (let t = 0.2; t <= 2.75; t += dt) {
+    for (const h of [rh, lh]) {
+      h.update(t, dt);
+      h.root.updateMatrixWorld(true);
+      for (let fIdx = 0; fIdx < 5; fIdx++) {
+        if (h._fingerMode[fIdx] !== 0) continue;
+        checkedIdle++;
+        const f = fIdx + 1;
+        const tipName = CHAINS[f][CHAINS[f].length - 1];
+        h.bones[tipName].getWorldPosition(tipWorld);
+        const margin = tipWorld.y - keyTopAtX(tipWorld.x, tipWorld.z);
+        if (margin < worstMargin) worstMargin = margin;
+        assert.ok(margin >= SYMPATHETIC_MIN_CLEARANCE - 1e-3,
+          `hand ${h.side} t=${t.toFixed(3)} idle finger ${f} margin ${margin.toFixed(4)} < ${SYMPATHETIC_MIN_CLEARANCE}`);
+      }
+    }
+  }
+  assert.ok(checkedIdle > 200, `checked ${checkedIdle} idle finger frames across narrow and wide spans`);
+});

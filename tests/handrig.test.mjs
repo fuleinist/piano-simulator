@@ -6,11 +6,15 @@ import path from 'node:path';
 
 import {
   JOINT_NAMES, CHAINS, REST_CURLS, SCALE, SPREAD_UNIT, MAX_ABDUCTION,
+  MIN_TIP_GAP, MIN_SHAFT_GAP, IDLE_HOVER,
   WIDE_SPAN_KEYS, MAX_PALM_RELAX, palmArchRelaxation,
-  buildRig, applyCalibration, fingerTip, fingerTipInto, solveContact, poseChain,
+  ABDUCTION_FLATTEN_MAX, OUTER_SPLAY_MAX_RAD, abductionCurlFlattening,
+  buildRig, applyCalibration, fingerTip, fingerTipInto, fingerSamples,
+  placeFingers, solveContact, poseChain,
   segmentLengths, metacarpalSpacing, flexionAxis, keyContact,
   qMul, qFromAxisAngle,
 } from '../src/handrig.js';
+import { keyTopAtX } from '../src/layout.js';
 
 const fixtureDir = path.join(import.meta.dirname, 'fixtures');
 const load = (side) =>
@@ -349,5 +353,156 @@ test('Phase 4: wide-span 9th/10th chords reduce residual while <= octave chords 
       const errMm = Math.hypot(direct[0] - cal[0], direct[1] - cal[1], direct[2] - cal[2]) * 23.5;
       assert.ok(errMm < 0.05, `${label} finger ${note.finger} poseChain/fingerTipInto parity (${errMm.toFixed(4)} mm)`);
     });
+  }
+});
+
+
+test('Issue #204 Phase 3: abductionCurlFlattening scales PIP/DIP smoothly without hyperextension and reuses out', () => {
+  const out2 = new Float32Array(2);
+  const out3 = new Float32Array(3);
+
+  for (const finger of [1, 2, 3, 4, 5]) {
+    const curls = REST_CURLS[finger];
+    const out = curls.length === 2 ? out2 : out3;
+
+    // Neutral abduction returns exact input values and reuses caller-owned `out`.
+    const ret0 = abductionCurlFlattening(finger, 0, curls, out);
+    assert.strictEqual(ret0, out, `finger ${finger} reuses caller-owned out buffer`);
+    for (let i = 0; i < curls.length; i++) {
+      near(out[i], curls[i], 1e-6, `finger ${finger} neutral joint ${i}`);
+    }
+
+    // Smooth monotonic flattening from 0 -> mid -> MAX_ABDUCTION.
+    const mid = abductionCurlFlattening(finger, MAX_ABDUCTION * 0.5, curls);
+    const full = abductionCurlFlattening(finger, MAX_ABDUCTION, curls);
+    const negFull = abductionCurlFlattening(finger, -MAX_ABDUCTION, curls);
+    const over = abductionCurlFlattening(finger, MAX_ABDUCTION * 2, curls);
+
+    near(full[0], curls[0], 1e-6, `finger ${finger} MCP stays unchanged`);
+    for (let i = 1; i < curls.length; i++) {
+      assert.ok(full[i] < mid[i] && mid[i] < curls[i],
+        `finger ${finger} joint ${i} flattens monotonically (${curls[i]} -> ${mid[i]} -> ${full[i]})`);
+      near(full[i], negFull[i], 1e-6, `finger ${finger} joint ${i} is symmetric in +/-abduction`);
+      near(full[i], over[i], 1e-6, `finger ${finger} joint ${i} clamps beyond MAX_ABDUCTION`);
+      assert.ok(full[i] >= 0, `finger ${finger} joint ${i} never hyperextends (${full[i]})`);
+    }
+
+    // Fingers 1, 2, and 5 flatten PIP/DIP (or thumb IP) by 18-28% at MAX_ABDUCTION.
+    if (finger === 1 || finger === 2 || finger === 5) {
+      const frac = 1 - full[1] / curls[1];
+      assert.ok(frac >= 0.18 && frac <= 0.28,
+        `finger ${finger} flattening fraction ${frac.toFixed(3)} sits inside [0.18, 0.28]`);
+      near(frac, ABDUCTION_FLATTEN_MAX[finger], 1e-6, `finger ${finger} matches ABDUCTION_FLATTEN_MAX`);
+    }
+
+    // Zero or negative curl inputs never hyperextend below 0.
+    const negIn = curls.map(() => -0.2);
+    abductionCurlFlattening(finger, MAX_ABDUCTION, negIn, out);
+    for (let i = 1; i < curls.length; i++) {
+      assert.ok(out[i] >= 0, `finger ${finger} joint ${i} clamped >= 0 on negative input`);
+    }
+  }
+});
+
+test('Issue #204 Phase 3: solveContact integrates abductionCurlFlattening without contact residual regression', () => {
+  const cases = [
+    ['RH single C4', right, [{ finger: 3, midi: 60 }], 0.5],
+    ['RH octave C4-C5', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 72 }], 5.0],
+    ['RH 9th C4-D5', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 74 }], 11.0],
+    ['RH 10th C4-E5', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 76 }], 21.0],
+    ['LH octave C3-C4', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 60 }], 8.5],
+    ['LH 9th C3-D4', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 62 }], 12.0],
+  ];
+  for (const [label, rig, chord, maxMm] of cases) {
+    const solved = solveContact(rig, chord);
+    assert.ok(solved.maxResidual <= maxMm,
+      `${label}: maxResidual ${solved.maxResidual.toFixed(2)} mm exceeds ${maxMm} mm`);
+
+    // Every solved phalanx joint stays non-negative (no hyperextension) and poseChain matches tip.
+    const wristModel = rig.worldPos.get('wrist');
+    chord.forEach((note, i) => {
+      const c = solved.curls[note.finger];
+      for (let j = 0; j < c.length; j++) {
+        assert.ok(c[j] >= 0, `${label} finger ${note.finger} joint ${j} >= 0 (${c[j]})`);
+      }
+      const { tip } = poseChain(rig, note.finger, c, solved.abductions[i], solved.palmRelax);
+      const offset = applyCalibration(rig, [
+        tip[0] - wristModel[0], tip[1] - wristModel[1], tip[2] - wristModel[2],
+      ]).map((v) => v * SCALE);
+      const expected = solved.tips[i];
+      // Verify parity when roll === 0 (solved.tips includes roll when roll > 0).
+      if (solved.roll === 0) {
+        const gapMm = Math.hypot(
+          solved.wrist[0] + offset[0] - expected[0],
+          solved.wrist[1] + offset[1] - expected[1],
+          solved.wrist[2] + offset[2] - expected[2],
+        ) * 23.5;
+        assert.ok(gapMm < 0.05, `${label} finger ${note.finger} poseChain parity (${gapMm.toFixed(3)} mm)`);
+      }
+    });
+  }
+});
+
+test('Issue #204 Phase 3: REST_CURLS cascade is differentiated and idle fingers keep >= IDLE_HOVER across all spans', () => {
+  // Fingers 2-5 form an anatomical cascade rather than identical triplets.
+  const sum = (a) => a.reduce((s, v) => s + v, 0);
+  assert.ok(sum(REST_CURLS[2]) < sum(REST_CURLS[3]), 'index is more open than middle');
+  assert.ok(sum(REST_CURLS[3]) < sum(REST_CURLS[4]), 'ring deepens the progressive arch past middle');
+  assert.ok(sum(REST_CURLS[5]) < sum(REST_CURLS[2]), 'pinky is softer and more relaxed');
+  for (const f of [1, 2, 3, 4, 5]) {
+    for (const v of REST_CURLS[f]) {
+      assert.ok(v >= 0 && v <= 1.2, `REST_CURLS[${f}] joint ${v} stays within anatomical limits`);
+    }
+  }
+
+  // Outer-finger sympathetic splay stays <= OUTER_SPLAY_MAX_RAD and preserves tip/shaft gaps.
+  assert.ok(OUTER_SPLAY_MAX_RAD <= 0.08 + 1e-12);
+  const wideItems = [{ finger: 1, midi: 60, curls: REST_CURLS[1] }, { finger: 4, midi: 71, curls: REST_CURLS[4] }];
+  const spread = placeFingers(right, wideItems, 0, keyContact(65)[0], 0);
+  for (let f = 1; f <= 5; f++) {
+    assert.ok(Math.abs(spread.abduction[f]) <= MAX_ABDUCTION + 1e-9, `finger ${f} stays in abduction bounds`);
+  }
+  for (let f = 1; f < 5; f++) {
+    assert.ok(spread.lateral[f + 1] - spread.lateral[f] >= MIN_TIP_GAP - 0.05,
+      `fingers ${f}-${f + 1} keep tip gap (${(spread.lateral[f + 1] - spread.lateral[f]).toFixed(3)})`);
+    const pa = fingerSamples(right, f, REST_CURLS[f], spread.abduction[f], 0, 0);
+    const pb = fingerSamples(right, f + 1, REST_CURLS[f + 1], spread.abduction[f + 1], 0, 0);
+    let minD = Infinity;
+    for (const p of pa) for (const q of pb) {
+      const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      if (d < minD) minD = d;
+    }
+    if (f === 4) {
+      assert.ok(minD >= MIN_SHAFT_GAP - 1e-3, `outer splayed fingers 4-5 keep MIN_SHAFT_GAP (${minD.toFixed(3)})`);
+    } else {
+      assert.ok(minD > 0.45, `fingers ${f}-${f + 1} keep positive shaft clearance (${minD.toFixed(3)})`);
+    }
+  }
+
+  // Idle fingers keep >= IDLE_HOVER above both white and black keys across all spans.
+  const spanCases = [
+    ['RH single white', right, [{ finger: 3, midi: 60 }]],
+    ['RH single black', right, [{ finger: 3, midi: 66 }]],
+    ['RH white triad', right, [{ finger: 1, midi: 60 }, { finger: 3, midi: 64 }, { finger: 5, midi: 67 }]],
+    ['RH black triad', right, [{ finger: 2, midi: 66 }, { finger: 3, midi: 70 }, { finger: 5, midi: 73 }]],
+    ['RH octave', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 72 }]],
+    ['RH 9th', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 74 }]],
+    ['RH 10th', right, [{ finger: 1, midi: 60 }, { finger: 5, midi: 76 }]],
+    ['LH octave', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 60 }]],
+    ['LH 9th', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 62 }]],
+    ['LH 10th', left, [{ finger: 5, midi: 48 }, { finger: 1, midi: 64 }]],
+  ];
+  for (const [label, rig, chord] of spanCases) {
+    const solved = solveContact(rig, chord);
+    for (const f of [1, 2, 3, 4, 5]) {
+      if (chord.some((n) => n.finger === f)) continue;
+      const tip = fingerTip(rig, f, solved.idleCurls[f], solved.spread[f], solved.roll, solved.palmRelax);
+      const wx = solved.wrist[0] + tip[0];
+      const wy = solved.wrist[1] + tip[1];
+      const wz = solved.wrist[2] + tip[2];
+      const clear = wy - keyTopAtX(wx, wz);
+      assert.ok(clear >= IDLE_HOVER - 1e-3,
+        `${label} idle finger ${f} clearance ${clear.toFixed(4)} < IDLE_HOVER (${IDLE_HOVER})`);
+    }
   }
 });
