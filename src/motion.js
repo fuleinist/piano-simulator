@@ -16,6 +16,7 @@
 // would have travelled.
 
 import { FINGERS, REST_CURLS, MAX_ABDUCTION, fingerTip, fingerTipInto } from './handrig.js';
+import { isBlack } from './layout.js';
 export { fingerTouchProfile } from './handpolicy.js';
 
 /** Seconds a shift of one white key takes. */
@@ -133,16 +134,20 @@ function smoothstep(edge0, edge1, x) {
  * stable for any `dt >= 0`, preserving natural wrist momentum and carry-through
  * across consecutive chords with zero overshoot.
  */
-export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_OMEGA) {
-  if (!(dt > 0) || !Number.isFinite(dt)) return [pos, vel];
+export function stepCriticallyDamped(pos, vel, target, dt, omega = WRIST_SPRING_OMEGA, out = null) {
+  const res = out || [0, 0];
+  if (!(dt > 0) || !Number.isFinite(dt)) {
+    res[0] = pos;
+    res[1] = vel;
+    return res;
+  }
   const w = Number.isFinite(omega) && omega > 0 ? omega : WRIST_SPRING_OMEGA;
   const d = pos - target;
   const decay = Math.exp(-w * dt);
   const c = vel + w * d;
-  return [
-    target + (d + c * dt) * decay,
-    (vel - w * c * dt) * decay,
-  ];
+  res[0] = target + (d + c * dt) * decay;
+  res[1] = (vel - w * c * dt) * decay;
+  return res;
 }
 
 /**
@@ -702,4 +707,194 @@ export function phalanxStrikeWeights(
     return outWeights;
   }
   return { weights: outWeights, preLift, baseWeight: w1 };
+}
+
+// --- Issue #204 Phase 2: Curvilinear wrist shaping (under-shape / over-shape) ---
+
+/** Max downward Y dip (white-key units) for U-curve under-shaping near mid-transition. */
+export const WRIST_SHAPE_UNDER_MAX_Y = 0.16;
+
+/** Max outward +Z pull-back (white-key units) for U-curve under-shaping near mid-transition. */
+export const WRIST_SHAPE_UNDER_MAX_Z = 0.18;
+
+/** Max upward Y lift (white-key units) for inverted-U over-shaping near mid-transition. */
+export const WRIST_SHAPE_OVER_MAX_Y = 0.18;
+
+/** Max forward -Z glide (white-key units) for inverted-U over-shaping near mid-transition. */
+export const WRIST_SHAPE_OVER_MAX_Z = 0.16;
+
+/** Minimum rise, in semitones, that a chord mean pitch must clear above BOTH neighbours to be a phrase peak. */
+export const PHRASE_PEAK_MIN_RISE = 0.5;
+
+/** Amplitude gain applied to an over-shaping phrase peak before the bound clamp. */
+export const PHRASE_PEAK_GAIN = 1.25;
+
+function readChordX(chord) {
+  if (!chord) return NaN;
+  if (chord.wrist) {
+    if (Array.isArray(chord.wrist) && Number.isFinite(chord.wrist[0])) return chord.wrist[0];
+    if (typeof chord.wrist === 'object' && Number.isFinite(chord.wrist.x)) return chord.wrist.x;
+  }
+  if (Number.isFinite(chord.wristX)) return chord.wristX;
+  return NaN;
+}
+
+function chordHasBlack(chord) {
+  if (!chord) return false;
+  if (chord.allBlack === true || chord.hasBlack === true) return true;
+  if (Array.isArray(chord.entries) && chord.entries.length > 0) {
+    for (let i = 0; i < chord.entries.length; i++) {
+      const m = chord.entries[i]?.midi;
+      if (Number.isFinite(m) && isBlack(m)) return true;
+    }
+    return false;
+  }
+  if (chord.fingers && typeof chord.fingers === 'object') {
+    for (const k in chord.fingers) {
+      const n = chord.fingers[k];
+      if (n && Number.isFinite(n.midi) && isBlack(n.midi)) return true;
+    }
+  }
+  return false;
+}
+
+function chordMeanFinger(chord) {
+  if (!chord) return NaN;
+  let sum = 0;
+  let count = 0;
+  if (Array.isArray(chord.entries) && chord.entries.length > 0) {
+    for (let i = 0; i < chord.entries.length; i++) {
+      const f = Number(chord.entries[i]?.finger);
+      if (f >= 1 && f <= 5) { sum += f; count++; }
+    }
+  } else if (chord.fingers && typeof chord.fingers === 'object') {
+    for (const k in chord.fingers) {
+      if (!chord.fingers[k]) continue;
+      const f = Number(k);
+      if (f >= 1 && f <= 5) { sum += f; count++; }
+    }
+  }
+  return count > 0 ? sum / count : NaN;
+}
+
+function chordMeanMidi(chord) {
+  if (!chord) return NaN;
+  let sum = 0;
+  let count = 0;
+  if (Array.isArray(chord.entries) && chord.entries.length > 0) {
+    for (let i = 0; i < chord.entries.length; i++) {
+      const m = chord.entries[i]?.midi;
+      if (Number.isFinite(m)) { sum += m; count++; }
+    }
+  } else if (chord.fingers && typeof chord.fingers === 'object') {
+    for (const k in chord.fingers) {
+      const n = chord.fingers[k];
+      if (n && Number.isFinite(n.midi)) { sum += n.midi; count++; }
+    }
+  }
+  return count > 0 ? sum / count : NaN;
+}
+
+/**
+ * Zero-allocation curvilinear wrist shaping offset `[dx, dy, dz]` along a
+ * chord transition (`u` in `[0, 1]`), written directly into caller-owned `out`:
+ *
+ * - **Under-shape (U-curve):** ascending RH or descending LH arpeggio sweeps
+ *   and outer-to-inner transitions (finger 5 -> 1) dip downward in Y (up to
+ *   `0.16`) and pull outward in `+Z` (up to `0.18`) near mid-transition
+ *   (`sin(pi * u)`).
+ * - **Over-shape (inverted U):** white-to-black cluster entries, phrase peaks,
+ *   and descents lift upward in Y (up to `0.18`) and glide forward in `-Z`
+ *   (up to `0.16`) near mid-transition.
+ * - Automatically scales down for short gaps (`< 0.08 s`) and when either
+ *   chord has `hasSustained === true`.
+ * - Exactly `[0, 0, 0]` at `u <= 0` and `u >= 1` so fingertip landing error
+ *   stays 0.
+ *
+ * @param {object} fromChord
+ * @param {object} toChord
+ * @param {number} u normalized transition progress in `[0, 1]`
+ * @param {number|'L'|'R'} [side=1]
+ * @param {number[]|Float32Array} [out] caller-owned 3-element output buffer
+ * @returns {number[]|Float32Array} `out`
+ */
+const _shapeScratch = [0, 0, 0];
+
+export function wristShapingOffset(fromChord, toChord, u, side = 1, out = _shapeScratch) {
+  if (!out) out = _shapeScratch;
+  out[0] = 0;
+  out[1] = 0;
+  out[2] = 0;
+  if (!fromChord || !toChord || fromChord === toChord || !Number.isFinite(u) || u <= 0 || u >= 1) {
+    return out;
+  }
+
+  const gap = (Number.isFinite(fromChord.time) && Number.isFinite(toChord.time))
+    ? (toChord.time - fromChord.time)
+    : 0.25;
+  if (!(gap > 0)) return out;
+
+  const gapScale = smoothstep(0.02, 0.08, gap);
+  if (gapScale <= 0) return out;
+
+  const sustainScale = (fromChord.hasSustained || toChord.hasSustained) ? 0.25 : 1.0;
+
+  // Classify sweep direction from pitch first (stabilizeArpeggioWrist can pull
+  // wrist.x toward the frame centroid on ascending RH / descending LH sweeps),
+  // falling back to wrist X only when pitch is unavailable.
+  const fm = chordMeanMidi(fromChord);
+  const tm = chordMeanMidi(toChord);
+  let dx = 0;
+  if (Number.isFinite(fm) && Number.isFinite(tm)) {
+    dx = (tm - fm) * 0.58;
+  } else {
+    const fx = readChordX(fromChord);
+    const tx = readChordX(toChord);
+    if (Number.isFinite(fx) && Number.isFinite(tx)) dx = tx - fx;
+  }
+
+  const fromF = chordMeanFinger(fromChord);
+  const toF = chordMeanFinger(toChord);
+  const df = (Number.isFinite(fromF) && Number.isFinite(toF)) ? (toF - fromF) : 0;
+
+  const fromBlack = chordHasBlack(fromChord);
+  const toBlack = chordHasBlack(toChord);
+  const whiteToBlack = !fromBlack && toBlack;
+  const isPeak = toChord.isPhrasePeak === true;
+
+  const sideSign = (side === 'L' || side === -1) ? -1 : 1;
+  const sweepDir = dx * sideSign;
+  const outerToInner = df < -0.5;
+  const innerToOuter = df > 0.5;
+
+  // Classify transition shape: +1 = over-shape (inverted U), -1 = under-shape (U-curve), 0 = none.
+  let shape = 0;
+  if (whiteToBlack || isPeak) {
+    shape = 1;
+  } else if (sweepDir > 0.25) {
+    shape = -1;
+  } else if (sweepDir < -0.25) {
+    shape = 1;
+  } else if (outerToInner) {
+    shape = -1;
+  } else if (innerToOuter) {
+    shape = 1;
+  } else {
+    return out;
+  }
+
+  const dist = Math.max(Math.abs(dx), Math.abs(df) * 0.5);
+  const magScale = Math.min(1, Math.max(whiteToBlack ? 0.5 : 0.35, dist / 4.0));
+  const env = Math.sin(Math.PI * u);
+  const peakGain = isPeak ? PHRASE_PEAK_GAIN : 1;
+  const amp = Math.min(1, magScale * peakGain) * gapScale * sustainScale * env;
+
+  if (shape < 0) {
+    out[1] = -WRIST_SHAPE_UNDER_MAX_Y * amp;
+    out[2] = WRIST_SHAPE_UNDER_MAX_Z * amp;
+  } else {
+    out[1] = WRIST_SHAPE_OVER_MAX_Y * amp;
+    out[2] = -WRIST_SHAPE_OVER_MAX_Z * amp;
+  }
+  return out;
 }

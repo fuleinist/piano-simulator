@@ -26,6 +26,8 @@ import {
   stepCriticallyDamped, phalanxStrikeWeights,
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
+  wristShapingOffset,
+  PHRASE_PEAK_MIN_RISE,
 } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
@@ -493,6 +495,16 @@ export class RiggedHand {
     this._hermiteVel = [0, 0, 0];
     this._idleHoverY = 0;
     this._idleHoverVy = 0;
+    // Issue #204 Phase 2: scratch state for the inter-chord curvilinear wrist
+    // shaping so RiggedHand.update() allocates nothing per frame.
+    this._shapeOut = new Float32Array(3);
+    this._shapeY = 0;
+    this._shapeZ = 0;
+    // Zero-allocation scratch for the per-frame transition descriptor and the
+    // two critically damped spring steps (idle hover, forearm roll).
+    this._tr = { from: null, to: null, s: 1, lead: 0 };
+    this._hoverScratch = new Float64Array(2);
+    this._rollScratch = new Float64Array(2);
     // Phase 1 natural-finger scratch buffers (zero hot-path allocations).
     this._fingerWeights = new Float32Array(5);
     this._fingerPreLifts = new Float32Array(5);
@@ -851,6 +863,13 @@ export class RiggedHand {
       // Phase 4: filter the per-chord roll targets in song time so note-rate
       // alternations do not rock the wrist at the note rate.
       const stableRoll = smoothForearmRoll(rawRoll, rollTimes);
+      // Keep sustained / Z-pinned chords strictly flat (zero forearm roll);
+      // rawRoll[i] is already 0 for pinned chords so neighbours never inherit
+      // roll from them, and zeroing stableRoll[i] prevents neighbour roll from
+      // leaking back into a pinned chord.
+      for (let i = 0; i < this.chords.length; i++) {
+        if (pinZFlags[i]) stableRoll[i] = 0;
+      }
 
       const zDescriptors = new Array(this.chords.length);
       for (let i = 0; i < this.chords.length; i++) {
@@ -922,19 +941,54 @@ export class RiggedHand {
           if (finalActiveAnchors.has(fn)) c.tipAnchors[fn] = finalActiveAnchors.get(fn);
         }
 
+        // Store the mean unrolled active-finger tip offset once on load so
+        // _preparePose() can cancel any runtime forearm-roll follower lag in
+        // O(1) with zero per-frame allocations.
+        const nOff = c._unrolledOffsets ? c._unrolledOffsets.length : 0;
+        if (nOff > 0) {
+          let mx = 0, my = 0, mz = 0;
+          for (let k = 0; k < nOff; k++) {
+            mx += c._unrolledOffsets[k][0];
+            my += c._unrolledOffsets[k][1];
+            mz += c._unrolledOffsets[k][2];
+          }
+          c._tipMeanOff = [mx / nOff, my / nOff, mz / nOff];
+        } else {
+          c._tipMeanOff = null;
+        }
+
         delete c._baseWrist;
         delete c._unrolledOffsets;
         delete c._solvedOffsets;
       }
     }
 
-    // Precompute carry-through wrist velocities and per-finger next-onset
-    // times once on load so update() and _curl() allocate nothing per frame.
+    // Precompute carry-through wrist velocities, phrase-peak flags, and
+    // per-finger next-onset times once on load so update() and _curl()
+    // allocate nothing per frame.
+    const chordMeanPitch = (ch) => {
+      if (!ch || !ch.fingers) return NaN;
+      let sum = 0;
+      let count = 0;
+      for (const f of [1, 2, 3, 4, 5]) {
+        const n = ch.fingers[f];
+        if (n && Number.isFinite(n.midi)) { sum += n.midi; count++; }
+      }
+      return count > 0 ? sum / count : NaN;
+    };
     for (let i = 0; i < this.chords.length; i++) {
       const prev = i > 0 ? this.chords[i - 1] : null;
       const cur = this.chords[i];
       const next = i + 1 < this.chords.length ? this.chords[i + 1] : null;
       cur.wristVel = chordWaypointVelocity(prev, cur, next);
+      const curMidi = chordMeanPitch(cur);
+      const prevMidi = chordMeanPitch(prev);
+      const nextMidi = chordMeanPitch(next);
+      cur.isPhrasePeak = Number.isFinite(curMidi)
+        && Number.isFinite(prevMidi)
+        && Number.isFinite(nextMidi)
+        && (curMidi - prevMidi) >= PHRASE_PEAK_MIN_RISE
+        && (curMidi - nextMidi) >= PHRASE_PEAK_MIN_RISE;
     }
     const nextOnset = { 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity, 5: Infinity };
     const nextSpread = { 1: null, 2: null, 3: null, 4: null, 5: null };
@@ -1009,10 +1063,17 @@ export class RiggedHand {
   _transition(t) {
     const to = this.chords[this.idx];
     const from = this.idx > 0 ? this.chords[this.idx - 1] : null;
-    if (!from) return { from: to, to, s: 1, lead: 0 };
-    const lead = this._lead(this.idx);
-    const s = transitionProgress(from, to, lead, t);
-    return { from, to, s, lead };
+    const tr = this._tr;
+    tr.from = from || to;
+    tr.to = to;
+    if (!from) {
+      tr.s = 1;
+      tr.lead = 0;
+      return tr;
+    }
+    tr.lead = this._lead(this.idx);
+    tr.s = transitionProgress(from, to, tr.lead, t);
+    return tr;
   }
 
   seek(t) {
@@ -1032,8 +1093,31 @@ export class RiggedHand {
     const idleHover = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
     this._idleHoverY = idleHover;
     this._idleHoverVy = 0;
-    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover;
-    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+    if (tr.from !== tr.to && tr.s > 0 && tr.s < 1) {
+      wristShapingOffset(tr.from, tr.to, tr.s, this.side, this._shapeOut);
+      this._shapeY = this._shapeOut[1];
+      this._shapeZ = this._shapeOut[2];
+    } else {
+      this._shapeY = 0;
+      this._shapeZ = 0;
+    }
+    // Phase 2: scale-crossing arch/pronation/tuck must match update() so a
+    // seek lands on the same wrist height and finger posture as playback.
+    const cross = tr.from !== tr.to ? tr.from.crossingPrep : null;
+    if (cross && tr.to.time > tr.from.time) {
+      const u = (t - tr.from.time) / (tr.to.time - tr.from.time);
+      const env = crossingPrepEnvelope(u);
+      this._crossingArchY = env * CROSSING_WRIST_ARCH_Y;
+      this._crossingPronation = env * CROSSING_PRONATION_RAD * (cross.kind === 'thumb-under' ? 1 : -0.6);
+      this._crossingThumbTuck = env * (cross.kind === 'thumb-under' ? CROSSING_THUMB_TUCK_RAD : 0);
+    } else {
+      this._crossingArchY = 0;
+      this._crossingPronation = 0;
+      this._crossingThumbTuck = 0;
+    }
+    // Same addition order as update() so seek(t) and update(t, 0) agree bit-for-bit.
+    const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead) + idleHover + this._crossingArchY + this._shapeY;
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
     this._tiltY = 0;
     this._tiltZ = 0;
@@ -1045,9 +1129,6 @@ export class RiggedHand {
       this._lastPinnedAbd[finger] = 0;
     }
     this._sympApplied.fill(0);
-    this._crossingArchY = 0;
-    this._crossingPronation = 0;
-    this._crossingThumbTuck = 0;
     this._holdBreathY = 0;
     this._holdBreathPitch = 0;
     this._holdIdleRelax = 0;
@@ -1081,7 +1162,7 @@ export class RiggedHand {
     const idleHoverTarget = (!active && tr.s >= 1) ? (toDip + 0.12) : 0;
     if (dt > 0) {
       const [hy, hvy] = stepCriticallyDamped(
-        this._idleHoverY, this._idleHoverVy, idleHoverTarget, dt, WRIST_SPRING_OMEGA,
+        this._idleHoverY, this._idleHoverVy, idleHoverTarget, dt, WRIST_SPRING_OMEGA, this._hoverScratch,
       );
       this._idleHoverY = hy;
       this._idleHoverVy = hvy;
@@ -1145,13 +1226,26 @@ export class RiggedHand {
       this._forteDropY = 0;
       this._staccatoReboundY = 0;
     }
+    // Issue #204 Phase 2: curvilinear wrist shaping (U / inverted-U) over the
+    // inter-chord travel. The offset is exactly 0 at s = 0 and s = 1, so the
+    // fingertip landing error stays 0; the caller-owned buffer keeps the
+    // hot path allocation-free.
+    if (tr.from !== tr.to && tr.s > 0 && tr.s < 1) {
+      wristShapingOffset(tr.from, tr.to, tr.s, this.side, this._shapeOut);
+      this._shapeY = this._shapeOut[1];
+      this._shapeZ = this._shapeOut[2];
+    } else {
+      this._shapeY = 0;
+      this._shapeZ = 0;
+    }
     const yOff = wristPressOffset(tr.s, fromDip, toDip, tr.lead)
       + this._idleHoverY
       + this._crossingArchY
       + this._holdBreathY
       - this._forteDropY
-      + this._staccatoReboundY;
-    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2]);
+      + this._staccatoReboundY
+      + this._shapeY;
+    this.pos.set(this._hermitePos[0], this._hermitePos[1] + yOff, this._hermitePos[2] + this._shapeZ);
     this.vel.set(this._hermiteVel[0], this._hermiteVel[1], this._hermiteVel[2]);
 
     // Smoothly bank the wrist off analytical travel velocity and ease gently
@@ -1435,7 +1529,7 @@ export class RiggedHand {
     // Phase 4: let the forearm roll follow its phrase-smoothed target with
     // inertia instead of snapping to it, so the wrist rocks organically.
     if (dt > 0) {
-      const [rp, rv] = stepCriticallyDamped(this._rollPos, this._rollVel, targetRoll, dt, FOREARM_ROLL_OMEGA);
+      const [rp, rv] = stepCriticallyDamped(this._rollPos, this._rollVel, targetRoll, dt, FOREARM_ROLL_OMEGA, this._rollScratch);
       this._rollPos = rp;
       this._rollVel = rv;
     } else {
@@ -1452,6 +1546,47 @@ export class RiggedHand {
     const pitchTo = tr.to.wristPitch || 0;
     const baseWristPitch = pitchFrom + (pitchTo - pitchFrom) * eased;
     this.wristPitch = baseWristPitch + this._holdBreathPitch;
+
+    // Cancel any runtime tip drift caused by the critically damped forearm
+    // roll follower lagging behind `targetRoll`. Because `c.wrist` is
+    // pre-compensated for `c.totalRoll` and rotation is linear, shifting
+    // `this.pos` by R(yaw, pitch, targetRoll)*mean - R(yaw, pitch, roll)*mean
+    // restores exact active-fingertip landing accuracy in O(1) with zero
+    // per-frame allocations.
+    const rollLag = targetRoll - (this.roll || 0);
+    if (Math.abs(rollLag) > 1e-6) {
+      const mFrom = tr.from._tipMeanOff;
+      const mTo = tr.to._tipMeanOff;
+      if (mFrom && mTo) {
+        const mx = mFrom[0] + (mTo[0] - mFrom[0]) * eased;
+        const my = mFrom[1] + (mTo[1] - mFrom[1]) * eased;
+        const sign = this.rig.rollSign;
+        const rTgt = targetRoll * sign;
+        const rAct = (this.roll || 0) * sign;
+        const ct = Math.cos(rTgt), st = Math.sin(rTgt);
+        const ca = Math.cos(rAct), sa = Math.sin(rAct);
+        let dx = mx * (ct - ca) - my * (st - sa);
+        let dy = mx * (st - sa) + my * (ct - ca);
+        let dz = 0;
+        if (baseWristPitch !== 0) {
+          const cp = Math.cos(baseWristPitch), sp = Math.sin(baseWristPitch);
+          const ny = dy * cp - dz * sp;
+          const nz = dy * sp + dz * cp;
+          dy = ny;
+          dz = nz;
+        }
+        if (this.wristYaw !== 0) {
+          const cy = Math.cos(this.wristYaw), sy = Math.sin(this.wristYaw);
+          const nx = dx * cy + dz * sy;
+          const nz = -dx * sy + dz * cy;
+          dx = nx;
+          dz = nz;
+        }
+        this.pos.x += dx;
+        this.pos.y += dy;
+        this.pos.z += dz;
+      }
+    }
 
     const relaxFrom = tr.from.solve?.palmRelax || 0;
     const relaxTo = tr.to.solve?.palmRelax || 0;

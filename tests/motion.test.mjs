@@ -20,6 +20,9 @@ import {
   velocityStrikeScale, isFingerSustaining, isChordSustaining,
   chordSustainEnd, transitionProgress, solveFingerAnchor, anchorReachWeight,
   chordWaypointVelocity, sampleWristHermite, fingerStrikeEnvelope,
+  wristShapingOffset,
+  WRIST_SHAPE_UNDER_MAX_Y, WRIST_SHAPE_UNDER_MAX_Z,
+  WRIST_SHAPE_OVER_MAX_Y, WRIST_SHAPE_OVER_MAX_Z,
 } from '../src/motion.js';
 import { assignFingering } from '../src/fingering.js';
 import {
@@ -1065,4 +1068,271 @@ test('Phase 3: sustained chord (mond_1.mid pattern) breathes wrist while pinned 
     maxTipDrift < maxAllowedDriftUnits,
     `pinned fingertip drift must stay < 0.5 mm (${maxAllowedDriftUnits.toFixed(4)} u), measured ${(maxTipDrift / SCALE * 1000).toFixed(3)} mm (${maxTipDrift.toFixed(4)} u)`,
   );
+});
+
+test('Issue #204 Phase 2: wristShapingOffset writes bounded U / inverted-U ellipses and vanishes at the ends', () => {
+  const out = new Float32Array(3);
+  const whiteC = { time: 1.0, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const whiteG = { time: 1.3, wrist: [6, 0, 0], entries: [{ midi: 67, finger: 5 }] };
+
+  // Identically zero at u = 0 and u = 1 (fingertip landing error stays 0).
+  for (const u of [0, 1]) {
+    const r = wristShapingOffset(whiteC, whiteG, u, 1, out);
+    assert.equal(r, out, 'must write into the caller-owned buffer');
+    assert.deepEqual([...out], [0, 0, 0], `offset must be exactly 0 at u = ${u}`);
+  }
+
+  // Ascending RH arpeggio sweep -> U-curve under-shape (dip Y, pull +Z).
+  const up = [...wristShapingOffset(whiteC, whiteG, 0.5, 1, out)];
+  assert.ok(up[1] < 0 && up[2] > 0, `ascending RH sweep dips and pulls back (${up.map((v) => v.toFixed(3))})`);
+  assert.ok(Math.abs(up[1]) <= WRIST_SHAPE_UNDER_MAX_Y + 1e-6, 'under-shape Y dip within bound');
+  assert.ok(Math.abs(up[2]) <= WRIST_SHAPE_UNDER_MAX_Z + 1e-6, 'under-shape Z pull-back within bound');
+  assert.ok(Math.abs(up[1]) > 0.05 && Math.abs(up[2]) > 0.05, 'the ellipse is visible at mid-shift');
+
+  // Descending LH arpeggio sweep -> the same under-shape family (side-aware sign).
+  const lhDown = [...wristShapingOffset(
+    { time: 1.0, wrist: [6, 0, 0], entries: [{ midi: 67, finger: 2 }] },
+    { time: 1.3, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 5 }] },
+    0.5, -1, new Float32Array(3),
+  )];
+  assert.ok(lhDown[1] < 0 && lhDown[2] > 0, 'descending LH sweep is an under-shape too');
+
+  // White -> black cluster entry -> inverted-U over-shape (lift Y, glide -Z).
+  const over = [...wristShapingOffset(
+    { time: 1.0, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 1 }] },
+    { time: 1.3, wrist: [4, 0, 0], entries: [{ midi: 61, finger: 3 }] },
+    0.5, 1, new Float32Array(3),
+  )];
+  assert.ok(over[1] > 0 && over[2] < 0, `white-to-black entry lifts and glides forward (${over.map((v) => v.toFixed(3))})`);
+  assert.ok(over[1] <= WRIST_SHAPE_OVER_MAX_Y + 1e-6 && Math.abs(over[2]) <= WRIST_SHAPE_OVER_MAX_Z + 1e-6, 'over-shape within bounds');
+
+  // Sustained chords scale the ellipse down; tight gaps (< 0.08 s) shrink it further.
+  const sustained = [...wristShapingOffset({ ...whiteC, hasSustained: true }, whiteG, 0.5, 1, new Float32Array(3))];
+  assert.ok(Math.abs(sustained[1]) > 0 && Math.abs(sustained[1]) < Math.abs(up[1]) * 0.5, `sustained chords shrink the ellipse (${sustained[1].toFixed(3)})`);
+  const tight = [...wristShapingOffset({ ...whiteC, time: 1.0 }, { ...whiteG, time: 1.03 }, 0.5, 1, new Float32Array(3))];
+  assert.ok(Math.abs(tight[1]) < Math.abs(up[1]) * 0.25, 'tight gaps scale the ellipse down');
+
+  // The sin(pi*u) envelope is symmetric around u = 0.5.
+  const q1 = [...wristShapingOffset(whiteC, whiteG, 0.25, 1, new Float32Array(3))];
+  const q3 = [...wristShapingOffset(whiteC, whiteG, 0.75, 1, new Float32Array(3))];
+  assert.ok(Math.abs(q1[1] - q3[1]) < 1e-9, 'the shaping envelope is symmetric around u = 0.5');
+
+  // Same chord or missing input -> exact zero, and the reused buffer is cleared.
+  assert.deepEqual([...wristShapingOffset(whiteC, whiteC, 0.5, 1, out)], [0, 0, 0]);
+  assert.equal(wristShapingOffset(null, whiteG, 0.5, 1, out), out);
+  assert.deepEqual([...out], [0, 0, 0], 'a reused buffer is cleared on the zero path');
+});
+
+test('Issue #204 Phase 2: wristShapingOffset reuses internal scratch buffer when out is omitted and honours isPhrasePeak', () => {
+  const whiteC = { time: 1.0, wrist: [2, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const whiteG = { time: 1.3, wrist: [6, 0, 0], entries: [{ midi: 67, finger: 5 }] };
+
+  const r1 = wristShapingOffset(whiteC, whiteG, 0.5, 1);
+  assert.ok(r1[1] < 0 && r1[2] > 0, 'default scratch buffer carries under-shape values');
+  const r2 = wristShapingOffset(whiteC, whiteG, 0, 1);
+  assert.equal(r1, r2, 'omitting out must reuse the module scratch buffer without allocating');
+  assert.deepEqual([...r2], [0, 0, 0], 'zero path clears the shared scratch buffer');
+
+  // Explicit phrase peak overrides ascending sweep to produce over-shape (lift +Y, glide -Z).
+  const peakG = { time: 1.3, wrist: [2, 0, 0], entries: [{ midi: 67, finger: 3 }], isPhrasePeak: true };
+  const peakOff = [...wristShapingOffset(whiteC, peakG, 0.5, 1, new Float32Array(3))];
+  assert.ok(peakOff[1] > 0 && peakOff[2] < 0, `phrase peak lifts +Y and glides -Z (${peakOff.map((v) => v.toFixed(3))})`);
+});
+
+test('Issue #204 Phase 2: RiggedHand ascending arpeggio stays under-shape despite wrist stabilization, phrase peaks over-shape, and seek matches update', () => {
+  const buildRig = () => {
+    const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+    const root = new THREE.Group();
+    const bonesByName = new Map();
+    for (const j of fixture.joints) {
+      const b = new THREE.Bone();
+      b.name = j.name;
+      b.position.fromArray(j.translation);
+      b.quaternion.fromArray(j.rotation);
+      bonesByName.set(j.name, b);
+    }
+    for (const j of fixture.joints) {
+      const b = bonesByName.get(j.name);
+      if (j.parent && bonesByName.has(j.parent)) bonesByName.get(j.parent).add(b);
+      else root.add(b);
+    }
+    return new RiggedHand('R', { scene: root });
+  };
+
+  // Blocker 1 repro: RH C4(f1) -> E4(f3) -> G4(f5) at 300 ms spacing.
+  // Phase 1 stabilizeArpeggioWrist pulls wrist.x slightly backward, but pitch-based
+  // classification must still produce under-shape (y < 0, z > 0) on both ascending legs.
+  const arpHand = buildRig();
+  arpHand.load([
+    { midi: 60, time: 0.5, duration: 0.25, end: 0.75, velocity: 0.75, hand: 'R', finger: 1 },
+    { midi: 64, time: 0.8, duration: 0.25, end: 1.05, velocity: 0.75, hand: 'R', finger: 3 },
+    { midi: 67, time: 1.1, duration: 0.25, end: 1.35, velocity: 0.75, hand: 'R', finger: 5 },
+  ], 'R');
+  for (const idx of [1, 2]) {
+    const lead = arpHand._lead(idx);
+    assert.ok(lead > 0, `arpeggio leg ${idx} has positive travel lead`);
+    const midT = arpHand.chords[idx].time - lead * 0.5;
+    arpHand.seek(midT);
+    const seekY = arpHand.pos.y;
+    const seekZ = arpHand.pos.z;
+    const seekShapeY = arpHand._shapeY;
+    const seekShapeZ = arpHand._shapeZ;
+    assert.ok(seekShapeY < 0 && seekShapeZ > 0,
+      `RH ascending arpeggio leg ${idx} must under-shape on seek (y=${seekShapeY.toFixed(4)}, z=${seekShapeZ.toFixed(4)})`);
+    arpHand.update(midT, 0);
+    assert.ok(arpHand._shapeY < 0 && arpHand._shapeZ > 0,
+      `RH ascending arpeggio leg ${idx} must under-shape on update (y=${arpHand._shapeY.toFixed(4)}, z=${arpHand._shapeZ.toFixed(4)})`);
+    assert.ok(Math.abs(arpHand._shapeY - seekShapeY) < 1e-9 && Math.abs(arpHand._shapeZ - seekShapeZ) < 1e-9,
+      'seek() and update() compute identical wrist shaping offsets');
+    assert.ok(Math.abs(arpHand.pos.y - seekY) < 1e-6 && Math.abs(arpHand.pos.z - seekZ) < 1e-6,
+      'seek() and update() place the wrist at the same shaped Y/Z at mid-transition');
+  }
+
+  // Blocker 2 repro: RH C4(f1) -> G4(f3) -> C4(f1) at 300 ms spacing.
+  // G4 is tagged as a phrase peak; transition INTO G4 must over-shape (y > 0, z < 0),
+  // and transition OUT of G4 is the descent (also over-shape, not a dip).
+  const peakHand = buildRig();
+  peakHand.load([
+    { midi: 60, time: 0.5, duration: 0.25, end: 0.75, velocity: 0.75, hand: 'R', finger: 1 },
+    { midi: 67, time: 0.8, duration: 0.25, end: 1.05, velocity: 0.75, hand: 'R', finger: 3 },
+    { midi: 60, time: 1.1, duration: 0.25, end: 1.35, velocity: 0.75, hand: 'R', finger: 1 },
+  ], 'R');
+  assert.equal(peakHand.chords[0].isPhrasePeak, false, 'opening chord is not a phrase peak');
+  assert.equal(peakHand.chords[1].isPhrasePeak, true, 'G4 between C4s is tagged as a phrase peak');
+  assert.equal(peakHand.chords[2].isPhrasePeak, false, 'closing chord is not a phrase peak');
+
+  const intoPeakT = peakHand.chords[1].time - peakHand._lead(1) * 0.5;
+  peakHand.seek(intoPeakT);
+  peakHand.update(intoPeakT, 0);
+  assert.ok(peakHand._shapeY > 0 && peakHand._shapeZ < 0,
+    `transition into phrase peak G4 must over-shape (y=${peakHand._shapeY.toFixed(4)}, z=${peakHand._shapeZ.toFixed(4)})`);
+
+  const outOfPeakT = peakHand.chords[2].time - peakHand._lead(2) * 0.5;
+  peakHand.seek(outOfPeakT);
+  peakHand.update(outOfPeakT, 0);
+  assert.ok(peakHand._shapeY > 0 && peakHand._shapeZ < 0,
+    `descent out of phrase peak G4 must over-shape (y=${peakHand._shapeY.toFixed(4)}, z=${peakHand._shapeZ.toFixed(4)})`);
+});
+
+test('Issue #204 Phase 2: a sub-semitone phrase peak is tagged and lifts on the approach', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const rh = new RiggedHand('R', { scene: root });
+  const dyad = (a, b, t) => [
+    { midi: a, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: 1 },
+    { midi: b, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: 3 },
+  ];
+  // Means are 62, 62.5 and 62: the middle chord exceeds both neighbours by 0.5 semitones only.
+  rh.load([...dyad(60, 64, 0), ...dyad(60, 65, 0.3), ...dyad(60, 64, 0.6)], 'R');
+  assert.equal(rh.chords.length, 3, 'three dyad chords loaded');
+  assert.deepEqual(rh.chords.map((c) => c.isPhrasePeak), [false, true, false], 'only the middle chord is a peak');
+  const out = new Float32Array(3);
+  wristShapingOffset(rh.chords[0], rh.chords[1], 0.5, 1, out);
+  assert.ok(out[1] > 0 && out[2] < 0, `the small-margin peak approach lifts (y=${out[1].toFixed(4)}, z=${out[2].toFixed(4)})`);
+});
+
+test('Issue #204 Phase 2: smoothForearmRoll does not leak forearm roll into sustained (pinned) chords', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const rh = new RiggedHand('R', { scene: root });
+  // 300 ms C4-E4-C4 sequence with C4 held for 400 ms across E4's onset:
+  // chord 0 (sustains into chord 1) and chord 1 (hasSustained) are Z-pinned
+  // and must keep forearmRoll === 0 even though chord 2 has lyrical roll.
+  rh.load([
+    { midi: 60, time: 0.0, duration: 0.40, end: 0.40, velocity: 0.8, hand: 'R', finger: 1 },
+    { midi: 64, time: 0.30, duration: 0.25, end: 0.55, velocity: 0.8, hand: 'R', finger: 3 },
+    { midi: 60, time: 0.60, duration: 0.25, end: 0.85, velocity: 0.8, hand: 'R', finger: 1 },
+  ], 'R');
+  assert.equal(rh.chords.length, 3);
+  assert.equal(rh.chords[0].forearmRoll, 0, 'sustaining origin chord keeps forearmRoll === 0');
+  assert.equal(rh.chords[1].forearmRoll, 0, 'hasSustained chord E4 keeps forearmRoll === 0 after smoothing');
+  assert.ok(rh.chords[2].forearmRoll > 0, `unpinned lyrical return C4 retains positive forearmRoll (${rh.chords[2].forearmRoll})`);
+});
+
+test('Issue #204 Phase 2: phrase-peak tagging requires at least a 0.5-semitone rise above both neighbours', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const build = (midis, t) => midis.map((m, k) => ({
+    midi: m, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: [1, 2, 3, 5][k],
+  }));
+  // Mean pitches 65.75 -> 66.0 -> 65.75: a 0.25-semitone rise must NOT be tagged.
+  const small = new RiggedHand('R', { scene: root });
+  small.load([
+    ...build([60, 64, 67, 72], 0),
+    ...build([60, 65, 67, 72], 0.3),
+    ...build([60, 64, 67, 72], 0.6),
+  ], 'R');
+  assert.equal(small.chords.length, 3, 'three four-note chords loaded');
+  assert.deepEqual(small.chords.map((c) => c.isPhrasePeak), [false, false, false],
+    'a 0.25-semitone rise is below the 0.5-semitone peak margin');
+
+  // Mean pitches 65.75 -> 66.25 -> 65.75: an exact 0.5-semitone rise is tagged.
+  const exact = new RiggedHand('R', { scene: root });
+  exact.load([
+    ...build([60, 64, 67, 72], 0),
+    ...build([60, 66, 67, 72], 0.3),
+    ...build([60, 64, 67, 72], 0.6),
+  ], 'R');
+  assert.deepEqual(exact.chords.map((c) => c.isPhrasePeak), [false, true, false],
+    'exactly 0.5 semitones above both neighbours is a phrase peak');
+});
+
+test('Issue #204 Phase 2: a phrase peak gets a 1.25x amplitude gain before the bound clamp', () => {
+  const from = { time: 1.0, wrist: [0, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const plain = { time: 1.3, wrist: [0.58, 0, 0], entries: [{ midi: 61, finger: 2 }], isPhrasePeak: false };
+  const peak = { time: 1.3, wrist: [0.58, 0, 0], entries: [{ midi: 61, finger: 2 }], isPhrasePeak: true };
+  const a = wristShapingOffset(from, plain, 0.5, 1, new Float32Array(3));
+  const b = wristShapingOffset(from, peak, 0.5, 1, new Float32Array(3));
+  assert.ok(a[1] > 0 && b[1] > 0, `both transitions over-shape (plain=${a[1].toFixed(4)}, peak=${b[1].toFixed(4)})`);
+  const ratio = b[1] / a[1];
+  assert.ok(Math.abs(ratio - 1.25) < 1e-6, `peak gain must be 1.25x (got ${ratio.toFixed(6)})`);
+  assert.ok(b[1] <= WRIST_SHAPE_OVER_MAX_Y + 1e-9, 'peak lift stays inside the over-shape bound');
+
+  // White-to-white peak: the magnitude floor stays 0.35 (the 0.5 floor is for
+  // white-to-black only), so the lift is 0.18 * 0.35 * 1.25 at mid-transition.
+  const wFrom = { time: 1.0, wrist: [0, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const wPeak = { time: 1.3, wrist: [1.16, 0, 0], entries: [{ midi: 62, finger: 2 }], isPhrasePeak: true };
+  const w = wristShapingOffset(wFrom, wPeak, 0.5, 1, new Float32Array(3));
+  const expected = WRIST_SHAPE_OVER_MAX_Y * 0.35 * 1.25;
+  assert.ok(Math.abs(w[1] - expected) < 1e-6,
+    `white-to-white peak lift must be ${expected.toFixed(5)} (got ${w[1].toFixed(5)})`);
 });

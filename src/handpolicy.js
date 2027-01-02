@@ -170,8 +170,14 @@ export const WRIST_Z_MAX_X_SPAN = 6.0;
 /** Maximum ergonomic bidirectional forearm pronation/supination roll (radians, ~12.6 deg). */
 export const FOREARM_ROT_MAX_RAD = 0.22;
 
-/** Inter-chord gap (seconds) above which dynamic forearm rotation fades to neutral. */
+/** Inter-chord gap (seconds) marking the lyrical knee (`FOREARM_ROT_LYRICAL_GAIN = 0.38`) at the end of the 0.14–0.26 s fast-tempo taper. */
 export const FOREARM_ROT_FAST_GAP_S = 0.26;
+
+/** Inter-chord gap (seconds) above which lyrical moderate-tempo forearm rotation fades cleanly to 0. */
+export const FOREARM_ROT_LYRICAL_GAP_S = 0.55;
+
+/** Forearm rotation weight at the lyrical tempo knee (0.26 s) before fading to 0 at 0.55 s. */
+export const FOREARM_ROT_LYRICAL_GAIN = 0.38;
 
 /**
  * Phrase-level wrist-Z stabilization across fast white/black alternations.
@@ -292,7 +298,7 @@ function fingerCentroid(fingers) {
  *  - Positive (`> 0`): pronation (dips thumb side, fingers 1–2)
  *  - Negative (`< 0`): supination (dips pinky side, fingers 4–5)
  *
- * Returns 0 on slow/isolated chords (`gapSeconds >= FOREARM_ROT_FAST_GAP_S`)
+ * Returns 0 on slow/isolated chords (`gapSeconds >= FOREARM_ROT_LYRICAL_GAP_S`, 0.55 s)
  * or when `hasSustained` is true so anchored holds remain flat and stable.
  *
  * @param {object|number[]} fingers active finger map or array for current chord
@@ -302,14 +308,22 @@ function fingerCentroid(fingers) {
  * @returns {number} roll offset in `[-FOREARM_ROT_MAX_RAD, FOREARM_ROT_MAX_RAD]`
  */
 export function forearmRotation(fingers, prevFingers = null, gapSeconds = Infinity, hasSustained = false) {
-  if (hasSustained || !Number.isFinite(gapSeconds) || gapSeconds <= 0 || gapSeconds >= FOREARM_ROT_FAST_GAP_S) {
+  if (hasSustained || !Number.isFinite(gapSeconds) || gapSeconds <= 0 || gapSeconds >= FOREARM_ROT_LYRICAL_GAP_S) {
     return 0;
   }
   const curAvg = fingerCentroid(fingers);
   if (curAvg == null) return 0;
 
-  // Tempo weight: strongest on fast 16th-note/tremolo passages (< 140 ms), fades to 0 at 260 ms.
-  const tempoWeight = 1 - smoothstep(0.08, FOREARM_ROT_FAST_GAP_S, gapSeconds);
+  // Two-stage tempo curve: full weight <= 0.14 s, smooth taper to FOREARM_ROT_LYRICAL_GAIN (0.38)
+  // across 0.14..0.26 s, and clean fade to 0 by FOREARM_ROT_LYRICAL_GAP_S (0.55 s).
+  let tempoWeight;
+  if (gapSeconds <= 0.14) {
+    tempoWeight = 1;
+  } else if (gapSeconds <= FOREARM_ROT_FAST_GAP_S) {
+    tempoWeight = 1 - (1 - FOREARM_ROT_LYRICAL_GAIN) * smoothstep(0.14, FOREARM_ROT_FAST_GAP_S, gapSeconds);
+  } else {
+    tempoWeight = FOREARM_ROT_LYRICAL_GAIN * (1 - smoothstep(FOREARM_ROT_FAST_GAP_S, FOREARM_ROT_LYRICAL_GAP_S, gapSeconds));
+  }
   if (tempoWeight <= 0) return 0;
 
   // Static leverage toward thumb (+) or pinky (-) relative to middle finger (3).
