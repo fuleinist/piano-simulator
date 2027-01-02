@@ -506,3 +506,71 @@ test('Issue #204 Phase 3: REST_CURLS cascade is differentiated and idle fingers 
     }
   }
 });
+
+test('Issue #204 Phase 3 Gate 1 (Blocker 1): RH 64/f2 + 70/f4 recomputes feasible wrist height with flattened curls', () => {
+  const solved = solveContact(right, [{ finger: 2, midi: 64 }, { finger: 4, midi: 70 }]);
+  assert.ok(
+    solved.maxResidual <= 0.2,
+    `expected maxResidual <= 0.2 mm (base 0.167 mm), got ${solved.maxResidual.toFixed(4)} mm`,
+  );
+  for (const f of [2, 4]) {
+    for (const c of solved.curls[f]) {
+      assert.ok(c >= 0, `finger ${f} curl ${c} stays non-negative`);
+    }
+  }
+});
+
+test('Issue #204 Phase 3 Gate 1 (Blocker 2): LH 60/f5 + 68/f2 keeps idle thumb >= IDLE_HOVER without contact regression', () => {
+  const solved = solveContact(left, [{ finger: 5, midi: 60 }, { finger: 2, midi: 68 }]);
+  const tip = fingerTip(left, 1, solved.idleCurls[1], solved.spread[1], solved.roll, solved.palmRelax);
+  const wx = solved.wrist[0] + tip[0];
+  const wy = solved.wrist[1] + tip[1];
+  const wz = solved.wrist[2] + tip[2];
+  const clear = wy - keyTopAtX(wx, wz);
+  assert.ok(
+    clear >= IDLE_HOVER - 1e-4,
+    `expected idle thumb clearance >= ${IDLE_HOVER}, got ${clear.toFixed(5)}`,
+  );
+  assert.ok(
+    solved.maxResidual <= 5.22,
+    `expected maxResidual <= 5.22 mm (base 5.22 mm), got ${solved.maxResidual.toFixed(4)} mm`,
+  );
+});
+
+test('Issue #204 Phase 3 Gate 1 (Blocker 4): RH 65/f2 + 73/f5 enforces MIN_TIP_GAP and MIN_SHAFT_GAP after final idle curls', () => {
+  const solved = solveContact(right, [{ finger: 2, midi: 65 }, { finger: 5, midi: 73 }]);
+  const curlsOf = (f) => solved.curls[f] || solved.idleCurls[f];
+  const t3 = fingerTip(right, 3, curlsOf(3), solved.spread[3], solved.roll, solved.palmRelax);
+  const t4 = fingerTip(right, 4, curlsOf(4), solved.spread[4], solved.roll, solved.palmRelax);
+  const latGap34 = (-right.thumbSign) * (t4[0] - t3[0]);
+  assert.ok(
+    latGap34 >= MIN_TIP_GAP - 1e-4,
+    `expected fingers 3-4 tip gap >= ${MIN_TIP_GAP}, got ${latGap34.toFixed(4)}`,
+  );
+  const p3 = fingerSamples(right, 3, curlsOf(3), solved.spread[3], solved.roll, solved.palmRelax);
+  const p4 = fingerSamples(right, 4, curlsOf(4), solved.spread[4], solved.roll, solved.palmRelax);
+  let shaftGap34 = Infinity;
+  for (const a of p3) {
+    for (const b of p4) {
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      if (d < shaftGap34) shaftGap34 = d;
+    }
+  }
+  assert.ok(
+    shaftGap34 >= MIN_SHAFT_GAP - 1e-4,
+    `expected fingers 3-4 shaft gap >= ${MIN_SHAFT_GAP}, got ${shaftGap34.toFixed(4)}`,
+  );
+});
+
+test('Issue #204 Phase 3 Gate 1 (Blocker 5): placeFingers and solveContact reuse scratch buffers deterministically', () => {
+  const items = [{ finger: 2, midi: 65, curls: REST_CURLS[2] }, { finger: 5, midi: 73, curls: REST_CURLS[5] }];
+  const a = placeFingers(right, items, 0, keyContact(69)[0], 0);
+  const b = placeFingers(right, items, 0, keyContact(69)[0], 0);
+  for (let f = 1; f <= 5; f++) {
+    assert.equal(a.abduction[f], b.abduction[f], `deterministic abduction for finger ${f}`);
+  }
+  const sA = solveContact(left, [{ finger: 5, midi: 60 }, { finger: 2, midi: 68 }]);
+  const sB = solveContact(left, [{ finger: 5, midi: 60 }, { finger: 2, midi: 68 }]);
+  assert.deepEqual(sA.wrist, sB.wrist, 'deterministic wrist across repeated solveContact calls');
+  assert.deepEqual(sA.spread, sB.spread, 'deterministic spread across repeated solveContact calls');
+});

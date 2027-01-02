@@ -451,3 +451,40 @@ test('Issue #204 Phase 3: RiggedHand keeps idle fingers >= SYMPATHETIC_MIN_CLEAR
   }
   assert.ok(checkedIdle > 200, `checked ${checkedIdle} idle finger frames across narrow and wide spans`);
 });
+
+test('Issue #204 Phase 3 Gate 1 (Blocker 3): RiggedHand lifts straight idle thumb >= SYMPATHETIC_MIN_CLEARANCE on LH 60/f5 + 68/f2 at 0.55 s', () => {
+  const lh = new RiggedHand('L', buildFixtureGltf('./fixtures/hand-left.json'));
+  lh.load([
+    { midi: 60, time: 0.5, duration: 0.5, end: 1.0, velocity: 0.8, hand: 'L', finger: 5 },
+    { midi: 68, time: 0.5, duration: 0.5, end: 1.0, velocity: 0.8, hand: 'L', finger: 2 },
+  ], 'L');
+
+  // Direct seek + update at 0.55 s (full key-dip active pose)
+  lh.seek(0.55);
+  lh.update(0.55, 0);
+  lh.root.updateMatrixWorld(true);
+  const tipWorld = new THREE.Vector3();
+  lh.bones[CHAINS[1][CHAINS[1].length - 1]].getWorldPosition(tipWorld);
+  const clearSeek = tipWorld.y - keyTopAtX(tipWorld.x, tipWorld.z);
+  assert.ok(
+    clearSeek >= SYMPATHETIC_MIN_CLEARANCE - 1e-3,
+    `expected idle thumb clearance >= ${SYMPATHETIC_MIN_CLEARANCE} at 0.55 s (seek), got ${clearSeek.toFixed(5)}`,
+  );
+  assert.ok(lh.curls[1][1] >= 0, `thumb distal IP stays non-negative (${lh.curls[1][1]})`);
+
+  // Stepped 60 fps playback through 0.55 s
+  lh.seek(0.4);
+  const dt = 1 / 60;
+  let worst = Infinity;
+  for (let t = 0.4; t <= 0.75; t += dt) {
+    lh.update(t, dt);
+    lh.root.updateMatrixWorld(true);
+    lh.bones[CHAINS[1][CHAINS[1].length - 1]].getWorldPosition(tipWorld);
+    const clear = tipWorld.y - keyTopAtX(tipWorld.x, tipWorld.z);
+    if (clear < worst) worst = clear;
+  }
+  assert.ok(
+    worst >= SYMPATHETIC_MIN_CLEARANCE - 1e-3,
+    `expected stepped idle thumb clearance >= ${SYMPATHETIC_MIN_CLEARANCE}, got ${worst.toFixed(5)}`,
+  );
+});
