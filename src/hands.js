@@ -27,6 +27,7 @@ import {
   keyDipDepth, wristPressOffset, velocityStrikeScale,
   isFingerSustaining, transitionProgress, solveFingerAnchor, anchorReachWeight,
   wristShapingOffset,
+  PHRASE_PEAK_MIN_RISE,
 } from './motion.js';
 import {
   FOREARM_LENGTH_M, FOREARM_WRIST_RADIUS_M, FOREARM_CUFF_RADIUS_M,
@@ -986,8 +987,8 @@ export class RiggedHand {
       cur.isPhrasePeak = Number.isFinite(curMidi)
         && Number.isFinite(prevMidi)
         && Number.isFinite(nextMidi)
-        && curMidi > prevMidi
-        && curMidi > nextMidi;
+        && (curMidi - prevMidi) >= PHRASE_PEAK_MIN_RISE
+        && (curMidi - nextMidi) >= PHRASE_PEAK_MIN_RISE;
     }
     const nextOnset = { 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity, 5: Infinity };
     const nextSpread = { 1: null, 2: null, 3: null, 4: null, 5: null };

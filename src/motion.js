@@ -723,6 +723,12 @@ export const WRIST_SHAPE_OVER_MAX_Y = 0.18;
 /** Max forward -Z glide (white-key units) for inverted-U over-shaping near mid-transition. */
 export const WRIST_SHAPE_OVER_MAX_Z = 0.16;
 
+/** Minimum rise, in semitones, that a chord mean pitch must clear above BOTH neighbours to be a phrase peak. */
+export const PHRASE_PEAK_MIN_RISE = 0.5;
+
+/** Amplitude gain applied to an over-shaping phrase peak before the bound clamp. */
+export const PHRASE_PEAK_GAIN = 1.25;
+
 function readChordX(chord) {
   if (!chord) return NaN;
   if (chord.wrist) {
@@ -880,7 +886,8 @@ export function wristShapingOffset(fromChord, toChord, u, side = 1, out = _shape
   const dist = Math.max(Math.abs(dx), Math.abs(df) * 0.5);
   const magScale = Math.min(1, Math.max((whiteToBlack || isPeak) ? 0.5 : 0.35, dist / 4.0));
   const env = Math.sin(Math.PI * u);
-  const amp = magScale * gapScale * sustainScale * env;
+  const peakGain = isPeak ? PHRASE_PEAK_GAIN : 1;
+  const amp = Math.min(1, magScale * peakGain) * gapScale * sustainScale * env;
 
   if (shape < 0) {
     out[1] = -WRIST_SHAPE_UNDER_MAX_Y * amp;

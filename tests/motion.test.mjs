@@ -1274,3 +1274,56 @@ test('Issue #204 Phase 2: smoothForearmRoll does not leak forearm roll into sust
   assert.equal(rh.chords[1].forearmRoll, 0, 'hasSustained chord E4 keeps forearmRoll === 0 after smoothing');
   assert.ok(rh.chords[2].forearmRoll > 0, `unpinned lyrical return C4 retains positive forearmRoll (${rh.chords[2].forearmRoll})`);
 });
+
+test('Issue #204 Phase 2: phrase-peak tagging requires at least a 0.5-semitone rise above both neighbours', () => {
+  const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/hand-right.json', import.meta.url), 'utf8'));
+  const root = new THREE.Group();
+  const byName = new Map();
+  for (const j of fixture.joints) {
+    const b = new THREE.Bone();
+    b.name = j.name;
+    b.position.fromArray(j.translation);
+    b.quaternion.fromArray(j.rotation);
+    byName.set(j.name, b);
+  }
+  for (const j of fixture.joints) {
+    const b = byName.get(j.name);
+    if (j.parent && byName.has(j.parent)) byName.get(j.parent).add(b);
+    else root.add(b);
+  }
+  const build = (midis, t) => midis.map((m, k) => ({
+    midi: m, time: t, duration: 0.25, end: t + 0.25, velocity: 0.8, hand: 'R', finger: [1, 2, 3, 5][k],
+  }));
+  // Mean pitches 65.75 -> 66.0 -> 65.75: a 0.25-semitone rise must NOT be tagged.
+  const small = new RiggedHand('R', { scene: root });
+  small.load([
+    ...build([60, 64, 67, 72], 0),
+    ...build([60, 65, 67, 72], 0.3),
+    ...build([60, 64, 67, 72], 0.6),
+  ], 'R');
+  assert.equal(small.chords.length, 3, 'three four-note chords loaded');
+  assert.deepEqual(small.chords.map((c) => c.isPhrasePeak), [false, false, false],
+    'a 0.25-semitone rise is below the 0.5-semitone peak margin');
+
+  // Mean pitches 65.75 -> 66.25 -> 65.75: an exact 0.5-semitone rise is tagged.
+  const exact = new RiggedHand('R', { scene: root });
+  exact.load([
+    ...build([60, 64, 67, 72], 0),
+    ...build([60, 66, 67, 72], 0.3),
+    ...build([60, 64, 67, 72], 0.6),
+  ], 'R');
+  assert.deepEqual(exact.chords.map((c) => c.isPhrasePeak), [false, true, false],
+    'exactly 0.5 semitones above both neighbours is a phrase peak');
+});
+
+test('Issue #204 Phase 2: a phrase peak gets a 1.25x amplitude gain before the bound clamp', () => {
+  const from = { time: 1.0, wrist: [0, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const plain = { time: 1.3, wrist: [0.58, 0, 0], entries: [{ midi: 61, finger: 2 }], isPhrasePeak: false };
+  const peak = { time: 1.3, wrist: [0.58, 0, 0], entries: [{ midi: 61, finger: 2 }], isPhrasePeak: true };
+  const a = wristShapingOffset(from, plain, 0.5, 1, new Float32Array(3));
+  const b = wristShapingOffset(from, peak, 0.5, 1, new Float32Array(3));
+  assert.ok(a[1] > 0 && b[1] > 0, `both transitions over-shape (plain=${a[1].toFixed(4)}, peak=${b[1].toFixed(4)})`);
+  const ratio = b[1] / a[1];
+  assert.ok(Math.abs(ratio - 1.25) < 1e-6, `peak gain must be 1.25x (got ${ratio.toFixed(6)})`);
+  assert.ok(b[1] <= WRIST_SHAPE_OVER_MAX_Y + 1e-9, 'peak lift stays inside the over-shape bound');
+});
