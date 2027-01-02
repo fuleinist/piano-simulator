@@ -170,7 +170,7 @@ export const WRIST_Z_MAX_X_SPAN = 6.0;
 /** Maximum ergonomic bidirectional forearm pronation/supination roll (radians, ~12.6 deg). */
 export const FOREARM_ROT_MAX_RAD = 0.22;
 
-/** Inter-chord gap (seconds) marking the end of the fast-tempo full-weight forearm rotation stage. */
+/** Inter-chord gap (seconds) marking the lyrical knee (`FOREARM_ROT_LYRICAL_GAIN = 0.38`) at the end of the 0.14–0.26 s fast-tempo taper. */
 export const FOREARM_ROT_FAST_GAP_S = 0.26;
 
 /** Inter-chord gap (seconds) above which lyrical moderate-tempo forearm rotation fades cleanly to 0. */
@@ -298,7 +298,7 @@ function fingerCentroid(fingers) {
  *  - Positive (`> 0`): pronation (dips thumb side, fingers 1–2)
  *  - Negative (`< 0`): supination (dips pinky side, fingers 4–5)
  *
- * Returns 0 on slow/isolated chords (`gapSeconds >= FOREARM_ROT_FAST_GAP_S`)
+ * Returns 0 on slow/isolated chords (`gapSeconds >= FOREARM_ROT_LYRICAL_GAP_S`, 0.55 s)
  * or when `hasSustained` is true so anchored holds remain flat and stable.
  *
  * @param {object|number[]} fingers active finger map or array for current chord
