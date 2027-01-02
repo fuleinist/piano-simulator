@@ -1326,4 +1326,13 @@ test('Issue #204 Phase 2: a phrase peak gets a 1.25x amplitude gain before the b
   const ratio = b[1] / a[1];
   assert.ok(Math.abs(ratio - 1.25) < 1e-6, `peak gain must be 1.25x (got ${ratio.toFixed(6)})`);
   assert.ok(b[1] <= WRIST_SHAPE_OVER_MAX_Y + 1e-9, 'peak lift stays inside the over-shape bound');
+
+  // White-to-white peak: the magnitude floor stays 0.35 (the 0.5 floor is for
+  // white-to-black only), so the lift is 0.18 * 0.35 * 1.25 at mid-transition.
+  const wFrom = { time: 1.0, wrist: [0, 0, 0], entries: [{ midi: 60, finger: 1 }] };
+  const wPeak = { time: 1.3, wrist: [1.16, 0, 0], entries: [{ midi: 62, finger: 2 }], isPhrasePeak: true };
+  const w = wristShapingOffset(wFrom, wPeak, 0.5, 1, new Float32Array(3));
+  const expected = WRIST_SHAPE_OVER_MAX_Y * 0.35 * 1.25;
+  assert.ok(Math.abs(w[1] - expected) < 1e-6,
+    `white-to-white peak lift must be ${expected.toFixed(5)} (got ${w[1].toFixed(5)})`);
 });

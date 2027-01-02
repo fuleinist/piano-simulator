@@ -884,7 +884,7 @@ export function wristShapingOffset(fromChord, toChord, u, side = 1, out = _shape
   }
 
   const dist = Math.max(Math.abs(dx), Math.abs(df) * 0.5);
-  const magScale = Math.min(1, Math.max((whiteToBlack || isPeak) ? 0.5 : 0.35, dist / 4.0));
+  const magScale = Math.min(1, Math.max(whiteToBlack ? 0.5 : 0.35, dist / 4.0));
   const env = Math.sin(Math.PI * u);
   const peakGain = isPeak ? PHRASE_PEAK_GAIN : 1;
   const amp = Math.min(1, magScale * peakGain) * gapScale * sustainScale * env;
